@@ -1,0 +1,118 @@
+import { ArrowRight, FilePenLine, Save, SendHorizonal } from "lucide-react";
+
+import { ChapterPromisePanel } from "../components/ChapterPromisePanel";
+import { SceneBoard } from "../components/SceneBoard";
+import { TaskStatusBar } from "../components/TaskStatusBar";
+import { startWriteChapter } from "../api/client";
+import { useEditorStore } from "../stores/editorStore";
+import { useSessionStore } from "../stores/sessionStore";
+
+export function Editor() {
+  const currentChapter = useEditorStore((state) => state.currentChapter);
+  const currentScene = useEditorStore((state) => state.currentScene);
+  const draft = useEditorStore((state) => state.draft);
+  const saveState = useEditorStore((state) => state.saveState);
+  const setDraft = useEditorStore((state) => state.setDraft);
+  const setCurrentScene = useEditorStore((state) => state.setCurrentScene);
+  const markSaved = useEditorStore((state) => state.markSaved);
+  const setCurrentPage = useSessionStore((state) => state.setCurrentPage);
+  const setCurrentTaskId = useSessionStore((state) => state.setCurrentTaskId);
+
+  async function handleSubmit() {
+    try {
+      const result = await startWriteChapter();
+      setCurrentTaskId(result.job_id);
+    } catch {
+      setCurrentTaskId("demo-write-chapter");
+    }
+  }
+
+  return (
+    <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+      <TaskStatusBar />
+
+      <section className="flex flex-col gap-4 border-b border-border pb-6 lg:flex-row lg:items-end lg:justify-between">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
+            <FilePenLine aria-hidden="true" className="h-4 w-4" />
+            Drafting desk
+          </div>
+          <h1 className="mt-2 text-3xl font-semibold leading-tight sm:text-4xl">Editor</h1>
+          <p className="mt-3 max-w-2xl text-base leading-7 text-muted-foreground">
+            {currentChapter} is staged for guarded revision before review arbitration.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-3">
+          <button
+            type="button"
+            onClick={markSaved}
+            className="focus-ring inline-flex h-11 items-center justify-center gap-2 rounded-md border border-border bg-surface px-4 text-sm font-semibold transition hover:bg-surface-raised"
+          >
+            <Save aria-hidden="true" className="h-4 w-4" />
+            Mark saved
+          </button>
+          <button
+            type="button"
+            onClick={handleSubmit}
+            className="focus-ring inline-flex h-11 items-center justify-center gap-2 rounded-md bg-accent px-4 text-sm font-semibold text-accent-foreground transition hover:opacity-95"
+          >
+            <SendHorizonal aria-hidden="true" className="h-4 w-4" />
+            Submit chapter
+          </button>
+          <button
+            type="button"
+            onClick={() => setCurrentPage("review")}
+            className="focus-ring inline-flex h-11 items-center justify-center gap-2 rounded-md border border-border bg-surface px-4 text-sm font-semibold transition hover:bg-surface-raised"
+          >
+            Review
+            <ArrowRight aria-hidden="true" className="h-4 w-4" />
+          </button>
+        </div>
+      </section>
+
+      <section className="grid gap-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(320px,0.75fr)]">
+        <div className="workbench-panel rounded-lg p-5 sm:p-6">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <p className="text-sm font-medium text-muted-foreground">{currentChapter}</p>
+              <h2 className="mt-2 text-xl font-semibold">{currentScene}</h2>
+            </div>
+            <span className="rounded-full border border-border bg-surface-raised px-3 py-1 text-xs font-semibold text-muted-foreground">
+              {saveState}
+            </span>
+          </div>
+          <label htmlFor="scene-draft" className="mt-5 block text-sm font-semibold">
+            Scene draft
+          </label>
+          <textarea
+            id="scene-draft"
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            className="focus-ring mt-3 min-h-80 w-full resize-y rounded-md border border-border bg-background p-4 text-base leading-7 text-foreground"
+          />
+        </div>
+
+        <div className="flex flex-col gap-4">
+          <ChapterPromisePanel />
+          <div className="workbench-panel rounded-lg p-5">
+            <h2 className="text-lg font-semibold">Scene list</h2>
+            <div className="mt-4 grid gap-2">
+              {["Scene one", "Scene two", "Scene three", "Scene four"].map((scene) => (
+                <button
+                  key={scene}
+                  type="button"
+                  onClick={() => setCurrentScene(scene)}
+                  className="focus-ring min-h-11 rounded-md border border-border bg-surface-raised px-3 text-left text-sm font-semibold transition hover:border-accent"
+                >
+                  {scene}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <SceneBoard />
+    </div>
+  );
+}

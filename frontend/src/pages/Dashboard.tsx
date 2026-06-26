@@ -10,6 +10,8 @@ import {
   Sparkles,
 } from "lucide-react";
 
+import { useSessionStore } from "../stores/sessionStore";
+
 const metrics = [
   {
     label: "Elapsed",
@@ -51,6 +53,8 @@ function toneClass(tone: string) {
 }
 
 export function Dashboard() {
+  const setCurrentPage = useSessionStore((state) => state.setCurrentPage);
+
   return (
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
       <section className="flex flex-col gap-5 border-b border-border pb-6 lg:flex-row lg:items-end lg:justify-between">
@@ -67,6 +71,7 @@ export function Dashboard() {
         <div className="flex flex-wrap gap-3">
           <button
             type="button"
+            onClick={() => setCurrentPage("editor")}
             className="focus-ring inline-flex h-11 items-center justify-center gap-2 rounded-md bg-accent px-4 text-sm font-semibold text-accent-foreground transition hover:opacity-95"
           >
             <PenLine aria-hidden="true" className="h-4 w-4" />
@@ -181,6 +186,7 @@ export function Dashboard() {
               </p>
               <button
                 type="button"
+                onClick={() => setCurrentPage("review")}
                 className="focus-ring mt-5 inline-flex h-11 items-center justify-center gap-2 rounded-md border border-border bg-surface px-4 text-sm font-semibold transition hover:bg-surface-raised"
               >
                 <AlertTriangle aria-hidden="true" className="h-4 w-4 text-blocker" />

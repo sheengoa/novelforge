@@ -10,42 +10,54 @@ import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { clsx } from "clsx";
 
+import { useSessionStore, type WorkbenchPage } from "../stores/sessionStore";
+
 type NavigationItem = {
   label: string;
   icon: LucideIcon;
-  active?: boolean;
+  page: WorkbenchPage;
 };
 
 const navigationItems: NavigationItem[] = [
-  { label: "Dashboard", icon: LayoutDashboard, active: true },
-  { label: "Plot lines", icon: BarChart3 },
-  { label: "Editor", icon: FilePenLine },
-  { label: "Review", icon: ShieldAlert },
-  { label: "Settings", icon: Settings },
+  { label: "Dashboard", icon: LayoutDashboard, page: "dashboard" },
+  { label: "Plot lines", icon: BarChart3, page: "plot-lines" },
+  { label: "Editor", icon: FilePenLine, page: "editor" },
+  { label: "Review", icon: ShieldAlert, page: "review" },
+  { label: "Settings", icon: Settings, page: "settings" },
 ];
 
 type AppShellProps = {
   children: ReactNode;
 };
 
-function NavigationButton({ item }: { item: NavigationItem }) {
+function NavigationButton({
+  item,
+  active,
+  onNavigate,
+}: {
+  item: NavigationItem;
+  active: boolean;
+  onNavigate: (page: WorkbenchPage) => void;
+}) {
   const Icon = item.icon;
 
   return (
     <button
       type="button"
       aria-label={item.label}
+      aria-current={active ? "page" : undefined}
+      onClick={() => onNavigate(item.page)}
       title={item.label}
       className={clsx(
         "group relative flex h-11 w-11 shrink-0 items-center justify-center rounded-md border text-muted-foreground transition",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background",
-        item.active
+        active
           ? "border-accent bg-accent text-accent-foreground"
           : "border-transparent hover:border-border hover:bg-surface-raised hover:text-foreground",
       )}
     >
       <Icon aria-hidden="true" className="h-5 w-5" strokeWidth={2} />
-      {item.active ? (
+      {active ? (
         <span className="absolute -right-3 hidden h-6 w-1 rounded-full bg-accent md:block" />
       ) : null}
     </button>
@@ -53,6 +65,11 @@ function NavigationButton({ item }: { item: NavigationItem }) {
 }
 
 export function AppShell({ children }: AppShellProps) {
+  const currentNovelName = useSessionStore((state) => state.currentNovelName);
+  const currentPage = useSessionStore((state) => state.currentPage);
+  const setCurrentPage = useSessionStore((state) => state.setCurrentPage);
+  const activeLabel = navigationItems.find((item) => item.page === currentPage)?.label ?? "Dashboard";
+
   return (
     <div className="min-h-dvh bg-background text-foreground">
       <a
@@ -73,7 +90,12 @@ export function AppShell({ children }: AppShellProps) {
         </div>
         <nav aria-label="Primary" className="flex flex-1 flex-col items-center gap-3 px-4 py-6">
           {navigationItems.map((item) => (
-            <NavigationButton key={item.label} item={item} />
+            <NavigationButton
+              key={item.label}
+              item={item}
+              active={item.page === currentPage}
+              onNavigate={setCurrentPage}
+            />
           ))}
         </nav>
       </aside>
@@ -86,14 +108,20 @@ export function AppShell({ children }: AppShellProps) {
             </div>
             <div className="min-w-0">
               <p className="truncate text-sm font-semibold">NovelForge</p>
-              <p className="truncate text-xs text-muted-foreground">Ember Ascendant</p>
+              <p className="truncate text-xs text-muted-foreground">
+                {currentNovelName} - {activeLabel}
+              </p>
             </div>
           </div>
         </div>
         <nav aria-label="Primary" className="grid grid-cols-5 gap-2 px-4 pb-3">
           {navigationItems.map((item) => (
             <div key={item.label} className="flex min-w-0 justify-center">
-              <NavigationButton item={item} />
+              <NavigationButton
+                item={item}
+                active={item.page === currentPage}
+                onNavigate={setCurrentPage}
+              />
             </div>
           ))}
         </nav>

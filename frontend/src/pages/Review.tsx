@@ -1,0 +1,72 @@
+import { ArrowRight, Gavel, ShieldAlert } from "lucide-react";
+
+import { AuditPanel } from "../components/AuditPanel";
+import { RiskMeter } from "../components/RiskMeter";
+import { TaskStatusBar } from "../components/TaskStatusBar";
+import { useSessionStore } from "../stores/sessionStore";
+
+export function Review() {
+  const setCurrentPage = useSessionStore((state) => state.setCurrentPage);
+
+  return (
+    <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+      <TaskStatusBar />
+
+      <section className="flex flex-col gap-4 border-b border-border pb-6 lg:flex-row lg:items-end lg:justify-between">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
+            <ShieldAlert aria-hidden="true" className="h-4 w-4" />
+            Arbiter queue
+          </div>
+          <h1 className="mt-2 text-3xl font-semibold leading-tight sm:text-4xl">
+            Review arbitration
+          </h1>
+          <p className="mt-3 max-w-2xl text-base leading-7 text-muted-foreground">
+            Fatal findings block acceptance until the draft either cites accepted evidence or
+            rewrites the unsupported beat.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setCurrentPage("editor")}
+          className="focus-ring inline-flex h-11 items-center justify-center gap-2 rounded-md bg-accent px-4 text-sm font-semibold text-accent-foreground transition hover:opacity-95"
+        >
+          Repair in editor
+          <ArrowRight aria-hidden="true" className="h-4 w-4" />
+        </button>
+      </section>
+
+      <section className="grid gap-4 lg:grid-cols-[minmax(0,1.25fr)_minmax(300px,0.75fr)]">
+        <AuditPanel />
+        <div className="flex flex-col gap-4">
+          <RiskMeter score={90} detail="Fatal knowledge conflict" />
+          <section className="workbench-panel rounded-lg p-5 sm:p-6" aria-labelledby="verdict-title">
+            <div className="flex items-start gap-4">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md border border-border bg-surface-raised">
+                <Gavel aria-hidden="true" className="h-5 w-5 text-accent" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-muted-foreground">Arbiter verdict</p>
+                <h2 id="verdict-title" className="mt-2 text-xl font-semibold">
+                  Blocked pending rewrite
+                </h2>
+                <p className="mt-3 text-sm leading-6 text-muted-foreground">
+                  Final verdict: blocked. Fatal findings: 1.
+                </p>
+              </div>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <section className="workbench-panel rounded-lg p-5 sm:p-6">
+        <p className="text-sm font-medium text-muted-foreground">Primary required action</p>
+        <h2 className="mt-2 text-xl font-semibold">Rewrite unsupported knowledge as suspicion</h2>
+        <p className="mt-3 max-w-3xl text-sm leading-6 text-muted-foreground">
+          Replace Mei's direct statement about the sealed ember vein with a grounded inference from
+          accepted furnace debt rumors, then resubmit the chapter for arbitration.
+        </p>
+      </section>
+    </div>
+  );
+}
