@@ -218,7 +218,8 @@ pub fn run_submitted_write_chapter(
 
         let scene_id = submission.scene_id.unwrap_or_else(SceneId::new);
         let finding = audit_scene(scene_id, &submission.text);
-        let blocked = finding.severity == AuditSeverity::Fatal && finding.blocking;
+        let scene_verdict = arbitrate(vec![finding.clone()]);
+        let blocked = matches!(scene_verdict.final_verdict, FinalVerdict::Blocked);
 
         if blocked {
             blocked_scene_count += 1;
@@ -268,17 +269,18 @@ fn upsert_submitted_scene(
         return;
     }
 
-    let fallback = read_model
-        .scenes
-        .first()
-        .expect("demo read model always has a scene")
-        .clone();
     read_model.scenes.push(Scene {
         id: scene_id,
+        novel_id: read_model.novel.id,
+        chapter_id: fixed_demo_chapter_id(),
+        plotline_id: fixed_demo_plotline_id(),
+        pov_character_id: None,
         purpose: "Submitted scene draft".to_owned(),
+        conflict_intensity: 5,
+        target_words_min: 700,
+        target_words_max: 900,
         draft: Some(text),
         status,
-        ..fallback
     });
 }
 
@@ -467,7 +469,12 @@ mod tests {
         assert_eq!(result.accepted_scene_count, 1);
         assert_eq!(result.blocked_scene_count, 0);
         assert!(matches!(
-            result.read_model.latest_verdict.as_ref().unwrap().final_verdict,
+            result
+                .read_model
+                .latest_verdict
+                .as_ref()
+                .unwrap()
+                .final_verdict,
             FinalVerdict::Pass
         ));
         assert_eq!(result.read_model.latest_risk.as_ref().unwrap().score, 20);
@@ -484,9 +491,36 @@ mod tests {
         assert_eq!(result.accepted_scene_count, 0);
         assert_eq!(result.blocked_scene_count, 1);
         assert!(matches!(
-            result.read_model.latest_verdict.as_ref().unwrap().final_verdict,
+            result
+                .read_model
+                .latest_verdict
+                .as_ref()
+                .unwrap()
+                .final_verdict,
             FinalVerdict::Blocked
         ));
         assert_eq!(result.read_model.latest_risk.as_ref().unwrap().score, 90);
+    }
+
+    #[test]
+    fn submitted_write_chapter_rejects_empty_submissions() {
+        let err = run_submitted_write_chapter(vec![])
+            .expect_err("empty submitted drafts should be rejected");
+
+        assert_eq!(err.to_string(), "at least one scene draft is required");
+    }
+
+    #[test]
+    fn submitted_write_chapter_rejects_blank_scene_text() {
+        let err = run_submitted_write_chapter(vec![SubmittedSceneDraft {
+            scene_id: Some(fixed_demo_scene_1_id()),
+            text: "  \n\t  ".to_owned(),
+        }])
+        .expect_err("blank submitted draft text should be rejected");
+
+        assert_eq!(
+            err.to_string(),
+            "submitted scene draft text cannot be empty"
+        );
     }
 }
