@@ -19,6 +19,20 @@ pub struct WorkflowResult {
     pub blocked_scene_count: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubmittedSceneDraft {
+    pub scene_id: Option<SceneId>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct SubmittedWorkflowResult {
+    pub job_id: JobId,
+    pub accepted_scene_count: usize,
+    pub blocked_scene_count: usize,
+    pub read_model: CurrentReadModel,
+}
+
 pub fn build_demo_read_model() -> CurrentReadModel {
     let now = fixed_demo_timestamp();
     let novel_id = fixed_demo_novel_id();
@@ -183,6 +197,89 @@ pub fn build_demo_read_model() -> CurrentReadModel {
         latest_verdict: Some(latest_verdict),
         latest_risk: Some(latest_risk),
     }
+}
+
+pub fn run_submitted_write_chapter(
+    submissions: Vec<SubmittedSceneDraft>,
+) -> anyhow::Result<SubmittedWorkflowResult> {
+    if submissions.is_empty() {
+        bail!("at least one scene draft is required");
+    }
+
+    let mut read_model = build_demo_read_model();
+    let mut findings = Vec::new();
+    let mut accepted_scene_count = 0;
+    let mut blocked_scene_count = 0;
+
+    for submission in submissions {
+        if submission.text.trim().is_empty() {
+            bail!("submitted scene draft text cannot be empty");
+        }
+
+        let scene_id = submission.scene_id.unwrap_or_else(SceneId::new);
+        let finding = audit_scene(scene_id, &submission.text);
+        let blocked = finding.severity == AuditSeverity::Fatal && finding.blocking;
+
+        if blocked {
+            blocked_scene_count += 1;
+        } else {
+            accepted_scene_count += 1;
+        }
+
+        upsert_submitted_scene(&mut read_model, scene_id, submission.text, blocked);
+        findings.push(finding);
+    }
+
+    let verdict = arbitrate(findings);
+    let has_fatal = verdict
+        .accepted_findings
+        .iter()
+        .any(|finding| finding.severity == AuditSeverity::Fatal);
+    read_model.latest_risk = Some(calculate_risk(has_fatal, false));
+    read_model.latest_verdict = Some(verdict);
+
+    Ok(SubmittedWorkflowResult {
+        job_id: JobId::new(),
+        accepted_scene_count,
+        blocked_scene_count,
+        read_model,
+    })
+}
+
+fn upsert_submitted_scene(
+    read_model: &mut CurrentReadModel,
+    scene_id: SceneId,
+    text: String,
+    blocked: bool,
+) {
+    let status = if blocked {
+        SceneStatus::Audited
+    } else {
+        SceneStatus::Drafted
+    };
+
+    if let Some(scene) = read_model
+        .scenes
+        .iter_mut()
+        .find(|scene| scene.id == scene_id)
+    {
+        scene.draft = Some(text);
+        scene.status = status;
+        return;
+    }
+
+    let fallback = read_model
+        .scenes
+        .first()
+        .expect("demo read model always has a scene")
+        .clone();
+    read_model.scenes.push(Scene {
+        id: scene_id,
+        purpose: "Submitted scene draft".to_owned(),
+        draft: Some(text),
+        status,
+        ..fallback
+    });
 }
 
 fn fixed_demo_timestamp() -> OffsetDateTime {
@@ -357,5 +454,39 @@ mod tests {
             .expect("second read model should serialize");
 
         assert_eq!(first, second);
+    }
+
+    #[test]
+    fn submitted_write_chapter_accepts_safe_scene_text() {
+        let result = run_submitted_write_chapter(vec![SubmittedSceneDraft {
+            scene_id: Some(fixed_demo_scene_1_id()),
+            text: "Lin Chen hides the ember clue and wins through discipline.".to_owned(),
+        }])
+        .expect("safe submitted draft should pass");
+
+        assert_eq!(result.accepted_scene_count, 1);
+        assert_eq!(result.blocked_scene_count, 0);
+        assert!(matches!(
+            result.read_model.latest_verdict.as_ref().unwrap().final_verdict,
+            FinalVerdict::Pass
+        ));
+        assert_eq!(result.read_model.latest_risk.as_ref().unwrap().score, 20);
+    }
+
+    #[test]
+    fn submitted_write_chapter_blocks_secret_leak() {
+        let result = run_submitted_write_chapter(vec![SubmittedSceneDraft {
+            scene_id: Some(fixed_demo_scene_2_id()),
+            text: "The elder announces the hidden ember secret before the whole sect.".to_owned(),
+        }])
+        .expect("leaking submitted draft should be audited");
+
+        assert_eq!(result.accepted_scene_count, 0);
+        assert_eq!(result.blocked_scene_count, 1);
+        assert!(matches!(
+            result.read_model.latest_verdict.as_ref().unwrap().final_verdict,
+            FinalVerdict::Blocked
+        ));
+        assert_eq!(result.read_model.latest_risk.as_ref().unwrap().score, 90);
     }
 }
