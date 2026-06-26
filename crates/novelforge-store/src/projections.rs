@@ -43,3 +43,46 @@ pub async fn load_current_read_model(
         .map(|json| serde_json::from_str(&json).map_err(Into::into))
         .transpose()
 }
+
+pub async fn record_projection_status(
+    pool: &SqlitePool,
+    projection_name: &str,
+    novel_id: NovelId,
+    last_event_id: Option<&str>,
+) -> Result<()> {
+    let updated_at = OffsetDateTime::now_utc().unix_timestamp_nanos().to_string();
+
+    sqlx::query(
+        r#"
+        INSERT INTO projection_status (projection_name, novel_id, last_event_id, updated_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(projection_name, novel_id) DO UPDATE SET
+            last_event_id = excluded.last_event_id,
+            updated_at = excluded.updated_at
+        "#,
+    )
+    .bind(projection_name)
+    .bind(novel_id.0.to_string())
+    .bind(last_event_id)
+    .bind(updated_at)
+    .execute(pool)
+    .await?;
+
+    Ok(())
+}
+
+pub async fn projection_is_current(
+    pool: &SqlitePool,
+    projection_name: &str,
+    novel_id: NovelId,
+) -> Result<bool> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM projection_status WHERE projection_name = ? AND novel_id = ?",
+    )
+    .bind(projection_name)
+    .bind(novel_id.0.to_string())
+    .fetch_one(pool)
+    .await?;
+
+    Ok(count > 0)
+}

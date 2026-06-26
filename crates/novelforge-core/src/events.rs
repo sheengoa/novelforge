@@ -16,7 +16,7 @@ pub struct EventEnvelope {
     pub actor: Actor,
     pub causation_id: Option<EventId>,
     pub correlation_id: CorrelationId,
-    pub idempotency_key: Option<String>,
+    pub idempotency_key: String,
     #[serde(with = "time::serde::rfc3339")]
     #[schemars(with = "String")]
     pub created_at: OffsetDateTime,
@@ -54,7 +54,7 @@ pub enum DomainEventType {
     RiskScoreCalculated,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkflowEventType {
     JobStarted,

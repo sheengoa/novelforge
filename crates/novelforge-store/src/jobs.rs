@@ -132,6 +132,38 @@ pub async fn record_workflow_event_if_absent(
     Ok(())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredWorkflowEvent {
+    pub event_type: WorkflowEventType,
+    pub payload: Value,
+}
+
+pub async fn load_workflow_events_for_job(
+    pool: &SqlitePool,
+    job_id: JobId,
+) -> Result<Vec<StoredWorkflowEvent>> {
+    let rows = sqlx::query_as::<_, (String, String)>(
+        r#"
+        SELECT event_type, payload_json
+        FROM workflow_events
+        WHERE job_id = ?
+        ORDER BY created_at ASC, workflow_event_id ASC
+        "#,
+    )
+    .bind(job_id.0.to_string())
+    .fetch_all(pool)
+    .await?;
+
+    rows.into_iter()
+        .map(|(event_type, payload_json)| {
+            Ok(StoredWorkflowEvent {
+                event_type: serde_json::from_value(serde_json::Value::String(event_type))?,
+                payload: serde_json::from_str(&payload_json)?,
+            })
+        })
+        .collect()
+}
+
 fn now_nanos() -> String {
     OffsetDateTime::now_utc().unix_timestamp_nanos().to_string()
 }

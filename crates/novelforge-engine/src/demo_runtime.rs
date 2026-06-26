@@ -1,0 +1,642 @@
+use anyhow::{anyhow, Context, Result};
+use novelforge_core::{
+    api::CurrentReadModel,
+    events::{Actor, DomainEventType, EventEnvelope, WorkflowEventType},
+    ids::{AggregateId, CandidateArtifactId, CorrelationId, EventId, JobId, NovelId, ReaderDebtId},
+    models::{PlotLine, Scene},
+};
+use novelforge_llm::mock::MockProvider;
+use novelforge_store::{
+    event_store::EventStore,
+    jobs::{
+        create_job_if_absent, record_workflow_event_if_absent, save_candidate_artifact_if_absent,
+        JobStatus,
+    },
+    projections::{
+        load_current_read_model, projection_is_current, record_projection_status,
+        save_current_read_model,
+    },
+};
+use serde::de::DeserializeOwned;
+use serde_json::{json, Value};
+use sqlx::SqlitePool;
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::workflow::{build_demo_read_model, run_mock_write_chapter, WorkflowResult};
+
+pub const READ_MODEL_PROJECTION: &str = "read_model_current";
+
+pub fn demo_novel_id() -> NovelId {
+    build_demo_read_model().novel.id
+}
+
+pub fn demo_job_id() -> JobId {
+    JobId(fixed_uuid(0x301))
+}
+
+pub async fn seed_demo(pool: &SqlitePool) -> Result<WorkflowResult> {
+    persist_mock_write_chapter(pool).await
+}
+
+pub async fn reset_demo(pool: &SqlitePool) -> Result<()> {
+    let novel_id = demo_novel_id().0.to_string();
+
+    for table in [
+        "workflow_events",
+        "candidate_artifacts",
+        "jobs",
+        "read_model_current",
+        "projection_status",
+        "event_store",
+    ] {
+        let sql = format!("DELETE FROM {table} WHERE novel_id = ?");
+        sqlx::query(&sql).bind(&novel_id).execute(pool).await?;
+    }
+
+    Ok(())
+}
+
+pub async fn persist_mock_write_chapter(pool: &SqlitePool) -> Result<WorkflowResult> {
+    let result = run_mock_write_chapter(&MockProvider).await?;
+    let read_model = build_demo_read_model();
+    let novel_id = read_model.novel.id;
+    let job_id = demo_job_id();
+
+    create_job_if_absent(
+        pool,
+        job_id,
+        novel_id,
+        JobStatus::Completed,
+        &json!({ "workflow": "phase_1a_mock_write_chapter" }),
+    )
+    .await?;
+    record_workflow_event_if_absent(
+        pool,
+        "phase-1a-workflow-job-started",
+        novel_id,
+        job_id,
+        WorkflowEventType::JobStarted,
+        &json!({ "job_id": job_id, "step": "mock_chapter_started" }),
+    )
+    .await?;
+
+    for (index, scene) in read_model.scenes.iter().enumerate() {
+        let status = if index == 1 { "rejected" } else { "accepted" };
+        save_candidate_artifact_if_absent(
+            pool,
+            fixed_candidate_artifact_id(0x401 + index as u128),
+            novel_id,
+            job_id,
+            "SceneDraft",
+            &serde_json::to_value(scene)?,
+            status,
+        )
+        .await?;
+
+        let event_type = if status == "accepted" {
+            WorkflowEventType::CandidateArtifactAccepted
+        } else {
+            WorkflowEventType::CandidateArtifactRejected
+        };
+        record_workflow_event_if_absent(
+            pool,
+            &format!("phase-1a-workflow-scene-{}", index + 1),
+            novel_id,
+            job_id,
+            event_type,
+            &json!({
+                "artifact_type": "SceneDraft",
+                "scene_id": scene.id,
+                "status": status
+            }),
+        )
+        .await?;
+    }
+
+    if let Some(verdict) = read_model.latest_verdict.as_ref() {
+        save_candidate_artifact_if_absent(
+            pool,
+            fixed_candidate_artifact_id(0x421),
+            novel_id,
+            job_id,
+            "AuditReport",
+            &serde_json::to_value(verdict)?,
+            "accepted",
+        )
+        .await?;
+    }
+
+    let event_store = EventStore::new(pool.clone());
+    for (event, expected_version) in demo_domain_events(&read_model)? {
+        event_store
+            .append(&event, expected_version)
+            .await
+            .with_context(|| {
+                format!(
+                    "append {} with idempotency key {}",
+                    event.event_id.0, event.idempotency_key
+                )
+            })?;
+    }
+
+    let projected = rebuild_demo_projection(pool).await?.ok_or_else(|| {
+        anyhow!("demo projection rebuild produced no read model after seeding events")
+    })?;
+    save_current_read_model(pool, novel_id, &projected).await?;
+    record_workflow_event_if_absent(
+        pool,
+        "phase-1a-workflow-projection-updated",
+        novel_id,
+        job_id,
+        WorkflowEventType::ProjectionUpdated,
+        &json!({ "projection": READ_MODEL_PROJECTION }),
+    )
+    .await?;
+    record_workflow_event_if_absent(
+        pool,
+        "phase-1a-workflow-job-completed",
+        novel_id,
+        job_id,
+        WorkflowEventType::JobCompleted,
+        &json!({ "job_id": job_id }),
+    )
+    .await?;
+
+    Ok(WorkflowResult {
+        job_id,
+        accepted_scene_count: result.accepted_scene_count,
+        blocked_scene_count: result.blocked_scene_count,
+    })
+}
+
+pub async fn load_or_rebuild_demo_read_model(
+    pool: &SqlitePool,
+) -> Result<Option<CurrentReadModel>> {
+    let novel_id = demo_novel_id();
+
+    if let Some(model) = load_current_read_model(pool, novel_id).await? {
+        return Ok(Some(model));
+    }
+
+    rebuild_demo_projection(pool).await
+}
+
+pub async fn demo_projection_is_current(pool: &SqlitePool) -> Result<bool> {
+    projection_is_current(pool, READ_MODEL_PROJECTION, demo_novel_id()).await
+}
+
+pub async fn rebuild_demo_projection(pool: &SqlitePool) -> Result<Option<CurrentReadModel>> {
+    let novel_id = demo_novel_id();
+    let events = EventStore::new(pool.clone()).load_all(novel_id).await?;
+
+    if events.is_empty() {
+        return Ok(None);
+    }
+
+    let projected = project_demo_read_model(&events)?;
+    let last_event_id = events.last().map(|event| event.event_id.0.to_string());
+
+    save_current_read_model(pool, novel_id, &projected).await?;
+    record_projection_status(
+        pool,
+        READ_MODEL_PROJECTION,
+        novel_id,
+        last_event_id.as_deref(),
+    )
+    .await?;
+
+    Ok(Some(projected))
+}
+
+pub fn project_demo_read_model(events: &[EventEnvelope]) -> Result<CurrentReadModel> {
+    let mut novel = None;
+    let mut author_intent = None;
+    let mut current_focus = None;
+    let mut opening_pack = None;
+    let mut plotlines = Vec::new();
+    let mut scenes = Vec::new();
+    let mut chapter_promise = None;
+    let mut latest_verdict = None;
+    let mut latest_risk = None;
+
+    for event in events {
+        match event.event_type {
+            DomainEventType::NovelCreated => {
+                novel = Some(payload_field(&event.payload_json, "novel")?);
+            }
+            DomainEventType::AuthorIntentSet => {
+                author_intent = Some(payload_field(&event.payload_json, "author_intent")?);
+            }
+            DomainEventType::CurrentFocusSet => {
+                current_focus = Some(payload_field(&event.payload_json, "current_focus")?);
+            }
+            DomainEventType::OpeningPackCreated => {
+                opening_pack = Some(payload_field(&event.payload_json, "opening_pack")?);
+            }
+            DomainEventType::PlotLineCreated => {
+                plotlines.push(payload_field::<PlotLine>(&event.payload_json, "plotline")?);
+            }
+            DomainEventType::ChapterPromiseCreated => {
+                chapter_promise = Some(payload_field(&event.payload_json, "chapter_promise")?);
+            }
+            DomainEventType::ScenePlanned
+            | DomainEventType::SceneDrafted
+            | DomainEventType::SceneAudited => {
+                upsert_scene(
+                    &mut scenes,
+                    payload_field::<Scene>(&event.payload_json, "scene")?,
+                );
+            }
+            DomainEventType::AuditVerdictIssued => {
+                latest_verdict = Some(payload_field(&event.payload_json, "verdict")?);
+            }
+            DomainEventType::RiskScoreCalculated => {
+                latest_risk = Some(payload_field(&event.payload_json, "risk")?);
+            }
+            DomainEventType::SceneAccepted
+            | DomainEventType::SceneObserved
+            | DomainEventType::KnowledgeFactRecorded
+            | DomainEventType::ReaderDebtPlanted
+            | DomainEventType::PayoffRecorded
+            | DomainEventType::AuditCompleted
+            | DomainEventType::AuditFindingRaised
+            | DomainEventType::AutomationPolicySet => {}
+        }
+    }
+
+    scenes.sort_by_key(|scene| scene.id.0);
+    plotlines.sort_by_key(|plotline| plotline.priority);
+
+    Ok(CurrentReadModel {
+        novel: novel.ok_or_else(|| anyhow!("projection missing NovelCreated event"))?,
+        author_intent: author_intent
+            .ok_or_else(|| anyhow!("projection missing AuthorIntentSet event"))?,
+        current_focus: current_focus
+            .ok_or_else(|| anyhow!("projection missing CurrentFocusSet event"))?,
+        opening_pack: opening_pack
+            .ok_or_else(|| anyhow!("projection missing OpeningPackCreated event"))?,
+        plotlines,
+        scenes,
+        chapter_promise: chapter_promise
+            .ok_or_else(|| anyhow!("projection missing ChapterPromiseCreated event"))?,
+        latest_verdict,
+        latest_risk,
+    })
+}
+
+fn payload_field<T: DeserializeOwned>(payload: &Value, field: &str) -> Result<T> {
+    let value = payload
+        .get(field)
+        .ok_or_else(|| anyhow!("event payload missing field {field}"))?
+        .clone();
+
+    Ok(serde_json::from_value(value)?)
+}
+
+fn upsert_scene(scenes: &mut Vec<Scene>, scene: Scene) {
+    if let Some(existing) = scenes.iter_mut().find(|existing| existing.id == scene.id) {
+        *existing = scene;
+    } else {
+        scenes.push(scene);
+    }
+}
+
+fn demo_domain_events(read_model: &CurrentReadModel) -> Result<Vec<(EventEnvelope, u64)>> {
+    let novel_id = read_model.novel.id;
+    let chapter_id = read_model.chapter_promise.chapter_id;
+    let plotline = read_model
+        .plotlines
+        .first()
+        .ok_or_else(|| anyhow!("demo read model missing plotline"))?;
+    let scene_1 = read_model
+        .scenes
+        .first()
+        .ok_or_else(|| anyhow!("demo read model missing scene 1"))?;
+    let scene_2 = read_model
+        .scenes
+        .get(1)
+        .ok_or_else(|| anyhow!("demo read model missing scene 2"))?;
+    let scene_3 = read_model
+        .scenes
+        .get(2)
+        .ok_or_else(|| anyhow!("demo read model missing scene 3"))?;
+    let verdict = read_model
+        .latest_verdict
+        .as_ref()
+        .ok_or_else(|| anyhow!("demo read model missing audit verdict"))?;
+    let risk = read_model
+        .latest_risk
+        .as_ref()
+        .ok_or_else(|| anyhow!("demo read model missing risk score"))?;
+
+    Ok(vec![
+        novel_event(
+            0x201,
+            novel_id,
+            1,
+            DomainEventType::NovelCreated,
+            json!({ "novel": read_model.novel }),
+            "phase-1a:novel-created",
+        ),
+        novel_event(
+            0x202,
+            novel_id,
+            2,
+            DomainEventType::AuthorIntentSet,
+            json!({ "author_intent": read_model.author_intent }),
+            "phase-1a:author-intent-set",
+        ),
+        novel_event(
+            0x203,
+            novel_id,
+            3,
+            DomainEventType::CurrentFocusSet,
+            json!({ "current_focus": read_model.current_focus }),
+            "phase-1a:current-focus-set",
+        ),
+        novel_event(
+            0x204,
+            novel_id,
+            4,
+            DomainEventType::OpeningPackCreated,
+            json!({ "opening_pack": read_model.opening_pack }),
+            "phase-1a:opening-pack-created",
+        ),
+        aggregate_event(
+            0x205,
+            novel_id,
+            AggregateId(plotline.id.0),
+            1,
+            DomainEventType::PlotLineCreated,
+            json!({ "plotline": plotline }),
+            "phase-1a:plotline-created",
+        ),
+        aggregate_event(
+            0x206,
+            novel_id,
+            AggregateId(chapter_id.0),
+            1,
+            DomainEventType::ChapterPromiseCreated,
+            json!({ "chapter_promise": read_model.chapter_promise }),
+            "phase-1a:chapter-promise-created",
+        ),
+        scene_event(
+            0x207,
+            novel_id,
+            scene_1,
+            1,
+            DomainEventType::ScenePlanned,
+            "planned",
+        ),
+        scene_event(
+            0x208,
+            novel_id,
+            scene_1,
+            2,
+            DomainEventType::SceneDrafted,
+            "drafted",
+        ),
+        aggregate_event(
+            0x209,
+            novel_id,
+            AggregateId(scene_1.id.0),
+            3,
+            DomainEventType::SceneAccepted,
+            json!({ "scene_id": scene_1.id }),
+            "phase-1a:scene-1-accepted",
+        ),
+        scene_event(
+            0x20A,
+            novel_id,
+            scene_2,
+            1,
+            DomainEventType::ScenePlanned,
+            "planned",
+        ),
+        scene_event(
+            0x20B,
+            novel_id,
+            scene_2,
+            2,
+            DomainEventType::SceneDrafted,
+            "drafted",
+        ),
+        scene_event(
+            0x20C,
+            novel_id,
+            scene_2,
+            3,
+            DomainEventType::SceneAudited,
+            "audited",
+        ),
+        scene_event(
+            0x20D,
+            novel_id,
+            scene_3,
+            1,
+            DomainEventType::ScenePlanned,
+            "planned",
+        ),
+        scene_event(
+            0x20E,
+            novel_id,
+            scene_3,
+            2,
+            DomainEventType::SceneDrafted,
+            "drafted",
+        ),
+        aggregate_event(
+            0x20F,
+            novel_id,
+            AggregateId(scene_3.id.0),
+            3,
+            DomainEventType::SceneAccepted,
+            json!({ "scene_id": scene_3.id }),
+            "phase-1a:scene-3-accepted",
+        ),
+        aggregate_event(
+            0x210,
+            novel_id,
+            AggregateId(verdict.id.0),
+            1,
+            DomainEventType::AuditVerdictIssued,
+            json!({ "verdict": verdict }),
+            "phase-1a:audit-verdict-issued",
+        ),
+        aggregate_event(
+            0x211,
+            novel_id,
+            fixed_aggregate_id(0x122),
+            1,
+            DomainEventType::RiskScoreCalculated,
+            json!({ "risk": risk }),
+            "phase-1a:risk-score-calculated",
+        ),
+        aggregate_event(
+            0x212,
+            novel_id,
+            AggregateId(fixed_uuid(0x123)),
+            1,
+            DomainEventType::ReaderDebtPlanted,
+            json!({
+                "reader_debt_id": ReaderDebtId(fixed_uuid(0x123)),
+                "items": read_model.chapter_promise.new_reader_debt
+            }),
+            "phase-1a:reader-debt-planted",
+        ),
+        aggregate_event(
+            0x213,
+            novel_id,
+            AggregateId(fixed_uuid(0x124)),
+            1,
+            DomainEventType::PayoffRecorded,
+            json!({ "items": read_model.chapter_promise.delivered_payoff }),
+            "phase-1a:payoff-recorded",
+        ),
+    ])
+}
+
+fn novel_event(
+    event_id_suffix: u128,
+    novel_id: NovelId,
+    aggregate_version: u64,
+    event_type: DomainEventType,
+    payload_json: Value,
+    idempotency_key: &str,
+) -> (EventEnvelope, u64) {
+    aggregate_event(
+        event_id_suffix,
+        novel_id,
+        AggregateId(novel_id.0),
+        aggregate_version,
+        event_type,
+        payload_json,
+        idempotency_key,
+    )
+}
+
+fn scene_event(
+    event_id_suffix: u128,
+    novel_id: NovelId,
+    scene: &Scene,
+    aggregate_version: u64,
+    event_type: DomainEventType,
+    suffix: &str,
+) -> (EventEnvelope, u64) {
+    aggregate_event(
+        event_id_suffix,
+        novel_id,
+        AggregateId(scene.id.0),
+        aggregate_version,
+        event_type,
+        json!({ "scene": scene }),
+        &format!("phase-1a:scene-{}-{suffix}", scene.id.0),
+    )
+}
+
+fn aggregate_event(
+    event_id_suffix: u128,
+    novel_id: NovelId,
+    aggregate_id: AggregateId,
+    aggregate_version: u64,
+    event_type: DomainEventType,
+    payload_json: Value,
+    idempotency_key: &str,
+) -> (EventEnvelope, u64) {
+    (
+        EventEnvelope {
+            event_id: fixed_event_id(event_id_suffix),
+            novel_id,
+            aggregate_id,
+            aggregate_version,
+            event_type,
+            payload_schema_version: 1,
+            payload_json: normalize_payload(payload_json),
+            actor: Actor::System,
+            causation_id: None,
+            correlation_id: fixed_correlation_id(),
+            idempotency_key: idempotency_key.to_owned(),
+            created_at: fixed_created_at(),
+        },
+        aggregate_version - 1,
+    )
+}
+
+fn fixed_candidate_artifact_id(suffix: u128) -> CandidateArtifactId {
+    CandidateArtifactId(fixed_uuid(suffix))
+}
+
+fn fixed_event_id(suffix: u128) -> EventId {
+    EventId(fixed_uuid(suffix))
+}
+
+fn fixed_aggregate_id(suffix: u128) -> AggregateId {
+    AggregateId(fixed_uuid(suffix))
+}
+
+fn fixed_correlation_id() -> CorrelationId {
+    CorrelationId(fixed_uuid(0x250))
+}
+
+fn fixed_uuid(suffix: u128) -> Uuid {
+    Uuid::from_u128(suffix)
+}
+
+fn fixed_created_at() -> OffsetDateTime {
+    OffsetDateTime::from_unix_timestamp(1_782_432_000).expect("fixed timestamp is valid")
+}
+
+fn normalize_payload(payload: Value) -> Value {
+    serde_json::from_str(&serde_json::to_string(&payload).expect("payload should serialize"))
+        .expect("payload should deserialize")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn demo_projection_rebuilds_full_current_read_model_from_events() {
+        let model = build_demo_read_model();
+        let events = demo_domain_events(&model)
+            .expect("demo domain events should be generated")
+            .into_iter()
+            .map(|(event, _)| event)
+            .collect::<Vec<_>>();
+
+        let projected =
+            project_demo_read_model(&events).expect("demo read model should project from events");
+
+        assert_eq!(
+            serde_json::to_value(&projected).unwrap(),
+            serde_json::to_value(&model).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn reset_seed_and_rebuild_demo_projection_round_trip() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+
+        assert!(load_or_rebuild_demo_read_model(&pool)
+            .await
+            .unwrap()
+            .is_none());
+
+        seed_demo(&pool).await.unwrap();
+        reset_demo(&pool).await.unwrap();
+        assert!(load_or_rebuild_demo_read_model(&pool)
+            .await
+            .unwrap()
+            .is_none());
+
+        seed_demo(&pool).await.unwrap();
+        let projected = load_or_rebuild_demo_read_model(&pool)
+            .await
+            .unwrap()
+            .expect("seed should create a projection");
+
+        assert_eq!(projected.novel.title, "Ember Ascendant");
+        assert!(demo_projection_is_current(&pool).await.unwrap());
+    }
+}

@@ -1,10 +1,55 @@
 import { AlertTriangle, ClipboardCheck, FileSearch, ShieldAlert } from "lucide-react";
+import { useEffect, useState } from "react";
+
+import { getCurrentReadModel, type CurrentReadModel } from "../api/client";
 
 type AuditPanelProps = {
   compact?: boolean;
 };
 
 export function AuditPanel({ compact = false }: AuditPanelProps) {
+  const [readModel, setReadModel] = useState<CurrentReadModel | null>(null);
+
+  useEffect(() => {
+    let active = true;
+
+    async function loadAuditEvidence() {
+      try {
+        const current = await getCurrentReadModel();
+
+        if (active) {
+          setReadModel(current);
+        }
+      } catch {
+        if (active) {
+          setReadModel(null);
+        }
+      }
+    }
+
+    void loadAuditEvidence();
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const fatalFinding = readModel?.latest_verdict?.accepted_findings.find(
+    (finding) => finding.severity === "fatal",
+  );
+  const evidence = fatalFinding?.evidence[0]?.quote;
+  const recommendation = fatalFinding?.suggested_action;
+  const auditTitle = fatalFinding
+    ? fatalFinding.category.replace(/_/g, " ")
+    : readModel
+      ? "No fatal audit finding"
+      : "Audit evidence loading";
+  const auditSummary =
+    evidence ??
+    (readModel
+      ? "The current persisted read model has no fatal evidence to display."
+      : "Waiting for persisted audit evidence from the local backend.");
+
   return (
     <section className="workbench-panel rounded-lg p-5 sm:p-6" aria-labelledby="audit-panel-title">
       <div className="flex items-start gap-4">
@@ -14,11 +59,10 @@ export function AuditPanel({ compact = false }: AuditPanelProps) {
         <div className="min-w-0">
           <p className="text-sm font-medium text-blocker">Fatal audit</p>
           <h2 id="audit-panel-title" className="mt-2 text-xl font-semibold">
-            Character knowledge leak
+            {auditTitle}
           </h2>
           <p className="mt-3 text-sm leading-6 text-muted-foreground">
-            Mei states the sealed ember vein exists before any accepted scene establishes how she
-            learned it.
+            {auditSummary}
           </p>
         </div>
       </div>
@@ -30,8 +74,7 @@ export function AuditPanel({ compact = false }: AuditPanelProps) {
             Fatal finding evidence
           </div>
           <p className="mt-3 text-sm leading-6 text-muted-foreground">
-            Scene three line 42 references the vein directly; accepted projection only contains
-            rumors of furnace debt.
+            {auditSummary}
           </p>
         </div>
         {!compact ? (
@@ -41,8 +84,10 @@ export function AuditPanel({ compact = false }: AuditPanelProps) {
               Audit recommendation
             </div>
             <p className="mt-3 text-sm leading-6 text-muted-foreground">
-              Rewrite the line as suspicion, or add accepted evidence from a prior discovery beat
-              before resubmitting the chapter.
+              {recommendation ??
+                (readModel
+                  ? "No blocking audit recommendation is required for the current projection."
+                  : "Load or seed the persisted demo projection before accepting audit recommendations.")}
             </p>
           </div>
         ) : null}

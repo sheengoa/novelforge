@@ -18,12 +18,50 @@ export type SettingsResponse = {
   api_key_configured: boolean;
 };
 
-const SESSION_TOKEN = "local-dev-token";
+export type CurrentReadModel = {
+  novel: {
+    title: string;
+  };
+  plotlines: Array<{
+    name: string;
+  }>;
+  scenes: Array<{
+    id: string;
+    purpose: string;
+    status: string;
+    draft?: string | null;
+  }>;
+  latest_verdict?: {
+    final_verdict: string;
+    accepted_findings: Array<{
+      severity: string;
+      category: string;
+      suggested_action: string;
+      evidence: Array<{
+        scene_id: string;
+        quote: string;
+      }>;
+    }>;
+    required_actions: string[];
+  } | null;
+  latest_risk?: {
+    score: number;
+    action: string;
+  } | null;
+};
+
+export function getSessionToken(): string {
+  return (
+    window.localStorage.getItem("novelforge.sessionToken") ||
+    import.meta.env.VITE_NOVELFORGE_SESSION_TOKEN ||
+    "local-dev-token"
+  );
+}
 
 function apiHeaders(): HeadersInit {
   return {
     Accept: "application/json",
-    "x-novelforge-session": SESSION_TOKEN,
+    "x-novelforge-session": getSessionToken(),
   };
 }
 
@@ -52,6 +90,18 @@ export async function getCurrentReview(): Promise<CurrentReview> {
   }
 
   return response.json() as Promise<CurrentReview>;
+}
+
+export async function getCurrentReadModel(): Promise<CurrentReadModel> {
+  const response = await fetch("/api/read-model/current", {
+    headers: apiHeaders(),
+  });
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to fetch current read model");
+  }
+
+  return response.json() as Promise<CurrentReadModel>;
 }
 
 export async function startWriteChapter(): Promise<StartWriteChapterResponse> {

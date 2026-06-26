@@ -877,6 +877,9 @@ name = "novelforge-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "novelforge-engine",
+ "novelforge-store",
+ "sqlx",
  "tokio",
 ]
 
@@ -899,9 +902,13 @@ dependencies = [
  "anyhow",
  "novelforge-core",
  "novelforge-llm",
+ "novelforge-store",
+ "serde",
  "serde_json",
+ "sqlx",
  "time",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

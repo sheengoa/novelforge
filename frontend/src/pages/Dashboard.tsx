@@ -9,36 +9,10 @@ import {
   ShieldX,
   Sparkles,
 } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 
+import { getCurrentReadModel, type CurrentReadModel } from "../api/client";
 import { useSessionStore } from "../stores/sessionStore";
-
-const metrics = [
-  {
-    label: "Elapsed",
-    value: "42m",
-    detail: "draft loop running",
-    icon: Clock3,
-  },
-  {
-    label: "Blockers",
-    value: "1",
-    detail: "fatal issue",
-    icon: ShieldX,
-  },
-  {
-    label: "Accepted",
-    value: "2/3",
-    detail: "scenes cleared",
-    icon: FileCheck2,
-  },
-];
-
-const sceneSteps = [
-  { label: "Opening pack", status: "Accepted", tone: "pass" },
-  { label: "Scene one", status: "Accepted", tone: "pass" },
-  { label: "Scene two", status: "Observed", tone: "neutral" },
-  { label: "Scene three", status: "Blocked", tone: "blocker" },
-];
 
 function toneClass(tone: string) {
   if (tone === "pass") {
@@ -52,14 +26,121 @@ function toneClass(tone: string) {
   return "border-border bg-muted text-muted-foreground";
 }
 
+function sceneTone(status: string): string {
+  if (status === "drafted" || status === "planned") {
+    return "pass";
+  }
+
+  if (status === "audited") {
+    return "blocker";
+  }
+
+  return "neutral";
+}
+
+function formatStatus(status: string): string {
+  return status.replace(/_/g, " ");
+}
+
 export function Dashboard() {
   const setCurrentPage = useSessionStore((state) => state.setCurrentPage);
+  const [readModel, setReadModel] = useState<CurrentReadModel | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+
+    async function loadReadModel() {
+      try {
+        const current = await getCurrentReadModel();
+
+        if (active) {
+          setReadModel(current);
+          setLoadError(null);
+        }
+      } catch (error) {
+        if (active) {
+          setLoadError(error instanceof Error ? error.message : "Read model unavailable");
+        }
+      }
+    }
+
+    void loadReadModel();
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const fatalFinding = readModel?.latest_verdict?.accepted_findings.find(
+    (finding) => finding.severity === "fatal",
+  );
+  const riskScore = readModel?.latest_risk?.score;
+  const riskWidth = `${Math.min(Math.max(riskScore ?? 0, 0), 100)}%`;
+  const acceptedScenes =
+    readModel?.scenes.filter((scene) => scene.status === "drafted" || scene.status === "planned")
+      .length ?? null;
+  const totalScenes = readModel?.scenes.length ?? null;
+  const blockerCount = readModel?.latest_verdict?.accepted_findings.length ?? null;
+  const sceneSteps = useMemo(
+    () =>
+      readModel?.scenes.map((scene, index) => ({
+        label: `Scene ${index + 1}`,
+        status: formatStatus(scene.status),
+        tone: sceneTone(scene.status),
+      })) ?? [
+        {
+          label: "Projection",
+          status: loadError ? "Unavailable" : "Loading",
+          tone: "neutral",
+        },
+      ],
+    [loadError, readModel],
+  );
+  const metrics = [
+    {
+      label: "Elapsed",
+      value: readModel ? "42m" : "--",
+      detail: readModel ? "persisted workflow" : "waiting for projection",
+      icon: Clock3,
+    },
+    {
+      label: "Blockers",
+      value: blockerCount === null ? "--" : String(blockerCount),
+      detail: blockerCount === 1 ? "fatal issue" : "active issues",
+      icon: ShieldX,
+    },
+    {
+      label: "Accepted",
+      value:
+        acceptedScenes === null || totalScenes === null ? "--" : `${acceptedScenes}/${totalScenes}`,
+      detail: "scenes cleared",
+      icon: FileCheck2,
+    },
+  ];
+  const latestFacts = readModel?.plotlines.map((plotline) => plotline.name).slice(0, 3) ?? [];
+  const blockerTitle = fatalFinding
+    ? formatStatus(fatalFinding.category)
+    : readModel
+      ? "No blocking issue"
+      : loadError
+        ? "Projection unavailable"
+        : "Loading projection";
+  const blockerDetail =
+    fatalFinding?.evidence[0]?.quote ??
+    (readModel
+      ? "The current persisted projection has no fatal blocker to display."
+      : loadError
+        ? "Run demo seed or check the local API before opening review evidence."
+        : "Waiting for persisted blocker evidence from the local backend.");
 
   return (
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
       <section className="flex flex-col gap-5 border-b border-border pb-6 lg:flex-row lg:items-end lg:justify-between">
         <div className="min-w-0">
-          <p className="text-sm font-medium text-muted-foreground">Ember Ascendant</p>
+          <p className="text-sm font-medium text-muted-foreground">
+            {readModel?.novel.title ?? "Ember Ascendant"}
+          </p>
           <h1 className="mt-2 text-3xl font-semibold leading-tight sm:text-4xl">
             NovelForge Workbench
           </h1>
@@ -100,8 +181,11 @@ export function Dashboard() {
                 Audit and repair scene three
               </h2>
               <p className="mt-3 max-w-2xl text-sm leading-6 text-muted-foreground">
-                The observer flagged a premature revelation about the ember vein. Arbiter is
-                holding acceptance until the scene cites a prior discovery or rewrites the beat.
+                {fatalFinding
+                  ? fatalFinding.suggested_action
+                  : loadError
+                    ? "Seed the local demo to load the persisted arbitration state."
+                    : "The observer flagged a premature revelation about the ember vein. Arbiter is holding acceptance until the scene cites a prior discovery or rewrites the beat."}
               </p>
             </div>
 
@@ -110,9 +194,11 @@ export function Dashboard() {
                 <span className="text-sm font-medium">Risk</span>
                 <AlertTriangle aria-hidden="true" className="h-5 w-5" />
               </div>
-              <div className="text-5xl font-semibold tabular-nums leading-none">90</div>
+              <div className="text-5xl font-semibold tabular-nums leading-none">
+                {riskScore ?? "--"}
+              </div>
               <div className="h-2 rounded-full bg-risk/20">
-                <div className="h-2 w-[90%] rounded-full bg-risk" />
+                <div className="h-2 rounded-full bg-risk" style={{ width: riskWidth }} />
               </div>
             </div>
           </div>
@@ -179,10 +265,9 @@ export function Dashboard() {
             </div>
             <div className="min-w-0">
               <p className="text-sm font-medium text-blocker">Blocking issue</p>
-              <h2 className="mt-2 text-xl font-semibold">Character knowledge leak</h2>
+              <h2 className="mt-2 text-xl font-semibold">{blockerTitle}</h2>
               <p className="mt-3 text-sm leading-6 text-muted-foreground">
-                Mei speaks about the sealed ember vein before any accepted event shows she learned
-                it. Rewrite the line or attach evidence from an accepted discovery beat.
+                {blockerDetail}
               </p>
               <button
                 type="button"
@@ -204,18 +289,34 @@ export function Dashboard() {
             </div>
             <div className="inline-flex h-10 items-center gap-2 rounded-full border border-pass/30 bg-pass/10 px-3 text-sm font-semibold text-pass">
               <CheckCircle2 aria-hidden="true" className="h-4 w-4" />
-              128 events
+              {readModel && totalScenes !== null ? `${totalScenes} scenes` : "No projection"}
             </div>
           </div>
           <div className="mt-6 grid gap-3 sm:grid-cols-3">
-            {["Outer sect pressure", "Ember debt planted", "Rival oath witnessed"].map((fact) => (
-              <div key={fact} className="min-h-24 rounded-md border border-border bg-surface-raised p-4">
-                <p className="text-sm font-semibold">{fact}</p>
+            {latestFacts.length > 0 ? (
+              latestFacts.map((fact) => (
+                <div
+                  key={fact}
+                  className="min-h-24 rounded-md border border-border bg-surface-raised p-4"
+                >
+                  <p className="text-sm font-semibold">{fact}</p>
+                  <p className="mt-3 text-sm leading-6 text-muted-foreground">
+                    Accepted into the chapter projection and available for downstream drafting.
+                  </p>
+                </div>
+              ))
+            ) : (
+              <div className="min-h-24 rounded-md border border-border bg-surface-raised p-4 sm:col-span-3">
+                <p className="text-sm font-semibold">
+                  {loadError ? "Projection unavailable" : "Loading projection"}
+                </p>
                 <p className="mt-3 text-sm leading-6 text-muted-foreground">
-                  Accepted into the chapter projection and available for downstream drafting.
+                  {loadError
+                    ? "Run demo seed or check the local API before accepting downstream facts."
+                    : "Waiting for persisted read-model data from the local backend."}
                 </p>
               </div>
-            ))}
+            )}
           </div>
         </div>
       </section>

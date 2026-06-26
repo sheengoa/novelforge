@@ -17,6 +17,7 @@ const DEFAULT_SESSION_TOKEN: &str = "local-dev-token";
 #[derive(Clone)]
 pub struct AppState {
     pub pool: SqlitePool,
+    pub session_token: String,
 }
 
 pub async fn app() -> anyhow::Result<Router> {
@@ -33,7 +34,10 @@ pub fn app_with_pool(pool: SqlitePool) -> Router {
 }
 
 fn app_with_pool_and_token(pool: SqlitePool, session_token: String) -> Router {
-    let state = AppState { pool };
+    let state = AppState {
+        pool,
+        session_token: session_token.clone(),
+    };
     let protected = Router::new()
         .route("/api/jobs/write-chapter", post(routes::write_chapter))
         .route("/api/read-model/current", get(routes::current_read_model))
@@ -47,7 +51,10 @@ fn app_with_pool_and_token(pool: SqlitePool, session_token: String) -> Router {
 
     Router::new()
         .route("/api/health", get(routes::health))
-        .route("/api/ws/jobs/:job_id", get(ws::job_ws))
+        .route(
+            "/api/ws/jobs/:job_id",
+            get(ws::job_ws).with_state(state.clone()),
+        )
         .merge(protected)
         .layer(TraceLayer::new_for_http())
 }
@@ -114,12 +121,12 @@ mod tests {
         let response = super::app_with_pool(pool)
             .oneshot(
                 Request::builder()
-                    .uri("/api/review/current")
+                    .uri("/api/settings")
                     .body(Body::empty())
                     .expect("request should build"),
             )
             .await
-            .expect("review request should succeed");
+            .expect("settings request should succeed");
 
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
@@ -131,13 +138,13 @@ mod tests {
         let response = super::app_with_pool(pool)
             .oneshot(
                 Request::builder()
-                    .uri("/api/review/current")
+                    .uri("/api/settings")
                     .header("x-novelforge-session", "local-dev-token")
                     .body(Body::empty())
                     .expect("request should build"),
             )
             .await
-            .expect("review request should succeed");
+            .expect("settings request should succeed");
 
         assert_eq!(response.status(), StatusCode::OK);
     }
@@ -237,8 +244,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn current_read_model_route_returns_phase_1a_story_state() {
+    async fn current_read_model_route_returns_not_found_before_seed() {
         let pool = novelforge_store::db::connect_memory().await.unwrap();
+
+        let response = super::app_with_pool(pool)
+            .oneshot(
+                Request::builder()
+                    .uri("/api/read-model/current")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("read model request should succeed");
+
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn current_read_model_route_returns_phase_1a_story_state_after_seed() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        novelforge_engine::demo_runtime::seed_demo(&pool)
+            .await
+            .expect("demo seed should succeed");
 
         let response = super::app_with_pool(pool)
             .oneshot(
@@ -265,6 +293,9 @@ mod tests {
     #[tokio::test]
     async fn current_review_route_returns_blocked_fatal_count() {
         let pool = novelforge_store::db::connect_memory().await.unwrap();
+        novelforge_engine::demo_runtime::seed_demo(&pool)
+            .await
+            .expect("demo seed should succeed");
 
         let response = super::app_with_pool(pool)
             .oneshot(

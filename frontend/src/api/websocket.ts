@@ -19,7 +19,8 @@ type JobEventConnectionOptions = {
 
 function getWebsocketUrl(jobId: string): string {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const path = `/api/ws/jobs/${encodeURIComponent(jobId)}`;
+  const session = encodeURIComponent(getSessionToken());
+  const path = `/api/ws/jobs/${encodeURIComponent(jobId)}?session=${session}`;
 
   return `${protocol}//${window.location.host}${path}`;
 }
@@ -89,3 +90,4 @@ export function connectJobEvents(
     }
   };
 }
+import { getSessionToken } from "./client";

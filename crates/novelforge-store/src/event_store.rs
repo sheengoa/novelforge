@@ -17,6 +17,10 @@ impl EventStore {
     }
 
     pub async fn append(&self, envelope: &EventEnvelope, expected_version: u64) -> Result<()> {
+        if envelope.idempotency_key.trim().is_empty() {
+            return Err(anyhow!("idempotency key is required"));
+        }
+
         // Single-writer assumption: this store uses one SQLite connection; DB uniqueness
         // constraints are still the backstop for duplicate aggregate/idempotency writes.
         let mut tx = self.pool.begin().await?;
@@ -95,7 +99,7 @@ impl EventStore {
         .bind(actor_json)
         .bind(envelope.causation_id.map(|id| id.0.to_string()))
         .bind(envelope.correlation_id.0.to_string())
-        .bind(envelope.idempotency_key.as_deref())
+        .bind(envelope.idempotency_key.as_str())
         .bind(created_at)
         .execute(&mut *tx)
         .await;
@@ -154,10 +158,6 @@ async fn load_by_idempotency_key(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     envelope: &EventEnvelope,
 ) -> Result<Option<EventEnvelope>> {
-    let Some(idempotency_key) = envelope.idempotency_key.as_deref() else {
-        return Ok(None);
-    };
-
     let row = sqlx::query(
         r#"
         SELECT
@@ -178,7 +178,7 @@ async fn load_by_idempotency_key(
         "#,
     )
     .bind(envelope.novel_id.0.to_string())
-    .bind(idempotency_key)
+    .bind(envelope.idempotency_key.as_str())
     .fetch_optional(&mut **tx)
     .await?;
 
@@ -269,7 +269,7 @@ mod tests {
         novel_id: NovelId,
         aggregate_id: AggregateId,
         aggregate_version: u64,
-        idempotency_key: Option<&str>,
+        idempotency_key: &str,
     ) -> EventEnvelope {
         EventEnvelope {
             event_id: EventId::new(),
@@ -282,7 +282,7 @@ mod tests {
             actor: Actor::Agent("planner".to_string()),
             causation_id: Some(EventId::new()),
             correlation_id: CorrelationId::new(),
-            idempotency_key: idempotency_key.map(str::to_string),
+            idempotency_key: idempotency_key.to_owned(),
             created_at: OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap(),
         }
     }
@@ -299,6 +299,9 @@ mod tests {
         assert!(columns
             .iter()
             .any(|row| row.get::<String, _>("name") == "sequence"));
+        assert!(columns.iter().any(|row| {
+            row.get::<String, _>("name") == "idempotency_key" && row.get::<i64, _>("notnull") == 1
+        }));
     }
 
     #[tokio::test]
@@ -307,7 +310,7 @@ mod tests {
         let store = EventStore::new(pool);
         let novel_id = NovelId::new();
         let aggregate_id = AggregateId::new();
-        let event = envelope(novel_id, aggregate_id, 1, Some("create-novel"));
+        let event = envelope(novel_id, aggregate_id, 1, "create-novel");
 
         store.append(&event, 0).await.unwrap();
         store.append(&event, 0).await.unwrap();
@@ -327,7 +330,7 @@ mod tests {
         ] {
             let pool = crate::db::connect_memory().await.unwrap();
             let store = EventStore::new(pool);
-            let original = envelope(NovelId::new(), AggregateId::new(), 1, Some("create-novel"));
+            let original = envelope(NovelId::new(), AggregateId::new(), 1, "create-novel");
             store.append(&original, 0).await.unwrap();
 
             let mut replay = original.clone();
@@ -343,16 +346,27 @@ mod tests {
         let store = EventStore::new(pool);
         let novel_id = NovelId::new();
         let aggregate_id = AggregateId::new();
-        let event = envelope(novel_id, aggregate_id, 1, Some("create-novel"));
+        let event = envelope(novel_id, aggregate_id, 1, "create-novel");
 
         store.append(&event, 1).await.unwrap_err();
+    }
+
+    #[tokio::test]
+    async fn missing_idempotency_key_errors() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let store = EventStore::new(pool);
+        let event = envelope(NovelId::new(), AggregateId::new(), 1, "");
+
+        let error = store.append(&event, 0).await.unwrap_err();
+
+        assert_eq!(error.to_string(), "idempotency key is required");
     }
 
     #[tokio::test]
     async fn aggregate_version_zero_on_empty_aggregate_errors() {
         let pool = crate::db::connect_memory().await.unwrap();
         let store = EventStore::new(pool);
-        let event = envelope(NovelId::new(), AggregateId::new(), 0, Some("bad-version"));
+        let event = envelope(NovelId::new(), AggregateId::new(), 0, "bad-version");
 
         store.append(&event, 0).await.unwrap_err();
     }
@@ -361,7 +375,7 @@ mod tests {
     async fn aggregate_version_gap_on_empty_aggregate_errors() {
         let pool = crate::db::connect_memory().await.unwrap();
         let store = EventStore::new(pool);
-        let event = envelope(NovelId::new(), AggregateId::new(), 99, Some("bad-version"));
+        let event = envelope(NovelId::new(), AggregateId::new(), 99, "bad-version");
 
         store.append(&event, 0).await.unwrap_err();
     }
@@ -372,8 +386,8 @@ mod tests {
         let store = EventStore::new(pool);
         let novel_id = NovelId::new();
         let aggregate_id = AggregateId::new();
-        let first = envelope(novel_id, aggregate_id, 1, Some("event-1"));
-        let mut second = envelope(novel_id, aggregate_id, 2, Some("event-2"));
+        let first = envelope(novel_id, aggregate_id, 1, "event-1");
+        let mut second = envelope(novel_id, aggregate_id, 2, "event-2");
         second.event_type = DomainEventType::AuthorIntentSet;
         second.created_at = OffsetDateTime::from_unix_timestamp(1_600_000_000).unwrap();
 
@@ -399,7 +413,7 @@ mod tests {
         let store = EventStore::new(pool);
         let novel_id = NovelId::new();
         let aggregate_id = AggregateId::new();
-        let event = envelope(novel_id, aggregate_id, 1, Some("create-novel"));
+        let event = envelope(novel_id, aggregate_id, 1, "create-novel");
 
         store.append(&event, 0).await.unwrap();
 
@@ -416,6 +430,6 @@ mod tests {
         assert!(matches!(saved.actor, Actor::Agent(ref name) if name == "planner"));
         assert_eq!(saved.aggregate_version, 1);
         assert_eq!(saved.payload_json, json!({ "title": "A Test Novel" }));
-        assert_eq!(saved.idempotency_key.as_deref(), Some("create-novel"));
+        assert_eq!(saved.idempotency_key, "create-novel");
     }
 }

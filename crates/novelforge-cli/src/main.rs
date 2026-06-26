@@ -1,20 +1,33 @@
+const DEFAULT_DATABASE_URL: &str = "sqlite:.novelforge/novelforge.sqlite";
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let command = std::env::args().nth(1);
-    let output = handle_command(command.as_deref())?;
+    let database_url = std::env::var("NOVELFORGE_DATABASE_URL")
+        .unwrap_or_else(|_| DEFAULT_DATABASE_URL.to_owned());
+    let output = handle_command(command.as_deref(), &database_url).await?;
     println!("{output}");
     Ok(())
 }
 
-fn handle_command(command: Option<&str>) -> anyhow::Result<String> {
+async fn handle_command(command: Option<&str>, database_url: &str) -> anyhow::Result<String> {
     match command.unwrap_or("doctor") {
-        "doctor" => {
-            let database_url = std::env::var("NOVELFORGE_DATABASE_URL").ok();
+        "doctor" => Ok(run_doctor(database_url).await.render()),
+        "demo-seed" => {
+            let pool = novelforge_store::db::connect(database_url).await?;
+            let result = novelforge_engine::demo_runtime::seed_demo(&pool).await?;
 
-            Ok(run_doctor(database_url.as_deref()).render())
+            Ok(format!(
+                "Demo seed ready: Ember Ascendant\njob_id: {}\naccepted_scene_count: {}\nblocked_scene_count: {}",
+                result.job_id.0, result.accepted_scene_count, result.blocked_scene_count
+            ))
         }
-        "demo-seed" => Ok("Demo seed ready: Ember Ascendant".to_owned()),
-        "reset-demo" => Ok("Demo reset complete".to_owned()),
+        "reset-demo" => {
+            let pool = novelforge_store::db::connect(database_url).await?;
+            novelforge_engine::demo_runtime::reset_demo(&pool).await?;
+
+            Ok("Demo reset complete".to_owned())
+        }
         name => anyhow::bail!("unknown command: {name}"),
     }
 }
@@ -22,19 +35,34 @@ fn handle_command(command: Option<&str>) -> anyhow::Result<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DoctorReport {
     database_url_configured: bool,
+    database_connection: &'static str,
     projection_check: &'static str,
 }
 
-fn run_doctor(database_url: Option<&str>) -> DoctorReport {
-    let database_url_configured = database_url.is_some_and(|value| !value.trim().is_empty());
+async fn run_doctor(database_url: &str) -> DoctorReport {
+    let database_url_configured = std::env::var("NOVELFORGE_DATABASE_URL")
+        .ok()
+        .is_some_and(|value| !value.trim().is_empty());
+
+    let Ok(pool) = novelforge_store::db::connect(database_url).await else {
+        return DoctorReport {
+            database_url_configured,
+            database_connection: "failed",
+            projection_check: "unavailable",
+        };
+    };
+
+    let projection_check =
+        match novelforge_engine::demo_runtime::demo_projection_is_current(&pool).await {
+            Ok(true) => "current",
+            Ok(false) => "missing",
+            Err(_) => "unavailable",
+        };
 
     DoctorReport {
         database_url_configured,
-        projection_check: if database_url_configured {
-            "unavailable"
-        } else {
-            "skipped"
-        },
+        database_connection: "ok",
+        projection_check,
     }
 }
 
@@ -43,7 +71,7 @@ impl DoctorReport {
         let config_status = if self.database_url_configured {
             "present"
         } else {
-            "missing"
+            "default"
         };
 
         [
@@ -51,8 +79,8 @@ impl DoctorReport {
             format!("config: {config_status}"),
             "provider: mock".to_owned(),
             format!("database_url_configured: {}", self.database_url_configured),
+            format!("database_connection: {}", self.database_connection),
             format!("projection_check: {}", self.projection_check),
-            "projection: not checked in shell mode".to_owned(),
         ]
         .join("\n")
     }
@@ -62,55 +90,97 @@ impl DoctorReport {
 mod tests {
     use super::*;
 
-    #[test]
-    fn defaults_to_doctor() {
-        let output = handle_command(None).unwrap();
+    fn test_database_url(name: &str) -> String {
+        let path = std::env::temp_dir().join(format!(
+            "novelforge-cli-{name}-{}.sqlite",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+
+        format!("sqlite:{}", path.display())
+    }
+
+    #[tokio::test]
+    async fn defaults_to_doctor() {
+        let output = handle_command(None, &test_database_url("defaults"))
+            .await
+            .unwrap();
 
         assert!(output.contains("NovelForge doctor"));
         assert!(output.contains("config:"));
         assert!(output.contains("provider: mock"));
-        assert!(output.contains("projection: not checked in shell mode"));
+        assert!(output.contains("database_connection: ok"));
     }
 
-    #[test]
-    fn runs_doctor() {
-        let output = handle_command(Some("doctor")).unwrap();
+    #[tokio::test]
+    async fn runs_doctor() {
+        let output = handle_command(Some("doctor"), &test_database_url("doctor"))
+            .await
+            .unwrap();
 
         assert!(output.contains("NovelForge doctor"));
         assert!(output.contains("provider: mock"));
     }
 
-    #[test]
-    fn doctor_detects_missing_database_url_configuration() {
-        let report = run_doctor(None);
+    #[tokio::test]
+    async fn doctor_reports_missing_projection_before_seed() {
+        let report = run_doctor(&test_database_url("missing-projection")).await;
 
-        assert!(!report.database_url_configured);
-        assert_eq!(report.projection_check, "skipped");
-
-        let output = report.render();
-        assert!(output.contains("database_url_configured: false"));
-        assert!(output.contains("projection_check: skipped"));
+        assert_eq!(report.database_connection, "ok");
+        assert_eq!(report.projection_check, "missing");
     }
 
-    #[test]
-    fn runs_demo_seed() {
-        assert_eq!(
-            handle_command(Some("demo-seed")).unwrap(),
-            "Demo seed ready: Ember Ascendant"
+    #[tokio::test]
+    async fn runs_demo_seed_and_doctor_sees_projection() {
+        let database_url = test_database_url("seed");
+
+        let output = handle_command(Some("demo-seed"), &database_url)
+            .await
+            .unwrap();
+        assert!(output.contains("Demo seed ready: Ember Ascendant"));
+        assert!(output.contains("accepted_scene_count: 2"));
+        assert!(output.contains("blocked_scene_count: 1"));
+
+        let pool = novelforge_store::db::connect(&database_url).await.unwrap();
+        assert!(
+            novelforge_engine::demo_runtime::load_or_rebuild_demo_read_model(&pool)
+                .await
+                .unwrap()
+                .is_some()
         );
+
+        let report = run_doctor(&database_url).await;
+        assert_eq!(report.projection_check, "current");
     }
 
-    #[test]
-    fn runs_reset_demo() {
+    #[tokio::test]
+    async fn runs_reset_demo() {
+        let database_url = test_database_url("reset");
+
+        handle_command(Some("demo-seed"), &database_url)
+            .await
+            .unwrap();
         assert_eq!(
-            handle_command(Some("reset-demo")).unwrap(),
+            handle_command(Some("reset-demo"), &database_url)
+                .await
+                .unwrap(),
             "Demo reset complete"
         );
+
+        let pool = novelforge_store::db::connect(&database_url).await.unwrap();
+        assert!(
+            novelforge_engine::demo_runtime::load_or_rebuild_demo_read_model(&pool)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
-    #[test]
-    fn rejects_unknown_command() {
-        let err = handle_command(Some("wat")).unwrap_err();
+    #[tokio::test]
+    async fn rejects_unknown_command() {
+        let err = handle_command(Some("wat"), &test_database_url("unknown"))
+            .await
+            .unwrap_err();
 
         assert_eq!(err.to_string(), "unknown command: wat");
     }
