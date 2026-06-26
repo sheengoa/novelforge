@@ -14,7 +14,8 @@ pub fn arbitrate(findings: Vec<AuditFinding>) -> AuditVerdict {
             continue;
         }
 
-        if finding.blocking && finding.severity == AuditSeverity::Fatal {
+        if finding.severity == AuditSeverity::Fatal {
+            finding.blocking = true;
             required_actions.push(finding.suggested_action.clone());
         }
 
@@ -42,21 +43,21 @@ mod tests {
     use novelforge_core::ids::SceneId;
     use novelforge_core::models::{EvidenceRef, FinalVerdict};
 
-    fn fatal_finding(evidence: Vec<EvidenceRef>) -> AuditFinding {
+    fn fatal_finding(evidence: Vec<EvidenceRef>, blocking: bool) -> AuditFinding {
         AuditFinding {
             id: "fatal".to_owned(),
             severity: AuditSeverity::Fatal,
             category: "continuity".to_owned(),
             evidence,
             confidence: 0.95,
-            blocking: true,
+            blocking,
             suggested_action: "Keep the secret hidden.".to_owned(),
         }
     }
 
     #[test]
     fn arbiter_suppresses_evidence_free_fatal_finding() {
-        let verdict = arbitrate(vec![fatal_finding(vec![])]);
+        let verdict = arbitrate(vec![fatal_finding(vec![], true)]);
 
         assert!(matches!(verdict.final_verdict, FinalVerdict::Pass));
         assert!(verdict.accepted_findings.is_empty());
@@ -70,14 +71,33 @@ mod tests {
 
     #[test]
     fn arbiter_blocks_evidence_backed_fatal_finding() {
-        let verdict = arbitrate(vec![fatal_finding(vec![EvidenceRef {
-            scene_id: SceneId::new(),
-            quote: "hidden ember secret".to_owned(),
-            source_hash: "len:19".to_owned(),
-        }])]);
+        let verdict = arbitrate(vec![fatal_finding(
+            vec![EvidenceRef {
+                scene_id: SceneId::new(),
+                quote: "hidden ember secret".to_owned(),
+                source_hash: "len:19".to_owned(),
+            }],
+            true,
+        )]);
 
         assert!(matches!(verdict.final_verdict, FinalVerdict::Blocked));
         assert_eq!(verdict.accepted_findings.len(), 1);
         assert_eq!(verdict.required_actions.len(), 1);
+    }
+
+    #[test]
+    fn arbiter_blocks_evidence_backed_fatal_even_when_input_is_non_blocking() {
+        let verdict = arbitrate(vec![fatal_finding(
+            vec![EvidenceRef {
+                scene_id: SceneId::new(),
+                quote: "hidden ember secret".to_owned(),
+                source_hash: "len:19".to_owned(),
+            }],
+            false,
+        )]);
+
+        assert!(matches!(verdict.final_verdict, FinalVerdict::Blocked));
+        assert!(verdict.accepted_findings[0].blocking);
+        assert_eq!(verdict.required_actions, vec!["Keep the secret hidden."]);
     }
 }

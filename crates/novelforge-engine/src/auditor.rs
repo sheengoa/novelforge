@@ -10,7 +10,7 @@ pub fn audit_scene(scene_id: SceneId, text: &str) -> AuditFinding {
             id: "audit:hidden-ember-secret-leak".to_owned(),
             severity: AuditSeverity::Fatal,
             category: "secret_leak".to_owned(),
-            evidence: observe_scene(scene_id, text),
+            evidence: vec![observe_scene(scene_id, text)],
             confidence: 0.98,
             blocking: true,
             suggested_action:
@@ -23,7 +23,7 @@ pub fn audit_scene(scene_id: SceneId, text: &str) -> AuditFinding {
         id: "audit:ordinary-scene-review".to_owned(),
         severity: AuditSeverity::Suggestion,
         category: "craft".to_owned(),
-        evidence: observe_scene(scene_id, text),
+        evidence: vec![observe_scene(scene_id, text)],
         confidence: 0.6,
         blocking: false,
         suggested_action: "Continue polishing payoff clarity during normal revision.".to_owned(),
