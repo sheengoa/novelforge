@@ -239,6 +239,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn write_chapter_route_rejects_malformed_submitted_json() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/jobs/write-chapter")
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(r#"{"scene_drafts":["#))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("write chapter request should succeed");
+
+        assert_ne!(response.status(), StatusCode::OK);
+        assert!(response.status().is_client_error());
+
+        let artifact_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM candidate_artifacts")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+        assert_eq!(artifact_count, 0);
+    }
+
+    #[tokio::test]
+    async fn write_chapter_route_ignores_blank_drafts_when_submitted_with_valid_drafts() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/jobs/write-chapter")
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"scene_drafts":[{"scene_id":null,"text":"   "},{"scene_id":null,"text":"Lin Chen hides the ember clue."}]}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("write chapter request should succeed");
+
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let json: Value = serde_json::from_slice(&body).expect("body should be JSON");
+
+        assert_eq!(json["accepted_scene_count"], 1);
+        assert_eq!(json["blocked_scene_count"], 0);
+    }
+
+    #[tokio::test]
     async fn write_chapter_route_blocks_submitted_scene_drafts_with_fatal_findings() {
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         let app = super::app_with_pool(pool);

@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Json as ExtractJson, State},
+    extract::{rejection::JsonRejection, Json as ExtractJson, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -56,10 +56,10 @@ pub async fn health() -> Json<HealthResponse> {
 
 pub async fn write_chapter(
     State(state): State<AppState>,
-    request: Option<ExtractJson<StartWriteChapterRequest>>,
+    request: Result<ExtractJson<StartWriteChapterRequest>, JsonRejection>,
 ) -> Response {
     match request {
-        Some(ExtractJson(request)) => {
+        Ok(ExtractJson(request)) => {
             let submissions = request
                 .scene_drafts
                 .into_iter()
@@ -84,7 +84,10 @@ pub async fn write_chapter(
                 )
             }
         }
-        _ => write_chapter_response(persist_mock_write_chapter(&state.pool).await),
+        Err(JsonRejection::MissingJsonContentType(_)) => {
+            write_chapter_response(persist_mock_write_chapter(&state.pool).await)
+        }
+        Err(rejection) => rejection.into_response(),
     }
 }
 
