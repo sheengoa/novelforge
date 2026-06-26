@@ -8,15 +8,13 @@ async fn main() -> anyhow::Result<()> {
 
 fn handle_command(command: Option<&str>) -> anyhow::Result<String> {
     match command.unwrap_or("doctor") {
-        "doctor" => Ok(
-            [
-                "NovelForge doctor",
-                "config: present",
-                "provider: mock",
-                "projection: not checked in shell mode",
-            ]
-            .join("\n"),
-        ),
+        "doctor" => Ok([
+            "NovelForge doctor",
+            "config: present",
+            "provider: mock",
+            "projection: not checked in shell mode",
+        ]
+        .join("\n")),
         "demo-seed" => Ok("Demo seed ready: Ember Ascendant".to_owned()),
         "reset-demo" => Ok("Demo reset complete".to_owned()),
         name => anyhow::bail!("unknown command: {name}"),
