@@ -30,7 +30,14 @@ export function Editor() {
     setIsSubmitting(true);
 
     try {
-      const result = await startWriteChapter();
+      const result = await startWriteChapter({
+        scene_drafts: [
+          {
+            scene_id: null,
+            text: draft,
+          },
+        ],
+      });
       setJobCounts(result.accepted_scene_count, result.blocked_scene_count);
       setCurrentJobStep("write_chapter_accepted");
       setRiskState(0, null);

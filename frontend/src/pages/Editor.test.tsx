@@ -48,4 +48,24 @@ describe("Editor", () => {
       expect(useSessionStore.getState().currentTaskId).toBeNull();
     });
   });
+
+  it("submits the current editor draft to the backend", async () => {
+    mockedStartWriteChapter.mockResolvedValue({
+      job_id: "00000000-0000-0000-0000-000000000999",
+      accepted_scene_count: 1,
+      blocked_scene_count: 0,
+    });
+
+    render(<Editor />);
+
+    const draft = screen.getByLabelText("Scene draft");
+    fireEvent.change(draft, { target: { value: "Lin Chen hides the ember clue." } });
+    fireEvent.click(screen.getByRole("button", { name: "Submit chapter" }));
+
+    await waitFor(() => {
+      expect(mockedStartWriteChapter).toHaveBeenCalledWith({
+        scene_drafts: [{ scene_id: null, text: "Lin Chen hides the ember clue." }],
+      });
+    });
+  });
 });

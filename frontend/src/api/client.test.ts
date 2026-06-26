@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { getCurrentReview } from "./client";
+import { getCurrentReview, startWriteChapter } from "./client";
 
-describe("getCurrentReview", () => {
+describe("api client", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -40,5 +40,33 @@ describe("getCurrentReview", () => {
         }),
       }),
     );
+  });
+
+  it("posts submitted scene drafts when starting chapter writing", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({
+        job_id: "job-1",
+        accepted_scene_count: 1,
+        blocked_scene_count: 0,
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await startWriteChapter({
+      scene_drafts: [{ scene_id: null, text: "Lin Chen hides the ember clue." }],
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith("/api/jobs/write-chapter", {
+      method: "POST",
+      headers: expect.objectContaining({
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "x-novelforge-session": "local-dev-token",
+      }),
+      body: JSON.stringify({
+        scene_drafts: [{ scene_id: null, text: "Lin Chen hides the ember clue." }],
+      }),
+    });
   });
 });

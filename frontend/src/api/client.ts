@@ -13,6 +13,15 @@ export type StartWriteChapterResponse = {
   blocked_scene_count: number;
 };
 
+export type SceneDraftSubmission = {
+  scene_id: string | null;
+  text: string;
+};
+
+export type StartWriteChapterRequest = {
+  scene_drafts: SceneDraftSubmission[];
+};
+
 export type SettingsResponse = {
   provider_kind: string;
   api_key_configured: boolean;
@@ -58,9 +67,10 @@ export function getSessionToken(): string {
   );
 }
 
-function apiHeaders(): HeadersInit {
+function apiHeaders(hasJsonBody = false): HeadersInit {
   return {
     Accept: "application/json",
+    ...(hasJsonBody ? { "Content-Type": "application/json" } : {}),
     "x-novelforge-session": getSessionToken(),
   };
 }
@@ -104,10 +114,13 @@ export async function getCurrentReadModel(): Promise<CurrentReadModel> {
   return response.json() as Promise<CurrentReadModel>;
 }
 
-export async function startWriteChapter(): Promise<StartWriteChapterResponse> {
+export async function startWriteChapter(
+  request?: StartWriteChapterRequest,
+): Promise<StartWriteChapterResponse> {
   const response = await fetch("/api/jobs/write-chapter", {
     method: "POST",
-    headers: apiHeaders(),
+    headers: apiHeaders(Boolean(request)),
+    ...(request ? { body: JSON.stringify(request) } : {}),
   });
 
   if (!response.ok) {
