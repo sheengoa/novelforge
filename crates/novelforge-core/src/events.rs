@@ -17,6 +17,7 @@ pub struct EventEnvelope {
     pub causation_id: Option<EventId>,
     pub correlation_id: CorrelationId,
     pub idempotency_key: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
     #[schemars(with = "String")]
     pub created_at: OffsetDateTime,
 }

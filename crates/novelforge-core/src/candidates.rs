@@ -18,6 +18,7 @@ pub struct CandidateArtifact {
     pub evidence: Vec<EvidenceRef>,
     pub confidence: f32,
     pub status: CandidateStatus,
+    #[serde(with = "time::serde::rfc3339")]
     #[schemars(with = "String")]
     pub created_at: OffsetDateTime,
 }

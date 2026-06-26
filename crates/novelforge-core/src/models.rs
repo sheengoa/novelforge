@@ -9,8 +9,10 @@ pub struct Novel {
     pub title: String,
     pub genre: GenreId,
     pub status: NovelStatus,
+    #[serde(with = "time::serde::rfc3339")]
     #[schemars(with = "String")]
     pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
     #[schemars(with = "String")]
     pub updated_at: OffsetDateTime,
 }
@@ -192,4 +194,31 @@ pub enum RiskAction {
     AutoReview,
     EscalateAudit,
     PauseForHuman,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+
+    #[test]
+    fn novel_created_at_serializes_as_rfc3339_string() {
+        let timestamp = OffsetDateTime::from_unix_timestamp(0).unwrap();
+        let novel = Novel {
+            id: NovelId::new(),
+            title: "Test".to_string(),
+            genre: GenreId("xianxia".to_string()),
+            status: NovelStatus::Drafting,
+            created_at: timestamp,
+            updated_at: timestamp,
+        };
+
+        let json = serde_json::to_value(novel).unwrap();
+        let Value::String(created_at) = &json["created_at"] else {
+            panic!("created_at must serialize as a JSON string");
+        };
+
+        assert!(created_at.contains('T'));
+        assert!(created_at.ends_with('Z'));
+    }
 }
