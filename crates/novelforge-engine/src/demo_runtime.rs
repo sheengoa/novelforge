@@ -2,7 +2,10 @@ use anyhow::{anyhow, Context, Result};
 use novelforge_core::{
     api::CurrentReadModel,
     events::{Actor, DomainEventType, EventEnvelope, WorkflowEventType},
-    ids::{AggregateId, CandidateArtifactId, CorrelationId, EventId, JobId, NovelId, ReaderDebtId},
+    ids::{
+        AggregateId, CandidateArtifactId, CorrelationId, EventId, JobId, NovelId, ReaderDebtId,
+        SceneId,
+    },
     models::{PlotLine, Scene},
 };
 use novelforge_llm::mock::MockProvider;
@@ -177,9 +180,12 @@ pub async fn persist_submitted_write_chapter(
     pool: &SqlitePool,
     submissions: Vec<SubmittedSceneDraft>,
 ) -> Result<SubmittedWorkflowResult> {
+    let submitted_matches = submitted_scene_matches(&submissions);
     let result = run_submitted_write_chapter(submissions)?;
+    let submitted_scene_indices = submitted_scene_indices(&result.read_model, &submitted_matches)?;
     let novel_id = result.read_model.novel.id;
     let job_id = result.job_id;
+    let job_key = job_id.0;
 
     create_job_if_absent(
         pool,
@@ -191,7 +197,7 @@ pub async fn persist_submitted_write_chapter(
     .await?;
     record_workflow_event_if_absent(
         pool,
-        &format!("phase-1b-workflow-job-started-{job_id:?}"),
+        &format!("phase-1b-workflow-job-started-{job_key}"),
         novel_id,
         job_id,
         WorkflowEventType::JobStarted,
@@ -199,7 +205,8 @@ pub async fn persist_submitted_write_chapter(
     )
     .await?;
 
-    for (index, scene) in result.read_model.scenes.iter().enumerate() {
+    for (index, scene_index) in submitted_scene_indices.into_iter().enumerate() {
+        let scene = &result.read_model.scenes[scene_index];
         let status = if matches!(scene.status, novelforge_core::models::SceneStatus::Audited) {
             "rejected"
         } else {
@@ -207,7 +214,7 @@ pub async fn persist_submitted_write_chapter(
         };
         save_candidate_artifact_if_absent(
             pool,
-            CandidateArtifactId::new(),
+            submitted_candidate_artifact_id(job_id, index),
             novel_id,
             job_id,
             "SceneDraft",
@@ -217,7 +224,7 @@ pub async fn persist_submitted_write_chapter(
         .await?;
         record_workflow_event_if_absent(
             pool,
-            &format!("phase-1b-workflow-scene-{job_id:?}-{index}"),
+            &format!("phase-1b-workflow-scene-{job_key}-{index}"),
             novel_id,
             job_id,
             if status == "accepted" {
@@ -238,7 +245,7 @@ pub async fn persist_submitted_write_chapter(
     record_projection_status(pool, READ_MODEL_PROJECTION, novel_id, None).await?;
     record_workflow_event_if_absent(
         pool,
-        &format!("phase-1b-workflow-projection-updated-{job_id:?}"),
+        &format!("phase-1b-workflow-projection-updated-{job_key}"),
         novel_id,
         job_id,
         WorkflowEventType::ProjectionUpdated,
@@ -247,7 +254,7 @@ pub async fn persist_submitted_write_chapter(
     .await?;
     record_workflow_event_if_absent(
         pool,
-        &format!("phase-1b-workflow-job-completed-{job_id:?}"),
+        &format!("phase-1b-workflow-job-completed-{job_key}"),
         novel_id,
         job_id,
         WorkflowEventType::JobCompleted,
@@ -256,6 +263,65 @@ pub async fn persist_submitted_write_chapter(
     .await?;
 
     Ok(result)
+}
+
+#[derive(Debug)]
+enum SubmittedSceneMatch {
+    Existing(SceneId),
+    New { text: String },
+}
+
+fn submitted_scene_matches(submissions: &[SubmittedSceneDraft]) -> Vec<SubmittedSceneMatch> {
+    submissions
+        .iter()
+        .map(|submission| match submission.scene_id {
+            Some(scene_id) => SubmittedSceneMatch::Existing(scene_id),
+            None => SubmittedSceneMatch::New {
+                text: submission.text.clone(),
+            },
+        })
+        .collect()
+}
+
+fn submitted_scene_indices(
+    read_model: &CurrentReadModel,
+    submissions: &[SubmittedSceneMatch],
+) -> Result<Vec<usize>> {
+    let mut consumed = vec![false; read_model.scenes.len()];
+    let mut scene_indices = Vec::with_capacity(submissions.len());
+
+    for submission in submissions {
+        let scene_index = match submission {
+            SubmittedSceneMatch::Existing(scene_id) => read_model
+                .scenes
+                .iter()
+                .enumerate()
+                .position(|(index, candidate)| !consumed[index] && candidate.id == *scene_id),
+            SubmittedSceneMatch::New { text } => {
+                read_model
+                    .scenes
+                    .iter()
+                    .enumerate()
+                    .position(|(index, candidate)| {
+                        !consumed[index]
+                            && candidate.purpose == "Submitted scene draft"
+                            && candidate.draft.as_deref() == Some(text.as_str())
+                    })
+            }
+        }
+        .ok_or_else(|| anyhow!("submitted scene draft missing from read model"))?;
+
+        consumed[scene_index] = true;
+        scene_indices.push(scene_index);
+    }
+
+    Ok(scene_indices)
+}
+
+fn submitted_candidate_artifact_id(job_id: JobId, index: usize) -> CandidateArtifactId {
+    CandidateArtifactId(Uuid::from_u128(
+        job_id.0.as_u128().wrapping_add(0x5000 + index as u128),
+    ))
 }
 
 pub async fn load_or_rebuild_demo_read_model(
@@ -760,6 +826,29 @@ mod tests {
         let events = novelforge_store::jobs::load_workflow_events_for_job(&pool, result.job_id)
             .await
             .unwrap();
+        let accepted_scene_events = events
+            .iter()
+            .filter(|event| event.event_type == WorkflowEventType::CandidateArtifactAccepted)
+            .count();
+        let rejected_scene_events = events
+            .iter()
+            .filter(|event| event.event_type == WorkflowEventType::CandidateArtifactRejected)
+            .count();
+        let scene_artifact_count: i64 = sqlx::query_scalar(
+            r#"
+            SELECT COUNT(*)
+            FROM candidate_artifacts
+            WHERE job_id = ? AND artifact_type = 'SceneDraft'
+            "#,
+        )
+        .bind(result.job_id.0.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        assert_eq!(accepted_scene_events, 1);
+        assert_eq!(rejected_scene_events, 0);
+        assert_eq!(scene_artifact_count, 1);
         assert!(events
             .iter()
             .any(|event| event.event_type == WorkflowEventType::JobCompleted));
