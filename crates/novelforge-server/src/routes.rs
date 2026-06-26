@@ -1,15 +1,18 @@
 use axum::{
-    extract::State,
+    extract::{Json as ExtractJson, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
 };
-use novelforge_core::api::CurrentReadModel;
+use novelforge_core::api::{CurrentReadModel, StartWriteChapterRequest};
 use novelforge_core::ids::JobId;
 use novelforge_core::models::{AuditSeverity, FinalVerdict, RiskAction};
 use novelforge_engine::{
-    demo_runtime::load_or_rebuild_demo_read_model, demo_runtime::persist_mock_write_chapter,
-    workflow::WorkflowResult,
+    demo_runtime::{
+        load_or_rebuild_demo_read_model, persist_mock_write_chapter,
+        persist_submitted_write_chapter,
+    },
+    workflow::{SubmittedSceneDraft, WorkflowResult},
 };
 use serde::Serialize;
 use sqlx::SqlitePool;
@@ -51,8 +54,32 @@ pub async fn health() -> Json<HealthResponse> {
     Json(HealthResponse { status: "ok" })
 }
 
-pub async fn write_chapter(State(state): State<AppState>) -> Response {
-    write_chapter_response(persist_mock_write_chapter(&state.pool).await)
+pub async fn write_chapter(
+    State(state): State<AppState>,
+    request: Option<ExtractJson<StartWriteChapterRequest>>,
+) -> Response {
+    match request {
+        Some(ExtractJson(request)) if !request.scene_drafts.is_empty() => {
+            let submissions = request
+                .scene_drafts
+                .into_iter()
+                .map(|draft| SubmittedSceneDraft {
+                    scene_id: draft.scene_id,
+                    text: draft.text,
+                })
+                .collect();
+            write_chapter_response(
+                persist_submitted_write_chapter(&state.pool, submissions)
+                    .await
+                    .map(|result| WorkflowResult {
+                        job_id: result.job_id,
+                        accepted_scene_count: result.accepted_scene_count,
+                        blocked_scene_count: result.blocked_scene_count,
+                    }),
+            )
+        }
+        _ => write_chapter_response(persist_mock_write_chapter(&state.pool).await),
+    }
 }
 
 fn write_chapter_response(result: anyhow::Result<WorkflowResult>) -> Response {
