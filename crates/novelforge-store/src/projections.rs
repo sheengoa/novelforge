@@ -1,13 +1,12 @@
 use anyhow::Result;
-use novelforge_core::ids::NovelId;
-use serde_json::Value;
+use novelforge_core::{api::CurrentReadModel, ids::NovelId};
 use sqlx::SqlitePool;
 use time::OffsetDateTime;
 
 pub async fn save_current_read_model(
     pool: &SqlitePool,
     novel_id: NovelId,
-    model: &Value,
+    model: &CurrentReadModel,
 ) -> Result<()> {
     let model_json = serde_json::to_string(model)?;
     let updated_at = OffsetDateTime::now_utc().unix_timestamp_nanos().to_string();

@@ -17,11 +17,20 @@ impl EventStore {
     }
 
     pub async fn append(&self, envelope: &EventEnvelope, expected_version: u64) -> Result<()> {
+        // Single-writer assumption: this store uses one SQLite connection; DB uniqueness
+        // constraints are still the backstop for duplicate aggregate/idempotency writes.
         let mut tx = self.pool.begin().await?;
 
-        if idempotency_key_exists(&mut tx, envelope).await? {
-            tx.commit().await?;
-            return Ok(());
+        if let Some(stored) = load_by_idempotency_key(&mut tx, envelope).await? {
+            if envelopes_match(&stored, envelope) {
+                tx.commit().await?;
+                return Ok(());
+            }
+
+            tx.rollback().await?;
+            return Err(anyhow!(
+                "idempotency key already used for a different event"
+            ));
         }
 
         let current_version: i64 = sqlx::query_scalar(
@@ -37,6 +46,18 @@ impl EventStore {
                 "expected aggregate version {}, found {}",
                 expected_version,
                 current_version
+            ));
+        }
+
+        let next_version = expected_version
+            .checked_add(1)
+            .ok_or_else(|| anyhow!("expected aggregate version overflow"))?;
+        if envelope.aggregate_version != next_version {
+            tx.rollback().await?;
+            return Err(anyhow!(
+                "event aggregate version {} must be next version {}",
+                envelope.aggregate_version,
+                next_version
             ));
         }
 
@@ -85,7 +106,11 @@ impl EventStore {
                 Ok(())
             }
             Err(error) => {
-                if is_unique_violation(&error) && idempotency_key_exists(&mut tx, envelope).await? {
+                if is_unique_violation(&error)
+                    && load_by_idempotency_key(&mut tx, envelope)
+                        .await?
+                        .is_some_and(|stored| envelopes_match(&stored, envelope))
+                {
                     tx.commit().await?;
                     Ok(())
                 } else {
@@ -114,7 +139,7 @@ impl EventStore {
                 created_at
             FROM event_store
             WHERE novel_id = ?
-            ORDER BY rowid ASC
+            ORDER BY sequence ASC
             "#,
         )
         .bind(novel_id.0.to_string())
@@ -125,23 +150,58 @@ impl EventStore {
     }
 }
 
-async fn idempotency_key_exists(
+async fn load_by_idempotency_key(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     envelope: &EventEnvelope,
-) -> Result<bool> {
+) -> Result<Option<EventEnvelope>> {
     let Some(idempotency_key) = envelope.idempotency_key.as_deref() else {
-        return Ok(false);
+        return Ok(None);
     };
 
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM event_store WHERE novel_id = ? AND idempotency_key = ?",
+    let row = sqlx::query(
+        r#"
+        SELECT
+            event_id,
+            novel_id,
+            aggregate_id,
+            aggregate_version,
+            event_type,
+            payload_schema_version,
+            payload_json,
+            actor_json,
+            causation_id,
+            correlation_id,
+            idempotency_key,
+            created_at
+        FROM event_store
+        WHERE novel_id = ? AND idempotency_key = ?
+        "#,
     )
     .bind(envelope.novel_id.0.to_string())
     .bind(idempotency_key)
-    .fetch_one(&mut **tx)
+    .fetch_optional(&mut **tx)
     .await?;
 
-    Ok(count > 0)
+    row.map(row_to_envelope).transpose()
+}
+
+fn envelopes_match(stored: &EventEnvelope, incoming: &EventEnvelope) -> bool {
+    stored.event_id == incoming.event_id
+        && stored.novel_id == incoming.novel_id
+        && stored.aggregate_id == incoming.aggregate_id
+        && stored.aggregate_version == incoming.aggregate_version
+        && stored.event_type == incoming.event_type
+        && stored.payload_schema_version == incoming.payload_schema_version
+        && stored.payload_json == incoming.payload_json
+        && actor_json_matches(&stored.actor, &incoming.actor)
+        && stored.causation_id == incoming.causation_id
+        && stored.correlation_id == incoming.correlation_id
+        && stored.idempotency_key == incoming.idempotency_key
+        && stored.created_at == incoming.created_at
+}
+
+fn actor_json_matches(stored: &Actor, incoming: &Actor) -> bool {
+    serde_json::to_value(stored).ok() == serde_json::to_value(incoming).ok()
 }
 
 fn row_to_envelope(row: SqliteRow) -> Result<EventEnvelope> {
@@ -228,23 +288,53 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn duplicate_idempotency_key_is_ignored() {
+    async fn migration_adds_explicit_sequence_column() {
+        let pool = crate::db::connect_memory().await.unwrap();
+
+        let columns = sqlx::query("PRAGMA table_info(event_store)")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+
+        assert!(columns
+            .iter()
+            .any(|row| row.get::<String, _>("name") == "sequence"));
+    }
+
+    #[tokio::test]
+    async fn exact_idempotency_replay_is_ignored() {
         let pool = crate::db::connect_memory().await.unwrap();
         let store = EventStore::new(pool);
         let novel_id = NovelId::new();
         let aggregate_id = AggregateId::new();
         let event = envelope(novel_id, aggregate_id, 1, Some("create-novel"));
-        let duplicate = EventEnvelope {
-            event_id: EventId::new(),
-            ..event.clone()
-        };
 
         store.append(&event, 0).await.unwrap();
-        store.append(&duplicate, 1).await.unwrap();
+        store.append(&event, 0).await.unwrap();
 
         let events = store.load_all(novel_id).await.unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].event_id, event.event_id);
+    }
+
+    #[tokio::test]
+    async fn conflicting_idempotency_replay_errors() {
+        for mutate in [
+            |event: &mut EventEnvelope| event.event_type = DomainEventType::AuthorIntentSet,
+            |event: &mut EventEnvelope| event.aggregate_id = AggregateId::new(),
+            |event: &mut EventEnvelope| event.aggregate_version = 2,
+            |event: &mut EventEnvelope| event.payload_json = json!({ "title": "Different" }),
+        ] {
+            let pool = crate::db::connect_memory().await.unwrap();
+            let store = EventStore::new(pool);
+            let original = envelope(NovelId::new(), AggregateId::new(), 1, Some("create-novel"));
+            store.append(&original, 0).await.unwrap();
+
+            let mut replay = original.clone();
+            mutate(&mut replay);
+
+            store.append(&replay, 0).await.unwrap_err();
+        }
     }
 
     #[tokio::test]
@@ -259,6 +349,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn aggregate_version_zero_on_empty_aggregate_errors() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let store = EventStore::new(pool);
+        let event = envelope(NovelId::new(), AggregateId::new(), 0, Some("bad-version"));
+
+        store.append(&event, 0).await.unwrap_err();
+    }
+
+    #[tokio::test]
+    async fn aggregate_version_gap_on_empty_aggregate_errors() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let store = EventStore::new(pool);
+        let event = envelope(NovelId::new(), AggregateId::new(), 99, Some("bad-version"));
+
+        store.append(&event, 0).await.unwrap_err();
+    }
+
+    #[tokio::test]
+    async fn appends_normal_aggregate_version_sequence_in_order() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let store = EventStore::new(pool);
+        let novel_id = NovelId::new();
+        let aggregate_id = AggregateId::new();
+        let first = envelope(novel_id, aggregate_id, 1, Some("event-1"));
+        let mut second = envelope(novel_id, aggregate_id, 2, Some("event-2"));
+        second.event_type = DomainEventType::AuthorIntentSet;
+        second.created_at = OffsetDateTime::from_unix_timestamp(1_600_000_000).unwrap();
+
+        store.append(&first, 0).await.unwrap();
+        store.append(&second, 1).await.unwrap();
+
+        let events = store.load_all(novel_id).await.unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].event_id, first.event_id);
+        assert_eq!(events[1].event_id, second.event_id);
+        assert_eq!(
+            events
+                .iter()
+                .map(|event| event.aggregate_version)
+                .collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+    }
+
+    #[tokio::test]
     async fn load_all_round_trips_full_envelope() {
         let pool = crate::db::connect_memory().await.unwrap();
         let store = EventStore::new(pool);
@@ -270,6 +405,13 @@ mod tests {
 
         let events = store.load_all(novel_id).await.unwrap();
         let saved = events.first().unwrap();
+        assert_eq!(saved.event_id, event.event_id);
+        assert_eq!(saved.novel_id, event.novel_id);
+        assert_eq!(saved.aggregate_id, event.aggregate_id);
+        assert_eq!(saved.payload_schema_version, event.payload_schema_version);
+        assert_eq!(saved.causation_id, event.causation_id);
+        assert_eq!(saved.correlation_id, event.correlation_id);
+        assert_eq!(saved.created_at, event.created_at);
         assert_eq!(saved.event_type, DomainEventType::NovelCreated);
         assert!(matches!(saved.actor, Actor::Agent(ref name) if name == "planner"));
         assert_eq!(saved.aggregate_version, 1);

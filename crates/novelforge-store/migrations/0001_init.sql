@@ -1,5 +1,6 @@
 CREATE TABLE IF NOT EXISTS event_store (
-    event_id TEXT PRIMARY KEY NOT NULL,
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id TEXT NOT NULL UNIQUE,
     novel_id TEXT NOT NULL,
     aggregate_id TEXT NOT NULL,
     aggregate_version INTEGER NOT NULL,
