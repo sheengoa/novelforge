@@ -11,6 +11,38 @@ function formatVerdict(verdict: string): string {
   return verdict.replace(/_/g, " ");
 }
 
+function riskScoreForReview(review: CurrentReview): number {
+  if (typeof review.risk_score === "number") {
+    return review.risk_score;
+  }
+
+  if (
+    review.final_verdict === "blocked" ||
+    review.final_verdict === "human_review" ||
+    review.fatal_findings > 0
+  ) {
+    return 90;
+  }
+
+  return 0;
+}
+
+function riskDetailForReview(review: CurrentReview): string {
+  if (review.risk_action === "pause_for_human") {
+    return "Pause for human";
+  }
+
+  if (
+    review.final_verdict === "blocked" ||
+    review.final_verdict === "human_review" ||
+    review.fatal_findings > 0
+  ) {
+    return "Pause for human";
+  }
+
+  return "Audit pressure";
+}
+
 export function Review() {
   const setCurrentPage = useSessionStore((state) => state.setCurrentPage);
   const [review, setReview] = useState<CurrentReview | null>(null);
@@ -54,7 +86,8 @@ export function Review() {
 
   const verdict = review ? formatVerdict(review.final_verdict) : "pending";
   const fatalFindings = review?.fatal_findings ?? 0;
-  const riskScore = Math.min(100, fatalFindings * 30);
+  const riskScore = review ? riskScoreForReview(review) : 0;
+  const riskDetail = review ? riskDetailForReview(review) : "Audit pressure";
 
   return (
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
@@ -88,7 +121,7 @@ export function Review() {
         <AuditPanel />
         <div className="flex flex-col gap-4">
           {!isLoading && !error && review ? (
-            <RiskMeter score={riskScore} detail="Fatal knowledge conflict" />
+            <RiskMeter score={riskScore} detail={riskDetail} />
           ) : (
             <section className="workbench-panel rounded-lg p-5 sm:p-6">
               <p className="text-sm font-medium text-muted-foreground">Risk</p>

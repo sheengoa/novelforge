@@ -924,13 +924,17 @@ dependencies = [
  "novelforge-core",
  "novelforge-engine",
  "novelforge-llm",
+ "novelforge-store",
  "serde",
  "serde_json",
+ "sqlx",
+ "time",
  "tokio",
  "tower",
  "tower-http",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]

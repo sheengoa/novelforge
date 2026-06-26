@@ -26,6 +26,22 @@ describe("Review", () => {
     expect(await screen.findByText("Final verdict: human review. Fatal findings: 3.")).toBeTruthy();
   });
 
+  it("renders blocked fatal reviews as pause-level risk", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: () => Promise.resolve({ final_verdict: "blocked", fatal_findings: 1 }),
+      }),
+    );
+
+    render(<Review />);
+
+    expect(await screen.findByLabelText("Risk score 90")).toBeTruthy();
+    expect(screen.getByText("Pause for human")).toBeTruthy();
+    expect(screen.queryByLabelText("Risk score 30")).toBeNull();
+  });
+
   it("renders an error state when the review request fails", async () => {
     vi.stubGlobal(
       "fetch",

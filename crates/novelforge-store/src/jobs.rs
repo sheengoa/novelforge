@@ -1,7 +1,137 @@
+use anyhow::Result;
+use novelforge_core::{
+    events::WorkflowEventType,
+    ids::{CandidateArtifactId, JobId, NovelId},
+};
+use serde_json::Value;
+use sqlx::SqlitePool;
+use time::OffsetDateTime;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobStatus {
     Running,
     Paused,
     Completed,
     Failed,
+}
+
+impl JobStatus {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Paused => "paused",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+pub async fn create_job_if_absent(
+    pool: &SqlitePool,
+    job_id: JobId,
+    novel_id: NovelId,
+    status: JobStatus,
+    payload: &Value,
+) -> Result<()> {
+    let now = now_nanos();
+
+    sqlx::query(
+        r#"
+        INSERT OR IGNORE INTO jobs (job_id, novel_id, status, payload_json, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        "#,
+    )
+    .bind(job_id.0.to_string())
+    .bind(novel_id.0.to_string())
+    .bind(status.as_str())
+    .bind(serde_json::to_string(payload)?)
+    .bind(now.clone())
+    .bind(now)
+    .execute(pool)
+    .await?;
+
+    Ok(())
+}
+
+pub async fn save_candidate_artifact_if_absent(
+    pool: &SqlitePool,
+    candidate_artifact_id: CandidateArtifactId,
+    novel_id: NovelId,
+    job_id: JobId,
+    artifact_type: &str,
+    payload: &Value,
+    status: &str,
+) -> Result<()> {
+    let now = now_nanos();
+
+    sqlx::query(
+        r#"
+        INSERT OR IGNORE INTO candidate_artifacts (
+            candidate_artifact_id,
+            novel_id,
+            job_id,
+            artifact_type,
+            payload_schema_version,
+            payload_json,
+            status,
+            created_at,
+            updated_at
+        )
+        VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)
+        "#,
+    )
+    .bind(candidate_artifact_id.0.to_string())
+    .bind(novel_id.0.to_string())
+    .bind(job_id.0.to_string())
+    .bind(artifact_type)
+    .bind(serde_json::to_string(payload)?)
+    .bind(status)
+    .bind(now.clone())
+    .bind(now)
+    .execute(pool)
+    .await?;
+
+    Ok(())
+}
+
+pub async fn record_workflow_event_if_absent(
+    pool: &SqlitePool,
+    workflow_event_id: &str,
+    novel_id: NovelId,
+    job_id: JobId,
+    event_type: WorkflowEventType,
+    payload: &Value,
+) -> Result<()> {
+    let event_type = serde_json::to_value(event_type)?
+        .as_str()
+        .unwrap_or("unknown")
+        .to_owned();
+
+    sqlx::query(
+        r#"
+        INSERT OR IGNORE INTO workflow_events (
+            workflow_event_id,
+            novel_id,
+            job_id,
+            event_type,
+            payload_json,
+            created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?)
+        "#,
+    )
+    .bind(workflow_event_id)
+    .bind(novel_id.0.to_string())
+    .bind(job_id.0.to_string())
+    .bind(event_type)
+    .bind(serde_json::to_string(payload)?)
+    .bind(now_nanos())
+    .execute(pool)
+    .await?;
+
+    Ok(())
+}
+
+fn now_nanos() -> String {
+    OffsetDateTime::now_utc().unix_timestamp_nanos().to_string()
 }

@@ -28,3 +28,18 @@ pub async fn save_current_read_model(
 
     Ok(())
 }
+
+pub async fn load_current_read_model(
+    pool: &SqlitePool,
+    novel_id: NovelId,
+) -> Result<Option<CurrentReadModel>> {
+    let model_json: Option<String> =
+        sqlx::query_scalar("SELECT model_json FROM read_model_current WHERE novel_id = ?")
+            .bind(novel_id.0.to_string())
+            .fetch_optional(pool)
+            .await?;
+
+    model_json
+        .map(|json| serde_json::from_str(&json).map_err(Into::into))
+        .transpose()
+}

@@ -10,12 +10,16 @@ axum.workspace = true
 novelforge-core = { path = "../novelforge-core" }
 novelforge-engine = { path = "../novelforge-engine" }
 novelforge-llm = { path = "../novelforge-llm" }
+novelforge-store = { path = "../novelforge-store" }
 serde.workspace = true
 serde_json.workspace = true
+sqlx.workspace = true
+time.workspace = true
 tokio.workspace = true
 tower-http.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

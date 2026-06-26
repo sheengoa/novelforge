@@ -16,7 +16,7 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
 
     tracing::info!("listening on {addr}");
-    axum::serve(listener, app::app()).await?;
+    axum::serve(listener, app::app().await?).await?;
 
     Ok(())
 }

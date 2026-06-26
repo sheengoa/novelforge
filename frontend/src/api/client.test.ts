@@ -22,4 +22,23 @@ describe("getCurrentReview", () => {
       "Failed to fetch current review: 503 Service Unavailable - review service offline",
     );
   });
+
+  it("sends the local session token header by default", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve({ final_verdict: "blocked", fatal_findings: 1 }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await getCurrentReview();
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/review/current",
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          "x-novelforge-session": "local-dev-token",
+        }),
+      }),
+    );
+  });
 });

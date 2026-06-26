@@ -3,6 +3,8 @@ export type ReviewVerdict = "pass" | "blocked" | "revise" | "human_review" | (st
 export type CurrentReview = {
   final_verdict: ReviewVerdict;
   fatal_findings: number;
+  risk_score?: number | null;
+  risk_action?: string | null;
 };
 
 export type StartWriteChapterResponse = {
@@ -15,6 +17,15 @@ export type SettingsResponse = {
   provider_kind: string;
   api_key_configured: boolean;
 };
+
+const SESSION_TOKEN = "local-dev-token";
+
+function apiHeaders(): HeadersInit {
+  return {
+    Accept: "application/json",
+    "x-novelforge-session": SESSION_TOKEN,
+  };
+}
 
 async function readError(response: Response, action: string): Promise<Error> {
   let detail = "";
@@ -33,9 +44,7 @@ async function readError(response: Response, action: string): Promise<Error> {
 
 export async function getCurrentReview(): Promise<CurrentReview> {
   const response = await fetch("/api/review/current", {
-    headers: {
-      Accept: "application/json",
-    },
+    headers: apiHeaders(),
   });
 
   if (!response.ok) {
@@ -48,9 +57,7 @@ export async function getCurrentReview(): Promise<CurrentReview> {
 export async function startWriteChapter(): Promise<StartWriteChapterResponse> {
   const response = await fetch("/api/jobs/write-chapter", {
     method: "POST",
-    headers: {
-      Accept: "application/json",
-    },
+    headers: apiHeaders(),
   });
 
   if (!response.ok) {
@@ -62,9 +69,7 @@ export async function startWriteChapter(): Promise<StartWriteChapterResponse> {
 
 export async function getSettings(): Promise<SettingsResponse> {
   const response = await fetch("/api/settings", {
-    headers: {
-      Accept: "application/json",
-    },
+    headers: apiHeaders(),
   });
 
   if (!response.ok) {
