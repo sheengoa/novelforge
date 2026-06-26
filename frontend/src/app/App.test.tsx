@@ -1,0 +1,45 @@
+import { render, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { useSessionStore } from "../stores/sessionStore";
+import { App } from "./App";
+
+vi.mock("../api/websocket", () => ({
+  connectJobEvents: vi.fn(() => vi.fn()),
+}));
+
+import { connectJobEvents } from "../api/websocket";
+
+const mockedConnectJobEvents = vi.mocked(connectJobEvents);
+
+describe("App job stream", () => {
+  afterEach(() => {
+    mockedConnectJobEvents.mockClear();
+    useSessionStore.setState({
+      currentPage: "dashboard",
+      currentTaskId: null,
+      websocketStatus: "idle",
+      currentJobStep: null,
+      riskScore: 0,
+      riskAction: null,
+    });
+  });
+
+  it("connects job events when a current task id exists", async () => {
+    useSessionStore.setState({ currentTaskId: "job-123", websocketStatus: "idle" });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(mockedConnectJobEvents).toHaveBeenCalledWith(
+        "job-123",
+        expect.any(Function),
+        expect.objectContaining({
+          onOpen: expect.any(Function),
+          onClose: expect.any(Function),
+          onError: expect.any(Function),
+        }),
+      );
+    });
+  });
+});

@@ -1,11 +1,10 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { ArrowRight, FilePenLine, Save, SendHorizonal } from "lucide-react";
 
 import { ChapterPromisePanel } from "../components/ChapterPromisePanel";
 import { SceneBoard } from "../components/SceneBoard";
 import { TaskStatusBar } from "../components/TaskStatusBar";
 import { startWriteChapter } from "../api/client";
-import { connectJobEvents } from "../api/websocket";
 import { editorScenes, useEditorStore } from "../stores/editorStore";
 import { useSessionStore } from "../stores/sessionStore";
 
@@ -19,39 +18,12 @@ export function Editor() {
   const setCurrentScene = useEditorStore((state) => state.setCurrentScene);
   const markSaved = useEditorStore((state) => state.markSaved);
   const setCurrentPage = useSessionStore((state) => state.setCurrentPage);
-  const currentTaskId = useSessionStore((state) => state.currentTaskId);
   const setCurrentTaskId = useSessionStore((state) => state.setCurrentTaskId);
-  const setWebsocketStatus = useSessionStore((state) => state.setWebsocketStatus);
   const setJobCounts = useSessionStore((state) => state.setJobCounts);
   const setCurrentJobStep = useSessionStore((state) => state.setCurrentJobStep);
   const setRiskState = useSessionStore((state) => state.setRiskState);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-
-  useEffect(() => {
-    if (!currentTaskId) {
-      return undefined;
-    }
-
-    setWebsocketStatus("connecting");
-
-    return connectJobEvents(
-      currentTaskId,
-      (event) => {
-        if (event.kind === "job_step_changed") {
-          setCurrentJobStep(event.step);
-          return;
-        }
-
-        setRiskState(event.score, event.action);
-      },
-      {
-        onOpen: () => setWebsocketStatus("connected"),
-        onClose: () => setWebsocketStatus("closed"),
-        onError: () => setWebsocketStatus("closed"),
-      },
-    );
-  }, [currentTaskId, setCurrentJobStep, setRiskState, setWebsocketStatus]);
 
   async function handleSubmit() {
     setSubmitError(null);

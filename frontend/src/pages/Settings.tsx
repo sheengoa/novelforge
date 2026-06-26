@@ -46,6 +46,26 @@ export function Settings() {
 
   const providerKind = settings?.provider_kind ?? "unknown";
   const keyConfigured = settings?.api_key_configured ?? false;
+  const providerText = error
+    ? "Provider state unavailable."
+    : isLoading
+      ? "Loading provider state."
+      : `Configured provider: ${providerKind}. Review calls use guarded retries.`;
+  const providerBadge = error ? "Unavailable" : isLoading ? "Checking" : providerKind;
+  const credentialText = error
+    ? "Credential state unavailable"
+    : isLoading
+      ? "Loading credential state."
+      : keyConfigured
+        ? "Configured and masked. Full key values are never rendered in the workbench."
+        : "No API key is configured for this provider.";
+  const credentialBadge = error
+    ? "Unavailable"
+    : isLoading
+      ? "Checking credential"
+      : keyConfigured
+        ? "Masked credential"
+        : "Not configured";
 
   return (
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
@@ -77,13 +97,9 @@ export function Settings() {
             <Radio aria-hidden="true" className="h-5 w-5 text-pass" />
           </div>
           <h2 className="mt-5 text-lg font-semibold">Provider status</h2>
-          <p className="mt-3 text-sm leading-6 text-muted-foreground">
-            {isLoading
-              ? "Loading provider state."
-              : `Configured provider: ${providerKind}. Review calls use guarded retries.`}
-          </p>
+          <p className="mt-3 text-sm leading-6 text-muted-foreground">{providerText}</p>
           <span className="mt-5 inline-flex rounded-full border border-pass/30 bg-pass/10 px-3 py-1 text-xs font-semibold text-pass">
-            {isLoading ? "Checking" : providerKind}
+            {providerBadge}
           </span>
         </article>
 
@@ -92,15 +108,9 @@ export function Settings() {
             <KeyRound aria-hidden="true" className="h-5 w-5 text-accent" />
           </div>
           <h2 className="mt-5 text-lg font-semibold">API key</h2>
-          <p className="mt-3 text-sm leading-6 text-muted-foreground">
-            {isLoading
-              ? "Loading credential state."
-              : keyConfigured
-                ? "Configured and masked. Full key values are never rendered in the workbench."
-                : "No API key is configured for this provider."}
-          </p>
+          <p className="mt-3 text-sm leading-6 text-muted-foreground">{credentialText}</p>
           <span className="mt-5 inline-flex rounded-full border border-border bg-surface-raised px-3 py-1 text-xs font-semibold text-muted-foreground">
-            {isLoading ? "Checking credential" : keyConfigured ? "Masked credential" : "Not configured"}
+            {credentialBadge}
           </span>
         </article>
 

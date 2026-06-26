@@ -87,7 +87,21 @@ export function Review() {
       <section className="grid gap-4 lg:grid-cols-[minmax(0,1.25fr)_minmax(300px,0.75fr)]">
         <AuditPanel />
         <div className="flex flex-col gap-4">
-          <RiskMeter score={riskScore} detail="Fatal knowledge conflict" />
+          {!isLoading && !error && review ? (
+            <RiskMeter score={riskScore} detail="Fatal knowledge conflict" />
+          ) : (
+            <section className="workbench-panel rounded-lg p-5 sm:p-6">
+              <p className="text-sm font-medium text-muted-foreground">Risk</p>
+              <h2 className="mt-2 text-xl font-semibold">
+                {isLoading ? "Loading risk metric" : "Risk metric unavailable"}
+              </h2>
+              <p className="mt-3 text-sm leading-6 text-muted-foreground">
+                {isLoading
+                  ? "Waiting for review data before scoring fatal risk."
+                  : "Review data could not be loaded, so no safe risk score is shown."}
+              </p>
+            </section>
+          )}
           <section className="workbench-panel rounded-lg p-5 sm:p-6" aria-labelledby="verdict-title">
             <div className="flex items-start gap-4">
               <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md border border-border bg-surface-raised">

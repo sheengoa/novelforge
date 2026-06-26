@@ -40,5 +40,7 @@ describe("Review", () => {
     render(<Review />);
 
     expect((await screen.findByRole("alert")).textContent).toContain("Review data unavailable");
+    expect(screen.queryByLabelText("Risk score 0")).toBeNull();
+    expect(screen.queryByText("Final verdict: pending. Fatal findings: 0.")).toBeNull();
   });
 });
