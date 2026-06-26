@@ -1,4 +1,11 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
+
+async function expectAcceptedSceneCount(page: Page, count: string) {
+  const taskStatus = page.getByLabel("Task status");
+
+  await expect(taskStatus.getByText("Accepted", { exact: true })).toBeVisible();
+  await expect(taskStatus.getByText(count, { exact: true })).toBeVisible();
+}
 
 test("shows the workbench dashboard smoke signals", async ({ page }) => {
   const response = await page.request.post("/api/jobs/write-chapter", {
@@ -29,8 +36,23 @@ test("shows the workbench dashboard smoke signals", async ({ page }) => {
   await page.getByRole("button", { name: "Submit chapter" }).click();
 
   await expect(page.getByText("Event stream connected")).toBeVisible();
-  await expect(page.getByText("90 - pause_for_human")).toBeVisible();
+  await expectAcceptedSceneCount(page, "1");
 
   await page.getByText("Review", { exact: true }).click();
-  await expect(page.getByText("Final verdict: blocked. Fatal findings: 1.")).toBeVisible();
+  await expect(page.getByText("Final verdict: pass. Fatal findings: 0.")).toBeVisible();
+});
+
+test("submitted safe draft clears fatal blocker", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Continue writing" }).click();
+
+  const draft = page.getByLabel("Scene draft");
+  await draft.fill("Lin Chen hides the ember clue and wins through discipline.");
+  await page.getByRole("button", { name: "Submit chapter" }).click();
+
+  await expect(page.getByText("Event stream connected")).toBeVisible();
+  await expectAcceptedSceneCount(page, "1");
+
+  await page.getByText("Review", { exact: true }).click();
+  await expect(page.getByText("Final verdict: pass. Fatal findings: 0.")).toBeVisible();
 });
