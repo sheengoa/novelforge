@@ -1,4 +1,4 @@
-import { CheckCircle2, Clock3, Radio, ShieldX } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Clock3, Radio, ShieldX } from "lucide-react";
 import { clsx } from "clsx";
 
 import { useSessionStore } from "../stores/sessionStore";
@@ -6,23 +6,34 @@ import { useSessionStore } from "../stores/sessionStore";
 type TaskStatusBarProps = {
   accepted?: number;
   blocked?: number;
-  elapsed?: string;
+  step?: string | null;
 };
 
-export function TaskStatusBar({ accepted = 2, blocked = 1, elapsed = "42m" }: TaskStatusBarProps) {
+export function TaskStatusBar({ accepted, blocked, step }: TaskStatusBarProps) {
   const currentTaskId = useSessionStore((state) => state.currentTaskId);
   const websocketStatus = useSessionStore((state) => state.websocketStatus);
+  const acceptedSceneCount = useSessionStore((state) => state.acceptedSceneCount);
+  const blockedSceneCount = useSessionStore((state) => state.blockedSceneCount);
+  const currentJobStep = useSessionStore((state) => state.currentJobStep);
+  const riskScore = useSessionStore((state) => state.riskScore);
+  const riskAction = useSessionStore((state) => state.riskAction);
+
+  const acceptedValue = accepted ?? acceptedSceneCount;
+  const blockedValue = blocked ?? blockedSceneCount;
+  const stepValue = step ?? currentJobStep ?? "Waiting";
+  const riskValue = riskAction ? `${riskScore} - ${riskAction}` : String(riskScore);
 
   const items = [
     { label: "Task", value: currentTaskId ?? "No active job", icon: Radio },
-    { label: "Elapsed", value: elapsed, icon: Clock3 },
-    { label: "Accepted", value: String(accepted), icon: CheckCircle2 },
-    { label: "Blocked", value: String(blocked), icon: ShieldX },
+    { label: "Step", value: stepValue, icon: Clock3 },
+    { label: "Accepted", value: String(acceptedValue), icon: CheckCircle2 },
+    { label: "Blocked", value: String(blockedValue), icon: ShieldX },
+    { label: "Risk", value: riskValue, icon: AlertTriangle },
   ];
 
   return (
     <section className="workbench-panel rounded-lg p-3" aria-label="Task status">
-      <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-5">
         {items.map((item) => {
           const Icon = item.icon;
 

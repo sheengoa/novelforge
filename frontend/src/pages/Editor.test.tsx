@@ -1,0 +1,51 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { useSessionStore } from "../stores/sessionStore";
+import { Editor } from "./Editor";
+
+vi.mock("../api/client", async () => {
+  const actual = await vi.importActual<typeof import("../api/client")>("../api/client");
+
+  return {
+    ...actual,
+    startWriteChapter: vi.fn(),
+  };
+});
+
+import { startWriteChapter } from "../api/client";
+
+const mockedStartWriteChapter = vi.mocked(startWriteChapter);
+
+describe("Editor", () => {
+  afterEach(() => {
+    mockedStartWriteChapter.mockReset();
+    useSessionStore.setState({
+      currentTaskId: null,
+      websocketStatus: "idle",
+      acceptedSceneCount: 0,
+      blockedSceneCount: 0,
+      currentJobStep: null,
+      riskScore: 0,
+      riskAction: null,
+    });
+  });
+
+  it("shows submit failure and does not create a demo job state", async () => {
+    useSessionStore.setState({ currentTaskId: null, websocketStatus: "idle" });
+    mockedStartWriteChapter.mockRejectedValue(new Error("provider offline"));
+
+    render(<Editor />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Submit chapter" }));
+
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "Unable to start chapter writing job",
+    );
+    expect(screen.queryByText("demo-write-chapter")).toBeNull();
+
+    await waitFor(() => {
+      expect(useSessionStore.getState().currentTaskId).toBeNull();
+    });
+  });
+});

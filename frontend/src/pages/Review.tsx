@@ -1,12 +1,60 @@
+import { useEffect, useState } from "react";
 import { ArrowRight, Gavel, ShieldAlert } from "lucide-react";
 
+import { getCurrentReview, type CurrentReview } from "../api/client";
 import { AuditPanel } from "../components/AuditPanel";
 import { RiskMeter } from "../components/RiskMeter";
 import { TaskStatusBar } from "../components/TaskStatusBar";
 import { useSessionStore } from "../stores/sessionStore";
 
+function formatVerdict(verdict: string): string {
+  return verdict.replace(/_/g, " ");
+}
+
 export function Review() {
   const setCurrentPage = useSessionStore((state) => state.setCurrentPage);
+  const [review, setReview] = useState<CurrentReview | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+
+    async function loadReview() {
+      setIsLoading(true);
+      setError(null);
+
+      try {
+        const currentReview = await getCurrentReview();
+
+        if (active) {
+          setReview(currentReview);
+        }
+      } catch (loadError) {
+        if (active) {
+          setError(
+            loadError instanceof Error
+              ? `Review data unavailable: ${loadError.message}`
+              : "Review data unavailable.",
+          );
+        }
+      } finally {
+        if (active) {
+          setIsLoading(false);
+        }
+      }
+    }
+
+    void loadReview();
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const verdict = review ? formatVerdict(review.final_verdict) : "pending";
+  const fatalFindings = review?.fatal_findings ?? 0;
+  const riskScore = Math.min(100, fatalFindings * 30);
 
   return (
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
@@ -39,7 +87,7 @@ export function Review() {
       <section className="grid gap-4 lg:grid-cols-[minmax(0,1.25fr)_minmax(300px,0.75fr)]">
         <AuditPanel />
         <div className="flex flex-col gap-4">
-          <RiskMeter score={90} detail="Fatal knowledge conflict" />
+          <RiskMeter score={riskScore} detail="Fatal knowledge conflict" />
           <section className="workbench-panel rounded-lg p-5 sm:p-6" aria-labelledby="verdict-title">
             <div className="flex items-start gap-4">
               <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md border border-border bg-surface-raised">
@@ -48,11 +96,21 @@ export function Review() {
               <div className="min-w-0">
                 <p className="text-sm font-medium text-muted-foreground">Arbiter verdict</p>
                 <h2 id="verdict-title" className="mt-2 text-xl font-semibold">
-                  Blocked pending rewrite
+                  {isLoading ? "Loading verdict" : error ? "Review unavailable" : verdict}
                 </h2>
-                <p className="mt-3 text-sm leading-6 text-muted-foreground">
-                  Final verdict: blocked. Fatal findings: 1.
-                </p>
+                {isLoading ? (
+                  <p className="mt-3 text-sm leading-6 text-muted-foreground">
+                    Loading current review state.
+                  </p>
+                ) : error ? (
+                  <p role="alert" className="mt-3 text-sm leading-6 text-blocker">
+                    {error}
+                  </p>
+                ) : (
+                  <p className="mt-3 text-sm leading-6 text-muted-foreground">
+                    Final verdict: {verdict}. Fatal findings: {fatalFindings}.
+                  </p>
+                )}
               </div>
             </div>
           </section>

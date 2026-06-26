@@ -11,6 +11,11 @@ export type StartWriteChapterResponse = {
   blocked_scene_count: number;
 };
 
+export type SettingsResponse = {
+  provider_kind: string;
+  api_key_configured: boolean;
+};
+
 async function readError(response: Response, action: string): Promise<Error> {
   let detail = "";
 
@@ -53,4 +58,18 @@ export async function startWriteChapter(): Promise<StartWriteChapterResponse> {
   }
 
   return response.json() as Promise<StartWriteChapterResponse>;
+}
+
+export async function getSettings(): Promise<SettingsResponse> {
+  const response = await fetch("/api/settings", {
+    headers: {
+      Accept: "application/json",
+    },
+  });
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to fetch settings");
+  }
+
+  return response.json() as Promise<SettingsResponse>;
 }

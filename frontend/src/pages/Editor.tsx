@@ -1,14 +1,17 @@
+import { useEffect, useState } from "react";
 import { ArrowRight, FilePenLine, Save, SendHorizonal } from "lucide-react";
 
 import { ChapterPromisePanel } from "../components/ChapterPromisePanel";
 import { SceneBoard } from "../components/SceneBoard";
 import { TaskStatusBar } from "../components/TaskStatusBar";
 import { startWriteChapter } from "../api/client";
-import { useEditorStore } from "../stores/editorStore";
+import { connectJobEvents } from "../api/websocket";
+import { editorScenes, useEditorStore } from "../stores/editorStore";
 import { useSessionStore } from "../stores/sessionStore";
 
 export function Editor() {
   const currentChapter = useEditorStore((state) => state.currentChapter);
+  const currentSceneId = useEditorStore((state) => state.currentSceneId);
   const currentScene = useEditorStore((state) => state.currentScene);
   const draft = useEditorStore((state) => state.draft);
   const saveState = useEditorStore((state) => state.saveState);
@@ -16,14 +19,58 @@ export function Editor() {
   const setCurrentScene = useEditorStore((state) => state.setCurrentScene);
   const markSaved = useEditorStore((state) => state.markSaved);
   const setCurrentPage = useSessionStore((state) => state.setCurrentPage);
+  const currentTaskId = useSessionStore((state) => state.currentTaskId);
   const setCurrentTaskId = useSessionStore((state) => state.setCurrentTaskId);
+  const setWebsocketStatus = useSessionStore((state) => state.setWebsocketStatus);
+  const setJobCounts = useSessionStore((state) => state.setJobCounts);
+  const setCurrentJobStep = useSessionStore((state) => state.setCurrentJobStep);
+  const setRiskState = useSessionStore((state) => state.setRiskState);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!currentTaskId) {
+      return undefined;
+    }
+
+    setWebsocketStatus("connecting");
+
+    return connectJobEvents(
+      currentTaskId,
+      (event) => {
+        if (event.kind === "job_step_changed") {
+          setCurrentJobStep(event.step);
+          return;
+        }
+
+        setRiskState(event.score, event.action);
+      },
+      {
+        onOpen: () => setWebsocketStatus("connected"),
+        onClose: () => setWebsocketStatus("closed"),
+        onError: () => setWebsocketStatus("closed"),
+      },
+    );
+  }, [currentTaskId, setCurrentJobStep, setRiskState, setWebsocketStatus]);
 
   async function handleSubmit() {
+    setSubmitError(null);
+    setIsSubmitting(true);
+
     try {
       const result = await startWriteChapter();
+      setJobCounts(result.accepted_scene_count, result.blocked_scene_count);
+      setCurrentJobStep("write_chapter_accepted");
+      setRiskState(0, null);
       setCurrentTaskId(result.job_id);
-    } catch {
-      setCurrentTaskId("demo-write-chapter");
+    } catch (error) {
+      setSubmitError(
+        error instanceof Error
+          ? `Unable to start chapter writing job: ${error.message}`
+          : "Unable to start chapter writing job.",
+      );
+    } finally {
+      setIsSubmitting(false);
     }
   }
 
@@ -54,10 +101,11 @@ export function Editor() {
           <button
             type="button"
             onClick={handleSubmit}
-            className="focus-ring inline-flex h-11 items-center justify-center gap-2 rounded-md bg-accent px-4 text-sm font-semibold text-accent-foreground transition hover:opacity-95"
+            disabled={isSubmitting}
+            className="focus-ring inline-flex h-11 items-center justify-center gap-2 rounded-md bg-accent px-4 text-sm font-semibold text-accent-foreground transition hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-60"
           >
             <SendHorizonal aria-hidden="true" className="h-4 w-4" />
-            Submit chapter
+            {isSubmitting ? "Submitting" : "Submit chapter"}
           </button>
           <button
             type="button"
@@ -69,6 +117,15 @@ export function Editor() {
           </button>
         </div>
       </section>
+
+      {submitError ? (
+        <div
+          role="alert"
+          className="rounded-md border border-blocker/30 bg-blocker/10 p-4 text-sm font-semibold text-blocker"
+        >
+          {submitError}
+        </div>
+      ) : null}
 
       <section className="grid gap-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(320px,0.75fr)]">
         <div className="workbench-panel rounded-lg p-5 sm:p-6">
@@ -97,14 +154,14 @@ export function Editor() {
           <div className="workbench-panel rounded-lg p-5">
             <h2 className="text-lg font-semibold">Scene list</h2>
             <div className="mt-4 grid gap-2">
-              {["Scene one", "Scene two", "Scene three", "Scene four"].map((scene) => (
+              {editorScenes.map((scene) => (
                 <button
-                  key={scene}
+                  key={scene.id}
                   type="button"
-                  onClick={() => setCurrentScene(scene)}
+                  onClick={() => setCurrentScene(scene.id)}
                   className="focus-ring min-h-11 rounded-md border border-border bg-surface-raised px-3 text-left text-sm font-semibold transition hover:border-accent"
                 >
-                  {scene}
+                  {scene.title}
                 </button>
               ))}
             </div>
@@ -112,7 +169,16 @@ export function Editor() {
         </div>
       </section>
 
-      <SceneBoard />
+      <SceneBoard
+        scenes={editorScenes.map(({ id, title, status, summary }) => ({
+          id,
+          title,
+          status,
+          summary,
+        }))}
+        selectedScene={currentSceneId}
+        onSelectScene={setCurrentScene}
+      />
     </div>
   );
 }

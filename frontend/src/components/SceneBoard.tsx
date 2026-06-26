@@ -94,18 +94,13 @@ export function SceneBoard({
           const meta = statusMeta[scene.status];
           const Icon = meta.icon;
           const selected = scene.id === selectedScene;
-
-          return (
-            <button
-              key={scene.id}
-              type="button"
-              aria-pressed={selected}
-              onClick={() => onSelectScene?.(scene.id)}
-              className={clsx(
-                "focus-ring min-h-36 rounded-md border bg-surface-raised p-4 text-left transition hover:border-accent",
-                selected ? "border-accent shadow-panel" : "border-border",
-              )}
-            >
+          const className = clsx(
+            "min-h-36 rounded-md border bg-surface-raised p-4 text-left",
+            onSelectScene ? "focus-ring transition hover:border-accent" : "",
+            selected ? "border-accent shadow-panel" : "border-border",
+          );
+          const content = (
+            <>
               <div className="flex items-start justify-between gap-3">
                 <h3 className="text-sm font-semibold">{scene.title}</h3>
                 <span
@@ -119,6 +114,26 @@ export function SceneBoard({
                 </span>
               </div>
               <p className="mt-4 text-sm leading-6 text-muted-foreground">{scene.summary}</p>
+            </>
+          );
+
+          if (!onSelectScene) {
+            return (
+              <article key={scene.id} className={className}>
+                {content}
+              </article>
+            );
+          }
+
+          return (
+            <button
+              key={scene.id}
+              type="button"
+              aria-pressed={selected}
+              onClick={() => onSelectScene?.(scene.id)}
+              className={className}
+            >
+              {content}
             </button>
           );
         })}

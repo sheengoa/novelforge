@@ -9,18 +9,35 @@ type SessionState = {
   currentPage: WorkbenchPage;
   currentTaskId: string | null;
   websocketStatus: WebsocketStatus;
+  acceptedSceneCount: number;
+  blockedSceneCount: number;
+  currentJobStep: string | null;
+  riskScore: number;
+  riskAction: string | null;
   setCurrentPage: (page: WorkbenchPage) => void;
   setCurrentTaskId: (taskId: string | null) => void;
   setWebsocketStatus: (status: WebsocketStatus) => void;
+  setJobCounts: (acceptedSceneCount: number, blockedSceneCount: number) => void;
+  setCurrentJobStep: (step: string | null) => void;
+  setRiskState: (score: number, action: string | null) => void;
 };
 
 export const useSessionStore = create<SessionState>((set) => ({
   currentNovelId: "novel-ember-ascendant",
   currentNovelName: "Ember Ascendant",
   currentPage: "dashboard",
-  currentTaskId: "job-ch07-scene03",
-  websocketStatus: "connected",
+  currentTaskId: null,
+  websocketStatus: "idle",
+  acceptedSceneCount: 0,
+  blockedSceneCount: 0,
+  currentJobStep: null,
+  riskScore: 0,
+  riskAction: null,
   setCurrentPage: (currentPage) => set({ currentPage }),
   setCurrentTaskId: (currentTaskId) => set({ currentTaskId }),
   setWebsocketStatus: (websocketStatus) => set({ websocketStatus }),
+  setJobCounts: (acceptedSceneCount, blockedSceneCount) =>
+    set({ acceptedSceneCount, blockedSceneCount }),
+  setCurrentJobStep: (currentJobStep) => set({ currentJobStep }),
+  setRiskState: (riskScore, riskAction) => set({ riskScore, riskAction }),
 }));

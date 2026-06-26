@@ -1,8 +1,52 @@
+import { useEffect, useState } from "react";
 import { KeyRound, Radio, Settings2, SlidersHorizontal } from "lucide-react";
 
+import { getSettings, type SettingsResponse } from "../api/client";
 import { TaskStatusBar } from "../components/TaskStatusBar";
 
 export function Settings() {
+  const [settings, setSettings] = useState<SettingsResponse | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+
+    async function loadSettings() {
+      setIsLoading(true);
+      setError(null);
+
+      try {
+        const response = await getSettings();
+
+        if (active) {
+          setSettings(response);
+        }
+      } catch (loadError) {
+        if (active) {
+          setError(
+            loadError instanceof Error
+              ? `Settings unavailable: ${loadError.message}`
+              : "Settings unavailable.",
+          );
+        }
+      } finally {
+        if (active) {
+          setIsLoading(false);
+        }
+      }
+    }
+
+    void loadSettings();
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const providerKind = settings?.provider_kind ?? "unknown";
+  const keyConfigured = settings?.api_key_configured ?? false;
+
   return (
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
       <TaskStatusBar />
@@ -18,6 +62,15 @@ export function Settings() {
         </p>
       </section>
 
+      {error ? (
+        <div
+          role="alert"
+          className="rounded-md border border-blocker/30 bg-blocker/10 p-4 text-sm font-semibold text-blocker"
+        >
+          {error}
+        </div>
+      ) : null}
+
       <section className="grid gap-4 lg:grid-cols-3">
         <article className="workbench-panel min-h-52 rounded-lg p-5">
           <div className="flex h-11 w-11 items-center justify-center rounded-md border border-border bg-surface-raised">
@@ -25,10 +78,12 @@ export function Settings() {
           </div>
           <h2 className="mt-5 text-lg font-semibold">Provider status</h2>
           <p className="mt-3 text-sm leading-6 text-muted-foreground">
-            Primary text model is reachable. Review calls are using guarded retries.
+            {isLoading
+              ? "Loading provider state."
+              : `Configured provider: ${providerKind}. Review calls use guarded retries.`}
           </p>
           <span className="mt-5 inline-flex rounded-full border border-pass/30 bg-pass/10 px-3 py-1 text-xs font-semibold text-pass">
-            Online
+            {isLoading ? "Checking" : providerKind}
           </span>
         </article>
 
@@ -38,10 +93,14 @@ export function Settings() {
           </div>
           <h2 className="mt-5 text-lg font-semibold">API key</h2>
           <p className="mt-3 text-sm leading-6 text-muted-foreground">
-            Configured and masked. Full key values are never rendered in the workbench.
+            {isLoading
+              ? "Loading credential state."
+              : keyConfigured
+                ? "Configured and masked. Full key values are never rendered in the workbench."
+                : "No API key is configured for this provider."}
           </p>
           <span className="mt-5 inline-flex rounded-full border border-border bg-surface-raised px-3 py-1 text-xs font-semibold text-muted-foreground">
-            Masked credential
+            {isLoading ? "Checking credential" : keyConfigured ? "Masked credential" : "Not configured"}
           </span>
         </article>
 

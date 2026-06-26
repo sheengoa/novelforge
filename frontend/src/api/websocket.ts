@@ -11,6 +11,12 @@ export type RiskScoreChangedEvent = {
 
 export type JobEvent = JobStepChangedEvent | RiskScoreChangedEvent;
 
+type JobEventConnectionOptions = {
+  onOpen?: () => void;
+  onClose?: () => void;
+  onError?: () => void;
+};
+
 function getWebsocketUrl(jobId: string): string {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
   const path = `/api/ws/jobs/${encodeURIComponent(jobId)}`;
@@ -55,9 +61,16 @@ export function parseJobEvent(raw: string): JobEvent | null {
   return null;
 }
 
-export function connectJobEvents(jobId: string, onEvent: (event: JobEvent) => void): () => void {
+export function connectJobEvents(
+  jobId: string,
+  onEvent: (event: JobEvent) => void,
+  options: JobEventConnectionOptions = {},
+): () => void {
   const socket = new WebSocket(getWebsocketUrl(jobId));
 
+  socket.addEventListener("open", () => options.onOpen?.());
+  socket.addEventListener("close", () => options.onClose?.());
+  socket.addEventListener("error", () => options.onError?.());
   socket.addEventListener("message", (message) => {
     if (typeof message.data !== "string") {
       return;
