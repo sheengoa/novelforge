@@ -4,7 +4,7 @@ use crate::fixtures::{LONG_TERM_PROMISE, TARGET_READER, XUANHUAN_TITLE};
 use crate::risk::calculate_risk;
 use anyhow::{anyhow, bail, Context};
 use novelforge_core::api::CurrentReadModel;
-use novelforge_core::ids::{ChapterId, JobId, NovelId, PlotLineId, SceneId};
+use novelforge_core::ids::{AuditVerdictId, ChapterId, JobId, NovelId, PlotLineId, SceneId};
 use novelforge_core::models::{
     AuditSeverity, AuthorIntent, ChapterPromise, CurrentFocus, FinalVerdict, ForgetRisk, GenreId,
     Novel, NovelStatus, OpeningPack, PlotLine, PlotLineKind, PlotLineStatus, Scene, SceneStatus,
@@ -20,17 +20,18 @@ pub struct WorkflowResult {
 }
 
 pub fn build_demo_read_model() -> CurrentReadModel {
-    let now = OffsetDateTime::now_utc();
-    let novel_id = NovelId::new();
-    let chapter_id = ChapterId::new();
-    let plotline_id = PlotLineId::new();
-    let scene_1_id = SceneId::new();
-    let scene_2_id = SceneId::new();
-    let scene_3_id = SceneId::new();
+    let now = fixed_demo_timestamp();
+    let novel_id = fixed_demo_novel_id();
+    let chapter_id = fixed_demo_chapter_id();
+    let plotline_id = fixed_demo_plotline_id();
+    let scene_1_id = fixed_demo_scene_1_id();
+    let scene_2_id = fixed_demo_scene_2_id();
+    let scene_3_id = fixed_demo_scene_3_id();
     let scene_2_draft =
         "The elder announces the hidden ember secret before the whole sect.".to_owned();
 
-    let latest_verdict = arbitrate(vec![audit_scene(scene_2_id, &scene_2_draft)]);
+    let mut latest_verdict = arbitrate(vec![audit_scene(scene_2_id, &scene_2_draft)]);
+    latest_verdict.id = fixed_demo_audit_verdict_id();
     let has_fatal = latest_verdict
         .accepted_findings
         .iter()
@@ -184,6 +185,66 @@ pub fn build_demo_read_model() -> CurrentReadModel {
     }
 }
 
+fn fixed_demo_timestamp() -> OffsetDateTime {
+    OffsetDateTime::from_unix_timestamp(1_782_432_000).expect("fixed demo timestamp is valid")
+}
+
+fn fixed_demo_novel_id() -> NovelId {
+    NovelId(
+        "00000000-0000-0000-0000-000000000101"
+            .parse()
+            .expect("fixed demo novel UUID is valid"),
+    )
+}
+
+fn fixed_demo_chapter_id() -> ChapterId {
+    ChapterId(
+        "00000000-0000-0000-0000-000000000102"
+            .parse()
+            .expect("fixed demo chapter UUID is valid"),
+    )
+}
+
+fn fixed_demo_plotline_id() -> PlotLineId {
+    PlotLineId(
+        "00000000-0000-0000-0000-000000000103"
+            .parse()
+            .expect("fixed demo plotline UUID is valid"),
+    )
+}
+
+fn fixed_demo_scene_1_id() -> SceneId {
+    SceneId(
+        "00000000-0000-0000-0000-000000000111"
+            .parse()
+            .expect("fixed demo scene 1 UUID is valid"),
+    )
+}
+
+fn fixed_demo_scene_2_id() -> SceneId {
+    SceneId(
+        "00000000-0000-0000-0000-000000000112"
+            .parse()
+            .expect("fixed demo scene 2 UUID is valid"),
+    )
+}
+
+fn fixed_demo_scene_3_id() -> SceneId {
+    SceneId(
+        "00000000-0000-0000-0000-000000000113"
+            .parse()
+            .expect("fixed demo scene 3 UUID is valid"),
+    )
+}
+
+fn fixed_demo_audit_verdict_id() -> AuditVerdictId {
+    AuditVerdictId(
+        "00000000-0000-0000-0000-000000000121"
+            .parse()
+            .expect("fixed demo audit verdict UUID is valid"),
+    )
+}
+
 pub async fn run_mock_write_chapter(provider: &dyn LlmProvider) -> anyhow::Result<WorkflowResult> {
     let response = provider
         .complete(LlmRequest {
@@ -286,5 +347,15 @@ mod tests {
         let result = run_mock_write_chapter(&provider).await;
 
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn demo_read_model_serializes_deterministically() {
+        let first = serde_json::to_value(build_demo_read_model())
+            .expect("first read model should serialize");
+        let second = serde_json::to_value(build_demo_read_model())
+            .expect("second read model should serialize");
+
+        assert_eq!(first, second);
     }
 }
