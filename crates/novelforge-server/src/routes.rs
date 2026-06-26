@@ -59,24 +59,30 @@ pub async fn write_chapter(
     request: Option<ExtractJson<StartWriteChapterRequest>>,
 ) -> Response {
     match request {
-        Some(ExtractJson(request)) if !request.scene_drafts.is_empty() => {
+        Some(ExtractJson(request)) => {
             let submissions = request
                 .scene_drafts
                 .into_iter()
+                .filter(|draft| !draft.text.trim().is_empty())
                 .map(|draft| SubmittedSceneDraft {
                     scene_id: draft.scene_id,
                     text: draft.text,
                 })
-                .collect();
-            write_chapter_response(
-                persist_submitted_write_chapter(&state.pool, submissions)
-                    .await
-                    .map(|result| WorkflowResult {
-                        job_id: result.job_id,
-                        accepted_scene_count: result.accepted_scene_count,
-                        blocked_scene_count: result.blocked_scene_count,
-                    }),
-            )
+                .collect::<Vec<_>>();
+
+            if submissions.is_empty() {
+                write_chapter_response(persist_mock_write_chapter(&state.pool).await)
+            } else {
+                write_chapter_response(
+                    persist_submitted_write_chapter(&state.pool, submissions)
+                        .await
+                        .map(|result| WorkflowResult {
+                            job_id: result.job_id,
+                            accepted_scene_count: result.accepted_scene_count,
+                            blocked_scene_count: result.blocked_scene_count,
+                        }),
+                )
+            }
         }
         _ => write_chapter_response(persist_mock_write_chapter(&state.pool).await),
     }

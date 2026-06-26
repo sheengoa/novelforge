@@ -208,6 +208,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn write_chapter_route_treats_blank_submitted_drafts_as_empty() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/jobs/write-chapter")
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"scene_drafts":[{"scene_id":null,"text":"   "}]}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("write chapter request should succeed");
+
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let json: Value = serde_json::from_slice(&body).expect("body should be JSON");
+
+        assert_eq!(json["accepted_scene_count"], 2);
+        assert_eq!(json["blocked_scene_count"], 1);
+    }
+
+    #[tokio::test]
     async fn write_chapter_route_blocks_submitted_scene_drafts_with_fatal_findings() {
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         let app = super::app_with_pool(pool);
