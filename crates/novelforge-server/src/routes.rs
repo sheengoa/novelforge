@@ -3,8 +3,10 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use novelforge_core::api::CurrentReadModel;
 use novelforge_core::ids::JobId;
-use novelforge_engine::workflow::{run_mock_write_chapter, WorkflowResult};
+use novelforge_core::models::{AuditSeverity, FinalVerdict};
+use novelforge_engine::workflow::{build_demo_read_model, run_mock_write_chapter, WorkflowResult};
 use novelforge_llm::mock::MockProvider;
 use serde::Serialize;
 
@@ -23,11 +25,6 @@ pub struct WriteChapterResponse {
 #[derive(Debug, Serialize)]
 pub struct ErrorResponse {
     error: &'static str,
-}
-
-#[derive(Debug, Serialize)]
-pub struct ReadModelResponse {
-    status: &'static str,
 }
 
 #[derive(Debug, Serialize)]
@@ -76,17 +73,38 @@ fn write_chapter_response(result: anyhow::Result<WorkflowResult>) -> Response {
     }
 }
 
-pub async fn current_read_model() -> Json<ReadModelResponse> {
-    Json(ReadModelResponse {
-        status: "demo_read_model",
-    })
+pub async fn current_read_model() -> Json<CurrentReadModel> {
+    Json(build_demo_read_model())
 }
 
 pub async fn current_review() -> Json<ReviewResponse> {
+    let read_model = build_demo_read_model();
+    let verdict = read_model.latest_verdict.as_ref();
+    let fatal_findings = verdict
+        .map(|verdict| {
+            verdict
+                .accepted_findings
+                .iter()
+                .filter(|finding| finding.severity == AuditSeverity::Fatal)
+                .count()
+        })
+        .unwrap_or(0);
+
     Json(ReviewResponse {
-        final_verdict: "blocked",
-        fatal_findings: 1,
+        final_verdict: verdict
+            .map(|verdict| final_verdict_label(&verdict.final_verdict))
+            .unwrap_or("pass"),
+        fatal_findings,
     })
+}
+
+fn final_verdict_label(verdict: &FinalVerdict) -> &'static str {
+    match verdict {
+        FinalVerdict::Pass => "pass",
+        FinalVerdict::Revise => "revise",
+        FinalVerdict::HumanReview => "human_review",
+        FinalVerdict::Blocked => "blocked",
+    }
 }
 
 pub async fn settings() -> Json<SettingsResponse> {

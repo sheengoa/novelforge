@@ -1,16 +1,187 @@
 use crate::arbiter::arbitrate;
 use crate::auditor::audit_scene;
+use crate::fixtures::{LONG_TERM_PROMISE, TARGET_READER, XUANHUAN_TITLE};
+use crate::risk::calculate_risk;
 use anyhow::{anyhow, bail, Context};
-use novelforge_core::ids::JobId;
-use novelforge_core::ids::SceneId;
-use novelforge_core::models::FinalVerdict;
+use novelforge_core::api::CurrentReadModel;
+use novelforge_core::ids::{ChapterId, JobId, NovelId, PlotLineId, SceneId};
+use novelforge_core::models::{
+    AuditSeverity, AuthorIntent, ChapterPromise, CurrentFocus, FinalVerdict, ForgetRisk, GenreId,
+    Novel, NovelStatus, OpeningPack, PlotLine, PlotLineKind, PlotLineStatus, Scene, SceneStatus,
+};
 use novelforge_llm::provider::{LlmProvider, LlmRequest};
+use time::OffsetDateTime;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowResult {
     pub job_id: JobId,
     pub accepted_scene_count: usize,
     pub blocked_scene_count: usize,
+}
+
+pub fn build_demo_read_model() -> CurrentReadModel {
+    let now = OffsetDateTime::now_utc();
+    let novel_id = NovelId::new();
+    let chapter_id = ChapterId::new();
+    let plotline_id = PlotLineId::new();
+    let scene_1_id = SceneId::new();
+    let scene_2_id = SceneId::new();
+    let scene_3_id = SceneId::new();
+    let scene_2_draft =
+        "The elder announces the hidden ember secret before the whole sect.".to_owned();
+
+    let latest_verdict = arbitrate(vec![audit_scene(scene_2_id, &scene_2_draft)]);
+    let has_fatal = latest_verdict
+        .accepted_findings
+        .iter()
+        .any(|finding| finding.severity == AuditSeverity::Fatal);
+    let latest_risk = calculate_risk(has_fatal, false);
+
+    CurrentReadModel {
+        novel: Novel {
+            id: novel_id,
+            title: XUANHUAN_TITLE.to_owned(),
+            genre: GenreId("xuanhuan".to_owned()),
+            status: NovelStatus::Drafting,
+            created_at: now,
+            updated_at: now,
+        },
+        author_intent: AuthorIntent {
+            novel_id,
+            target_reader: TARGET_READER.to_owned(),
+            long_term_promise: LONG_TERM_PROMISE.to_owned(),
+            must_keep: vec![
+                "Lin Chen earns every advancement through visible pressure and choice.".to_owned(),
+                "The hidden ember path remains private until a planned reveal.".to_owned(),
+            ],
+            must_avoid: vec![
+                "Do not reveal the hidden ember secret to the sect early.".to_owned(),
+                "Do not resolve sect pressure without a cost.".to_owned(),
+            ],
+            tone_preference: vec![
+                "urgent progression".to_owned(),
+                "mystic sect tension".to_owned(),
+                "earned catharsis".to_owned(),
+            ],
+        },
+        current_focus: CurrentFocus {
+            novel_id,
+            chapter_start: 1,
+            chapter_end: 1,
+            focus_points: vec![
+                "Show Lin Chen surviving public humiliation without surrendering his moral line."
+                    .to_owned(),
+                "Seed the hidden ember path as private leverage, not public knowledge.".to_owned(),
+            ],
+            priority_plotlines: vec![plotline_id],
+            temporary_constraints: vec![
+                "Chapter 1 may hint at the ember inheritance but cannot expose its name to rivals."
+                    .to_owned(),
+            ],
+        },
+        opening_pack: OpeningPack {
+            novel_id,
+            protagonist_hook:
+                "Lin Chen is the weakest outer disciple carrying a forbidden ember inheritance."
+                    .to_owned(),
+            core_conflict:
+                "A sect trial forces him to choose between humiliation and exposing his hidden power."
+                    .to_owned(),
+            power_or_edge: Some("A sealed ember core that converts borrowed flame into cultivation."
+                .to_owned()),
+            first_payoff:
+                "He wins a modest trial exchange without revealing the true source of his flame."
+                    .to_owned(),
+            long_term_promise: LONG_TERM_PROMISE.to_owned(),
+            taboo_checks: vec![
+                "No early public reveal of the hidden ember secret.".to_owned(),
+                "No effortless breakthrough without sacrifice or setup.".to_owned(),
+            ],
+        },
+        plotlines: vec![PlotLine {
+            id: plotline_id,
+            novel_id,
+            name: "Hidden ember path".to_owned(),
+            kind: PlotLineKind::Main,
+            priority: 1,
+            status: PlotLineStatus::Active,
+            last_progressed_chapter: Some(1),
+            reader_forget_risk: ForgetRisk::Low,
+        }],
+        scenes: vec![
+            Scene {
+                id: scene_1_id,
+                novel_id,
+                chapter_id,
+                plotline_id,
+                pov_character_id: None,
+                purpose: "Open on Lin Chen's public humiliation before the sect trial.".to_owned(),
+                conflict_intensity: 6,
+                target_words_min: 700,
+                target_words_max: 900,
+                status: SceneStatus::Drafted,
+                draft: Some(
+                    "Lin Chen bows under the jeers of outer disciples and hides the ember pulse in his sleeve."
+                        .to_owned(),
+                ),
+            },
+            Scene {
+                id: scene_2_id,
+                novel_id,
+                chapter_id,
+                plotline_id,
+                pov_character_id: None,
+                purpose: "Stress test the hidden ember secrecy rule during the sect trial."
+                    .to_owned(),
+                conflict_intensity: 9,
+                target_words_min: 800,
+                target_words_max: 1000,
+                status: SceneStatus::Audited,
+                draft: Some(scene_2_draft),
+            },
+            Scene {
+                id: scene_3_id,
+                novel_id,
+                chapter_id,
+                plotline_id,
+                pov_character_id: None,
+                purpose: "End with a private hook toward the forbidden ember manual.".to_owned(),
+                conflict_intensity: 7,
+                target_words_min: 650,
+                target_words_max: 850,
+                status: SceneStatus::Planned,
+                draft: Some(
+                    "A coal-black page warms only when Lin Chen is alone beneath the broken altar."
+                        .to_owned(),
+                ),
+            },
+        ],
+        chapter_promise: ChapterPromise {
+            chapter_id,
+            opening_hook:
+                "The sect trial begins with Lin Chen named the weakest disciple in public."
+                    .to_owned(),
+            reader_expectation:
+                "He must prove there is more to him without exposing the forbidden ember source."
+                    .to_owned(),
+            promised_payoff: vec![
+                "A visible win against a stronger disciple.".to_owned(),
+                "A private clue that the ember path is real.".to_owned(),
+            ],
+            delivered_payoff: vec!["Lin Chen shows controlled flame under pressure.".to_owned()],
+            new_reader_debt: vec![
+                "Who sealed the ember inheritance beneath the altar?".to_owned(),
+                "What price will the ember core demand for the next breakthrough?".to_owned(),
+            ],
+            ending_hook:
+                "The manual's first page opens only after the trial bell stops ringing.".to_owned(),
+            next_chapter_pull:
+                "Lin Chen must decode the ember manual before Shen Qiu notices the altar ash."
+                    .to_owned(),
+        },
+        latest_verdict: Some(latest_verdict),
+        latest_risk: Some(latest_risk),
+    }
 }
 
 pub async fn run_mock_write_chapter(provider: &dyn LlmProvider) -> anyhow::Result<WorkflowResult> {
