@@ -23,7 +23,10 @@ use sqlx::SqlitePool;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::workflow::{build_demo_read_model, run_mock_write_chapter, WorkflowResult};
+use crate::workflow::{
+    build_demo_read_model, run_mock_write_chapter, run_submitted_write_chapter,
+    SubmittedSceneDraft, SubmittedWorkflowResult, WorkflowResult,
+};
 
 pub const READ_MODEL_PROJECTION: &str = "read_model_current";
 
@@ -168,6 +171,91 @@ pub async fn persist_mock_write_chapter(pool: &SqlitePool) -> Result<WorkflowRes
         accepted_scene_count: result.accepted_scene_count,
         blocked_scene_count: result.blocked_scene_count,
     })
+}
+
+pub async fn persist_submitted_write_chapter(
+    pool: &SqlitePool,
+    submissions: Vec<SubmittedSceneDraft>,
+) -> Result<SubmittedWorkflowResult> {
+    let result = run_submitted_write_chapter(submissions)?;
+    let novel_id = result.read_model.novel.id;
+    let job_id = result.job_id;
+
+    create_job_if_absent(
+        pool,
+        job_id,
+        novel_id,
+        JobStatus::Completed,
+        &json!({ "workflow": "phase_1b_submitted_write_chapter" }),
+    )
+    .await?;
+    record_workflow_event_if_absent(
+        pool,
+        &format!("phase-1b-workflow-job-started-{job_id:?}"),
+        novel_id,
+        job_id,
+        WorkflowEventType::JobStarted,
+        &json!({ "job_id": job_id, "step": "submitted_chapter_started" }),
+    )
+    .await?;
+
+    for (index, scene) in result.read_model.scenes.iter().enumerate() {
+        let status = if matches!(scene.status, novelforge_core::models::SceneStatus::Audited) {
+            "rejected"
+        } else {
+            "accepted"
+        };
+        save_candidate_artifact_if_absent(
+            pool,
+            CandidateArtifactId::new(),
+            novel_id,
+            job_id,
+            "SceneDraft",
+            &serde_json::to_value(scene)?,
+            status,
+        )
+        .await?;
+        record_workflow_event_if_absent(
+            pool,
+            &format!("phase-1b-workflow-scene-{job_id:?}-{index}"),
+            novel_id,
+            job_id,
+            if status == "accepted" {
+                WorkflowEventType::CandidateArtifactAccepted
+            } else {
+                WorkflowEventType::CandidateArtifactRejected
+            },
+            &json!({
+                "artifact_type": "SceneDraft",
+                "scene_id": scene.id,
+                "status": status
+            }),
+        )
+        .await?;
+    }
+
+    save_current_read_model(pool, novel_id, &result.read_model).await?;
+    record_projection_status(pool, READ_MODEL_PROJECTION, novel_id, None).await?;
+    record_workflow_event_if_absent(
+        pool,
+        &format!("phase-1b-workflow-projection-updated-{job_id:?}"),
+        novel_id,
+        job_id,
+        WorkflowEventType::ProjectionUpdated,
+        &json!({ "projection": READ_MODEL_PROJECTION }),
+    )
+    .await?;
+    record_workflow_event_if_absent(
+        pool,
+        &format!("phase-1b-workflow-job-completed-{job_id:?}"),
+        novel_id,
+        job_id,
+        WorkflowEventType::JobCompleted,
+        &json!({ "job_id": job_id }),
+    )
+    .await?;
+
+    Ok(result)
 }
 
 pub async fn load_or_rebuild_demo_read_model(
@@ -595,6 +683,9 @@ fn normalize_payload(payload: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workflow::SubmittedSceneDraft;
+    use novelforge_core::events::WorkflowEventType;
+    use novelforge_core::models::FinalVerdict;
 
     #[test]
     fn demo_projection_rebuilds_full_current_read_model_from_events() {
@@ -638,5 +729,39 @@ mod tests {
 
         assert_eq!(projected.novel.title, "Ember Ascendant");
         assert!(demo_projection_is_current(&pool).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn submitted_draft_persists_projection_and_workflow_events() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+
+        let result = persist_submitted_write_chapter(
+            &pool,
+            vec![SubmittedSceneDraft {
+                scene_id: None,
+                text: "Lin Chen keeps the ember clue private.".to_owned(),
+            }],
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(result.accepted_scene_count, 1);
+        assert_eq!(result.blocked_scene_count, 0);
+
+        let projected = load_or_rebuild_demo_read_model(&pool)
+            .await
+            .unwrap()
+            .expect("projection should exist");
+        assert!(matches!(
+            projected.latest_verdict.unwrap().final_verdict,
+            FinalVerdict::Pass
+        ));
+
+        let events = novelforge_store::jobs::load_workflow_events_for_job(&pool, result.job_id)
+            .await
+            .unwrap();
+        assert!(events
+            .iter()
+            .any(|event| event.event_type == WorkflowEventType::JobCompleted));
     }
 }
