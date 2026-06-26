@@ -10,6 +10,7 @@
   --accent: 346 58% 42%;
   --accent-foreground: 0 0% 100%;
   --risk: 35 92% 45%;
+  --risk-foreground: 34 95% 30%;
   --blocker: 0 72% 48%;
   --pass: 142 56% 34%;
   --shadow: 220 24% 18%;
@@ -27,6 +28,7 @@
   --accent: 346 50% 58%;
   --accent-foreground: 224 18% 8%;
   --risk: 38 90% 58%;
+  --risk-foreground: 38 90% 58%;
   --blocker: 0 74% 64%;
   --pass: 142 52% 48%;
   --shadow: 0 0% 0%;

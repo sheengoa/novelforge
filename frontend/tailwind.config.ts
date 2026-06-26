@@ -16,6 +16,7 @@ const config: Config = {
         accent: "hsl(var(--accent))",
         "accent-foreground": "hsl(var(--accent-foreground))",
         risk: "hsl(var(--risk))",
+        "risk-foreground": "hsl(var(--risk-foreground))",
         blocker: "hsl(var(--blocker))",
         pass: "hsl(var(--pass))",
       },

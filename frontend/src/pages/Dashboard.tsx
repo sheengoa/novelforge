@@ -100,7 +100,7 @@ export function Dashboard() {
               </p>
             </div>
 
-            <div className="flex min-h-32 w-full max-w-44 shrink-0 flex-col justify-between rounded-lg border border-risk/30 bg-risk/10 p-4 text-risk">
+            <div className="flex min-h-32 w-full max-w-44 shrink-0 flex-col justify-between rounded-lg border border-risk/30 bg-risk/10 p-4 text-risk-foreground">
               <div className="flex items-center justify-between gap-3">
                 <span className="text-sm font-medium">Risk</span>
                 <AlertTriangle aria-hidden="true" className="h-5 w-5" />
