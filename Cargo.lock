@@ -715,6 +715,14 @@ dependencies = [
 [[package]]
 name = "novelforge-engine"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "novelforge-core",
+ "novelforge-llm",
+ "serde_json",
+ "time",
+ "tokio",
+]
 
 [[package]]
 name = "novelforge-llm"
