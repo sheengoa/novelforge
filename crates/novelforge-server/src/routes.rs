@@ -60,6 +60,10 @@ pub async fn write_chapter(
 ) -> Response {
     match request {
         Ok(ExtractJson(request)) => {
+            if request.scene_drafts.is_empty() {
+                return bad_request("empty_scene_drafts");
+            }
+
             let submissions = request
                 .scene_drafts
                 .into_iter()
@@ -71,7 +75,7 @@ pub async fn write_chapter(
                 .collect::<Vec<_>>();
 
             if submissions.is_empty() {
-                write_chapter_response(persist_mock_write_chapter(&state.pool).await)
+                bad_request("empty_scene_drafts")
             } else {
                 write_chapter_response(
                     persist_submitted_write_chapter(&state.pool, submissions)
@@ -89,6 +93,10 @@ pub async fn write_chapter(
         }
         Err(rejection) => rejection.into_response(),
     }
+}
+
+fn bad_request(error: &'static str) -> Response {
+    (StatusCode::BAD_REQUEST, Json(ErrorResponse { error })).into_response()
 }
 
 fn write_chapter_response(result: anyhow::Result<WorkflowResult>) -> Response {

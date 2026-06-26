@@ -176,6 +176,9 @@ pub async fn persist_mock_write_chapter(pool: &SqlitePool) -> Result<WorkflowRes
     })
 }
 
+// Phase 1B submitted drafts are stored as current-projection snapshots plus
+// workflow/candidate artifacts, not replayable domain events. Phase 1C should
+// event-source submitted drafts so rebuilds can replay submitted changes.
 pub async fn persist_submitted_write_chapter(
     pool: &SqlitePool,
     submissions: Vec<SubmittedSceneDraft>,
@@ -852,5 +855,48 @@ mod tests {
         assert!(events
             .iter()
             .any(|event| event.event_type == WorkflowEventType::JobCompleted));
+    }
+
+    #[tokio::test]
+    async fn submitted_projection_snapshot_does_not_rebuild_from_event_store() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+
+        seed_demo(&pool).await.unwrap();
+        let result = persist_submitted_write_chapter(
+            &pool,
+            vec![SubmittedSceneDraft {
+                scene_id: None,
+                text: "Lin Chen keeps the ember clue private.".to_owned(),
+            }],
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(result.accepted_scene_count, 1);
+
+        let submitted_snapshot = load_or_rebuild_demo_read_model(&pool)
+            .await
+            .unwrap()
+            .expect("submitted snapshot should exist");
+        assert!(matches!(
+            submitted_snapshot.latest_verdict.unwrap().final_verdict,
+            FinalVerdict::Pass
+        ));
+
+        sqlx::query("DELETE FROM read_model_current WHERE novel_id = ?")
+            .bind(demo_novel_id().0.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let rebuilt = load_or_rebuild_demo_read_model(&pool)
+            .await
+            .unwrap()
+            .expect("seeded Phase 1A events should rebuild a projection");
+
+        assert!(matches!(
+            rebuilt.latest_verdict.unwrap().final_verdict,
+            FinalVerdict::Blocked
+        ));
     }
 }
