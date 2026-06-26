@@ -8,4 +8,5 @@ cargo test --workspace
 pushd frontend >/dev/null
 npm run build
 npm run test
+npm run e2e
 popd >/dev/null
