@@ -4,6 +4,7 @@ import { getCurrentReview, startWriteChapter } from "./client";
 
 describe("api client", () => {
   afterEach(() => {
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
@@ -68,5 +69,31 @@ describe("api client", () => {
         scene_drafts: [{ scene_id: null, text: "Lin Chen hides the ember clue." }],
       }),
     });
+  });
+
+  it("keeps chapter writing requests bodyless when no draft is submitted", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({
+        job_id: "job-1",
+        accepted_scene_count: 2,
+        blocked_scene_count: 1,
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await startWriteChapter();
+
+    expect(fetchMock).toHaveBeenCalledWith("/api/jobs/write-chapter", {
+      method: "POST",
+      headers: expect.objectContaining({
+        Accept: "application/json",
+        "x-novelforge-session": "local-dev-token",
+      }),
+    });
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(init.headers).not.toHaveProperty("Content-Type");
+    expect(init).not.toHaveProperty("body");
   });
 });

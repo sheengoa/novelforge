@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { editorScenes, useEditorStore } from "../stores/editorStore";
 import { useSessionStore } from "../stores/sessionStore";
 import { Editor } from "./Editor";
 
@@ -17,9 +18,27 @@ import { startWriteChapter } from "../api/client";
 
 const mockedStartWriteChapter = vi.mocked(startWriteChapter);
 
+function resetEditorStore() {
+  const initialScene = editorScenes[2];
+
+  useEditorStore.setState({
+    currentChapter: "Chapter 7: The Debt Furnace",
+    currentSceneId: initialScene.id,
+    currentScene: initialScene.title,
+    draft: initialScene.draft,
+    sceneDrafts: Object.fromEntries(editorScenes.map((scene) => [scene.id, scene.draft])),
+    saveState: "saved",
+  });
+}
+
 describe("Editor", () => {
+  beforeEach(() => {
+    resetEditorStore();
+  });
+
   afterEach(() => {
     mockedStartWriteChapter.mockReset();
+    resetEditorStore();
     useSessionStore.setState({
       currentTaskId: null,
       websocketStatus: "idle",
