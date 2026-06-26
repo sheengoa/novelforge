@@ -6,8 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "test": "vitest run",
-    "e2e": "playwright test e2e --pass-with-no-tests"
+    "test": "vitest run --exclude e2e/**",
+    "e2e": "playwright test"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.51.21",
