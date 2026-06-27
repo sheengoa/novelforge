@@ -4,6 +4,7 @@ import {
   createNovel,
   exportNovel,
   getCurrentReview,
+  getQualityReport,
   getDiagnostics,
   listNovels,
   startWriteChapter,
@@ -48,6 +49,41 @@ describe("api client", () => {
         }),
       }),
     );
+  });
+
+  it("fetches the current quality report", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({
+        final_verdict: "blocked",
+        fatal_count: 1,
+        important_count: 0,
+        suggestion_count: 0,
+        human_confirmation_required: true,
+        explanations: [
+          {
+            severity: "fatal",
+            category: "hidden_knowledge",
+            evidence_quote: "hidden ember secret",
+            suggested_action: "Rewrite as suspicion.",
+          },
+        ],
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(getQualityReport()).resolves.toMatchObject({
+      final_verdict: "blocked",
+      fatal_count: 1,
+      human_confirmation_required: true,
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith("/api/quality-report/current", {
+      headers: expect.objectContaining({
+        Accept: "application/json",
+        "x-novelforge-session": "local-dev-token",
+      }),
+    });
   });
 
   it("posts submitted scene drafts when starting chapter writing", async () => {

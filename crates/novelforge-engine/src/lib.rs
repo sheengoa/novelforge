@@ -5,5 +5,6 @@ pub mod demo_runtime;
 pub mod fixtures;
 pub mod observer;
 pub mod product_runtime;
+pub mod quality_report;
 pub mod risk;
 pub mod workflow;

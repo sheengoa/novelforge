@@ -89,6 +89,22 @@ export type DiagnosticsResponse = {
   human_intervention_rate_percent: number;
 };
 
+export type QualityReportResponse = {
+  final_verdict: ReviewVerdict;
+  fatal_count: number;
+  important_count: number;
+  suggestion_count: number;
+  human_confirmation_required: boolean;
+  explanations: QualityExplanation[];
+};
+
+export type QualityExplanation = {
+  severity: string;
+  category: string;
+  evidence_quote: string;
+  suggested_action: string;
+};
+
 export type NovelExportResponse = {
   novel_id: string;
   title: string;
@@ -181,6 +197,21 @@ export async function getCurrentReview(novelId?: string | null): Promise<Current
   }
 
   return response.json() as Promise<CurrentReview>;
+}
+
+export async function getQualityReport(novelId?: string | null): Promise<QualityReportResponse> {
+  const response = await fetch(
+    novelScopedPath(novelId, "/quality-report/current", "/api/quality-report/current"),
+    {
+      headers: apiHeaders(),
+    },
+  );
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to fetch quality report");
+  }
+
+  return response.json() as Promise<QualityReportResponse>;
 }
 
 export async function listNovels(): Promise<ListNovelsResponse> {

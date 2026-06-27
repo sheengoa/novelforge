@@ -109,6 +109,24 @@ pub struct DiagnosticsResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct QualityReportResponse {
+    pub final_verdict: String,
+    pub fatal_count: u64,
+    pub important_count: u64,
+    pub suggestion_count: u64,
+    pub human_confirmation_required: bool,
+    pub explanations: Vec<QualityExplanation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct QualityExplanation {
+    pub severity: String,
+    pub category: String,
+    pub evidence_quote: String,
+    pub suggested_action: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct NovelExportResponse {
     pub novel_id: NovelId,
     pub title: String,

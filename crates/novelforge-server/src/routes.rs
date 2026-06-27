@@ -442,6 +442,45 @@ pub async fn novel_review(State(state): State<AppState>, Path(novel_id): Path<St
     }
 }
 
+pub async fn current_quality_report(State(state): State<AppState>) -> Response {
+    let read_model = match load_current_read_model_response(&state.pool).await {
+        Ok(read_model) => read_model,
+        Err(response) => return response,
+    };
+
+    quality_report_response(read_model)
+}
+
+pub async fn novel_quality_report(
+    State(state): State<AppState>,
+    Path(novel_id): Path<String>,
+) -> Response {
+    let Ok(uuid) = novel_id.parse() else {
+        return bad_request("invalid_novel_id");
+    };
+
+    match novelforge_engine::product_runtime::load_read_model(&state.pool, NovelId(uuid)).await {
+        Ok(Some(read_model)) => quality_report_response(read_model),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(ErrorResponse {
+                error: "novel_not_found",
+            }),
+        )
+            .into_response(),
+        Err(error) => {
+            tracing::error!(error = %error, "failed to load novel quality report");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    error: "quality_report_unavailable",
+                }),
+            )
+                .into_response()
+        }
+    }
+}
+
 pub async fn export_novel(State(state): State<AppState>, Path(novel_id): Path<String>) -> Response {
     let Ok(uuid) = novel_id.parse() else {
         return bad_request("invalid_novel_id");
@@ -467,6 +506,16 @@ pub async fn export_novel(State(state): State<AppState>, Path(novel_id): Path<St
                 .into_response()
         }
     }
+}
+
+fn quality_report_response(read_model: CurrentReadModel) -> Response {
+    (
+        StatusCode::OK,
+        Json(novelforge_engine::quality_report::build_quality_report(
+            &read_model,
+        )),
+    )
+        .into_response()
 }
 
 fn review_response(read_model: CurrentReadModel) -> Response {

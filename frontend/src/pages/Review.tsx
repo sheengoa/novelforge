@@ -1,7 +1,12 @@
 import { useEffect, useState } from "react";
 import { ArrowRight, Gavel, ShieldAlert } from "lucide-react";
 
-import { getCurrentReview, type CurrentReview } from "../api/client";
+import {
+  getCurrentReview,
+  getQualityReport,
+  type CurrentReview,
+  type QualityReportResponse,
+} from "../api/client";
 import { AuditPanel } from "../components/AuditPanel";
 import { RiskMeter } from "../components/RiskMeter";
 import { TaskStatusBar } from "../components/TaskStatusBar";
@@ -47,6 +52,7 @@ export function Review() {
   const currentNovelId = useSessionStore((state) => state.currentNovelId);
   const setCurrentPage = useSessionStore((state) => state.setCurrentPage);
   const [review, setReview] = useState<CurrentReview | null>(null);
+  const [qualityReport, setQualityReport] = useState<QualityReportResponse | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -58,10 +64,14 @@ export function Review() {
       setError(null);
 
       try {
-        const currentReview = await getCurrentReview(currentNovelId);
+        const [currentReview, currentQualityReport] = await Promise.all([
+          getCurrentReview(currentNovelId),
+          getQualityReport(currentNovelId),
+        ]);
 
         if (active) {
           setReview(currentReview);
+          setQualityReport(currentQualityReport);
         }
       } catch (loadError) {
         if (active) {
@@ -162,6 +172,64 @@ export function Review() {
               </div>
             </div>
           </section>
+          {!isLoading && !error && qualityReport ? (
+            <section className="workbench-panel rounded-lg p-5 sm:p-6" aria-labelledby="quality-title">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <p className="text-sm font-medium text-muted-foreground">Quality report</p>
+                  <h2 id="quality-title" className="mt-2 text-xl font-semibold">
+                    {formatVerdict(qualityReport.final_verdict)}
+                  </h2>
+                </div>
+                {qualityReport.human_confirmation_required ? (
+                  <button
+                    type="button"
+                    className="focus-ring inline-flex h-9 shrink-0 items-center justify-center rounded-md border border-border bg-surface-raised px-3 text-sm font-semibold transition hover:bg-surface"
+                  >
+                    Confirm human review
+                  </button>
+                ) : null}
+              </div>
+              <div className="mt-4 grid grid-cols-3 gap-2 text-sm">
+                <div className="rounded-md bg-surface-raised p-3">
+                  <p className="text-xs font-medium uppercase text-muted-foreground">Fatal</p>
+                  <p className="mt-1 text-lg font-semibold">{qualityReport.fatal_count}</p>
+                </div>
+                <div className="rounded-md bg-surface-raised p-3">
+                  <p className="text-xs font-medium uppercase text-muted-foreground">Important</p>
+                  <p className="mt-1 text-lg font-semibold">{qualityReport.important_count}</p>
+                </div>
+                <div className="rounded-md bg-surface-raised p-3">
+                  <p className="text-xs font-medium uppercase text-muted-foreground">Suggestion</p>
+                  <p className="mt-1 text-lg font-semibold">{qualityReport.suggestion_count}</p>
+                </div>
+              </div>
+              {Array.isArray(qualityReport.explanations) &&
+              qualityReport.explanations.length > 0 ? (
+                <ul className="mt-4 space-y-3">
+                  {qualityReport.explanations.map((explanation, index) => (
+                    <li
+                      key={`${explanation.category}-${index}`}
+                      className="rounded-md border border-border bg-surface-raised p-3"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded-sm bg-blocker/10 px-2 py-1 text-xs font-semibold uppercase text-blocker">
+                          {explanation.severity}
+                        </span>
+                        <span className="text-sm font-semibold">{explanation.category}</span>
+                      </div>
+                      {explanation.evidence_quote ? (
+                        <p className="mt-3 text-sm leading-6 text-muted-foreground">
+                          {explanation.evidence_quote}
+                        </p>
+                      ) : null}
+                      <p className="mt-2 text-sm leading-6">{explanation.suggested_action}</p>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </section>
+          ) : null}
         </div>
       </section>
 

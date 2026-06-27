@@ -55,10 +55,18 @@ fn app_with_pool_and_token(pool: SqlitePool, session_token: String) -> Router {
             "/api/novels/:novel_id/review/current",
             get(routes::novel_review),
         )
+        .route(
+            "/api/novels/:novel_id/quality-report/current",
+            get(routes::novel_quality_report),
+        )
         .route("/api/novels/:novel_id/export", get(routes::export_novel))
         .route("/api/jobs/write-chapter", post(routes::write_chapter))
         .route("/api/read-model/current", get(routes::current_read_model))
         .route("/api/review/current", get(routes::current_review))
+        .route(
+            "/api/quality-report/current",
+            get(routes::current_quality_report),
+        )
         .route("/api/diagnostics", get(routes::diagnostics))
         .route("/api/settings", get(routes::settings))
         .route(
@@ -936,5 +944,36 @@ mod tests {
 
         assert_eq!(json["final_verdict"], "blocked");
         assert_eq!(json["fatal_findings"], 1);
+    }
+
+    #[tokio::test]
+    async fn quality_report_route_returns_explanations() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        novelforge_engine::demo_runtime::seed_demo(&pool)
+            .await
+            .expect("demo seed should succeed");
+
+        let response = super::app_with_pool(pool)
+            .oneshot(
+                Request::builder()
+                    .uri("/api/quality-report/current")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("quality report request should succeed");
+
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let json: Value = serde_json::from_slice(&body).expect("body should be JSON");
+
+        assert_eq!(json["final_verdict"], "blocked");
+        assert_eq!(json["fatal_count"], 1);
+        assert_eq!(json["human_confirmation_required"], true);
+        assert_eq!(json["explanations"][0]["severity"], "fatal");
     }
 }

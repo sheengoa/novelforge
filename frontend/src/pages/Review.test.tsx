@@ -42,6 +42,47 @@ describe("Review", () => {
     expect(screen.queryByLabelText("Risk score 30")).toBeNull();
   });
 
+  it("renders quality report explanations", async () => {
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+
+      if (url.includes("quality-report")) {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              final_verdict: "blocked",
+              fatal_count: 1,
+              important_count: 0,
+              suggestion_count: 0,
+              human_confirmation_required: true,
+              explanations: [
+                {
+                  severity: "fatal",
+                  category: "hidden_knowledge",
+                  evidence_quote: "hidden ember secret",
+                  suggested_action: "Rewrite as suspicion.",
+                },
+              ],
+            }),
+        });
+      }
+
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({ final_verdict: "blocked", fatal_findings: 1 }),
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<Review />);
+
+    expect(await screen.findByText("Quality report")).toBeTruthy();
+    expect(screen.getByText("hidden_knowledge")).toBeTruthy();
+    expect(screen.getByText("Rewrite as suspicion.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Confirm human review" })).toBeTruthy();
+  });
+
   it("renders an error state when the review request fails", async () => {
     vi.stubGlobal(
       "fetch",
