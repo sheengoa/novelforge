@@ -1,4 +1,5 @@
 use anyhow::Result;
+use novelforge_core::ids::NovelId;
 use novelforge_llm::provider::LlmRequest;
 use sqlx::SqlitePool;
 
@@ -34,6 +35,38 @@ pub async fn build_agent_request(
         Some(route) if !route.model.trim().is_empty() => request.with_model(route.model),
         _ => request,
     })
+}
+
+pub async fn record_agent_call(
+    pool: &SqlitePool,
+    agent_kind: AgentKind,
+    novel_id: Option<NovelId>,
+    provider_kind: &str,
+    model: &str,
+    operation: &str,
+    prompt_tokens: u64,
+    completion_tokens: u64,
+    latency_ms: u64,
+    retry_count: u64,
+    status: &str,
+    error_kind: Option<&str>,
+) -> Result<()> {
+    novelforge_store::telemetry::record_llm_call(
+        pool,
+        novelforge_store::telemetry::NewLlmCall {
+            novel_id,
+            provider_kind: provider_kind.to_owned(),
+            model: model.to_owned(),
+            operation: format!("{}:{operation}", agent_kind.as_str()),
+            prompt_tokens,
+            completion_tokens,
+            latency_ms,
+            retry_count,
+            status: status.to_owned(),
+            error_kind: error_kind.map(str::to_owned),
+        },
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -79,5 +112,33 @@ mod tests {
         assert_eq!(request.model_override.as_deref(), Some("writer-model"));
         assert_eq!(request.timeout_ms, Some(30_000));
         assert_eq!(request.max_retries, 2);
+    }
+
+    #[tokio::test]
+    async fn records_provider_call_telemetry_for_agent_run() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        record_agent_call(
+            &pool,
+            AgentKind::Writer,
+            None,
+            "mock",
+            "writer-model",
+            "draft_scenes",
+            10,
+            20,
+            123,
+            1,
+            "ok",
+            None,
+        )
+        .await
+        .unwrap();
+
+        let diagnostics = novelforge_store::telemetry::load_diagnostics(&pool)
+            .await
+            .unwrap();
+        assert_eq!(diagnostics.total_llm_calls, 1);
+        assert_eq!(diagnostics.total_tokens, 30);
+        assert_eq!(diagnostics.average_latency_ms, 123);
     }
 }

@@ -9,7 +9,7 @@ use novelforge_core::{
     models::{PlotLine, Scene},
 };
 use novelforge_llm::mock::MockProvider;
-use novelforge_llm::provider::{LlmProvider, LlmRequest};
+use novelforge_llm::provider::{LlmProvider, LlmRequest, LlmResponse};
 use novelforge_store::{
     event_store::EventStore,
     jobs::{
@@ -29,7 +29,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::workflow::{
-    build_demo_read_model, run_submitted_write_chapter, run_write_chapter_with_request,
+    build_demo_read_model, run_submitted_write_chapter, run_write_chapter_with_response,
     SubmittedSceneDraft, SubmittedWorkflowResult, WorkflowResult,
 };
 
@@ -79,7 +79,25 @@ pub async fn persist_write_chapter_with_provider(
     provider: &dyn LlmProvider,
     request: LlmRequest,
 ) -> Result<WorkflowResult> {
-    let result = run_write_chapter_with_request(provider, request).await?;
+    Ok(
+        persist_write_chapter_with_provider_metadata(pool, provider, request)
+            .await?
+            .workflow_result,
+    )
+}
+
+#[derive(Debug, Clone)]
+pub struct PersistedWriteChapterResult {
+    pub workflow_result: WorkflowResult,
+    pub provider_response: LlmResponse,
+}
+
+pub async fn persist_write_chapter_with_provider_metadata(
+    pool: &SqlitePool,
+    provider: &dyn LlmProvider,
+    request: LlmRequest,
+) -> Result<PersistedWriteChapterResult> {
+    let result = run_write_chapter_with_response(provider, request).await?;
     let read_model = build_demo_read_model();
     let novel_id = read_model.novel.id;
     let job_id = demo_job_id();
@@ -184,10 +202,13 @@ pub async fn persist_write_chapter_with_provider(
     )
     .await?;
 
-    Ok(WorkflowResult {
-        job_id,
-        accepted_scene_count: result.accepted_scene_count,
-        blocked_scene_count: result.blocked_scene_count,
+    Ok(PersistedWriteChapterResult {
+        provider_response: result.provider_response,
+        workflow_result: WorkflowResult {
+            job_id,
+            accepted_scene_count: result.workflow_result.accepted_scene_count,
+            blocked_scene_count: result.workflow_result.blocked_scene_count,
+        },
     })
 }
 

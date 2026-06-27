@@ -11,10 +11,11 @@ use novelforge_core::api::{
 use novelforge_core::ids::{JobId, NovelId, SceneId};
 use novelforge_core::models::{AuditSeverity, FinalVerdict, RiskAction};
 use novelforge_engine::{
-    agent_runtime::{build_agent_request, AgentKind},
+    agent_runtime::{build_agent_request, record_agent_call, AgentKind},
     demo_runtime::{
         load_or_rebuild_demo_read_model, persist_submitted_write_chapter_command,
-        persist_write_chapter_with_provider, SubmittedWriteChapterCommand,
+        persist_write_chapter_with_provider_metadata, PersistedWriteChapterResult,
+        SubmittedWriteChapterCommand,
     },
     workflow::{SubmittedSceneDraft, WorkflowResult},
 };
@@ -157,24 +158,118 @@ async fn persist_configured_write_chapter(pool: &SqlitePool) -> anyhow::Result<W
         "Draft three xuanhuan progression scenes.",
     )
     .await?;
+    let telemetry_operation = request.operation.clone();
+    let telemetry_model = request
+        .model_override
+        .clone()
+        .unwrap_or_else(|| settings.model.clone());
+    let telemetry_provider_kind = settings.provider_kind.clone();
 
     match settings.provider_kind.as_str() {
         "mock" => {
             let provider = MockProvider;
-            persist_write_chapter_with_provider(pool, &provider, request).await
+            record_provider_workflow_result(
+                pool,
+                AgentKind::Writer,
+                &telemetry_provider_kind,
+                &telemetry_model,
+                &telemetry_operation,
+                persist_write_chapter_with_provider_metadata(pool, &provider, request).await,
+            )
+            .await
         }
         "openai_compatible" => {
-            let provider = OpenAiCompatibleProvider::new(ProviderConfig {
+            let provider = match OpenAiCompatibleProvider::new(ProviderConfig {
                 provider_kind: settings.provider_kind,
                 base_url: settings.base_url,
                 model: settings.model,
                 api_key_env: settings.api_key_env,
                 allow_local_base_url: settings.allow_local_base_url,
-            })?;
-            persist_write_chapter_with_provider(pool, &provider, request).await
+            }) {
+                Ok(provider) => provider,
+                Err(error) => {
+                    record_provider_error(
+                        pool,
+                        AgentKind::Writer,
+                        &telemetry_provider_kind,
+                        &telemetry_model,
+                        &telemetry_operation,
+                    )
+                    .await?;
+                    return Err(error);
+                }
+            };
+            record_provider_workflow_result(
+                pool,
+                AgentKind::Writer,
+                &telemetry_provider_kind,
+                &telemetry_model,
+                &telemetry_operation,
+                persist_write_chapter_with_provider_metadata(pool, &provider, request).await,
+            )
+            .await
         }
         provider_kind => anyhow::bail!("unsupported provider kind: {provider_kind}"),
     }
+}
+
+async fn record_provider_workflow_result(
+    pool: &SqlitePool,
+    agent_kind: AgentKind,
+    provider_kind: &str,
+    model: &str,
+    operation: &str,
+    result: anyhow::Result<PersistedWriteChapterResult>,
+) -> anyhow::Result<WorkflowResult> {
+    match result {
+        Ok(result) => {
+            let response = &result.provider_response;
+            record_agent_call(
+                pool,
+                agent_kind,
+                None,
+                provider_kind,
+                model,
+                operation,
+                response.usage.prompt_tokens as u64,
+                response.usage.completion_tokens as u64,
+                response.latency_ms,
+                response.retry_count as u64,
+                response.status.as_str(),
+                response.provider_error_kind.as_deref(),
+            )
+            .await?;
+            Ok(result.workflow_result)
+        }
+        Err(error) => {
+            record_provider_error(pool, agent_kind, provider_kind, model, operation).await?;
+            Err(error)
+        }
+    }
+}
+
+async fn record_provider_error(
+    pool: &SqlitePool,
+    agent_kind: AgentKind,
+    provider_kind: &str,
+    model: &str,
+    operation: &str,
+) -> anyhow::Result<()> {
+    record_agent_call(
+        pool,
+        agent_kind,
+        None,
+        provider_kind,
+        model,
+        operation,
+        0,
+        0,
+        0,
+        0,
+        "error",
+        Some("provider_error"),
+    )
+    .await
 }
 
 pub async fn get_scene_draft(

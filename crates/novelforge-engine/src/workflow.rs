@@ -9,7 +9,7 @@ use novelforge_core::models::{
     AuditSeverity, AuthorIntent, ChapterPromise, CurrentFocus, FinalVerdict, ForgetRisk, GenreId,
     Novel, NovelStatus, OpeningPack, PlotLine, PlotLineKind, PlotLineStatus, Scene, SceneStatus,
 };
-use novelforge_llm::provider::{LlmProvider, LlmRequest};
+use novelforge_llm::provider::{LlmProvider, LlmRequest, LlmResponse};
 use time::OffsetDateTime;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,6 +17,12 @@ pub struct WorkflowResult {
     pub job_id: JobId,
     pub accepted_scene_count: usize,
     pub blocked_scene_count: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProviderWorkflowResult {
+    pub workflow_result: WorkflowResult,
+    pub provider_response: LlmResponse,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -345,21 +351,39 @@ fn fixed_demo_audit_verdict_id() -> AuditVerdictId {
 }
 
 pub async fn run_mock_write_chapter(provider: &dyn LlmProvider) -> anyhow::Result<WorkflowResult> {
-    run_write_chapter_with_request(
+    Ok(run_write_chapter_with_response(
         provider,
         LlmRequest::new("draft_scenes", "Draft three xuanhuan progression scenes."),
     )
-    .await
+    .await?
+    .workflow_result)
 }
 
 pub async fn run_write_chapter_with_request(
     provider: &dyn LlmProvider,
     request: LlmRequest,
 ) -> anyhow::Result<WorkflowResult> {
-    let response = provider.complete(request).await?;
+    Ok(run_write_chapter_with_response(provider, request)
+        .await?
+        .workflow_result)
+}
 
+pub async fn run_write_chapter_with_response(
+    provider: &dyn LlmProvider,
+    request: LlmRequest,
+) -> anyhow::Result<ProviderWorkflowResult> {
+    let response = provider.complete(request).await?;
+    let workflow_result = build_workflow_result_from_provider_text(&response.text)?;
+
+    Ok(ProviderWorkflowResult {
+        workflow_result,
+        provider_response: response,
+    })
+}
+
+fn build_workflow_result_from_provider_text(text: &str) -> anyhow::Result<WorkflowResult> {
     let payload: serde_json::Value =
-        serde_json::from_str(&response.text).context("provider returned malformed scene JSON")?;
+        serde_json::from_str(text).context("provider returned malformed scene JSON")?;
     let scene_1 = scene_text(&payload, "scene_1")?;
     let mut scene_2 = scene_text(&payload, "scene_2")?;
     let scene_3 = scene_text(&payload, "scene_3")?;

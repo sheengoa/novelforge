@@ -317,6 +317,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn write_chapter_records_provider_telemetry() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool);
+
+        let write_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/jobs/write-chapter")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("write chapter request should succeed");
+        assert_eq!(write_response.status(), StatusCode::OK);
+
+        let diagnostics_response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/diagnostics")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("diagnostics request should succeed");
+        assert_eq!(diagnostics_response.status(), StatusCode::OK);
+
+        let body = to_bytes(diagnostics_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let json: Value = serde_json::from_slice(&body).expect("body should be JSON");
+
+        assert_eq!(json["total_llm_calls"], 1);
+        assert_eq!(json["total_tokens"], 1200);
+        assert_eq!(json["error_count"], 0);
+    }
+
+    #[tokio::test]
     async fn write_chapter_route_returns_scene_counts() {
         let pool = novelforge_store::db::connect_memory().await.unwrap();
 
