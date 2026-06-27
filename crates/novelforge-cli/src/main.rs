@@ -51,7 +51,7 @@ async fn run_backup(database_url: &str, output_path: &str) -> anyhow::Result<Str
 
     std::fs::copy(&source_path, output_dir.join("database.sqlite"))?;
     write_manifest(output_dir, database_url)?;
-    write_redacted_config(output_dir)?;
+    write_redacted_config(database_url, output_dir).await?;
     write_events_jsonl(database_url, output_dir).await?;
 
     Ok(format!("Backup complete: {}", output_dir.display()))
@@ -112,12 +112,51 @@ fn write_manifest(output_dir: &Path, database_url: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn write_redacted_config(output_dir: &Path) -> anyhow::Result<()> {
-    std::fs::write(
-        output_dir.join("config.redacted.toml"),
-        "provider = \"redacted\"\napi_key = \"redacted\"\n",
-    )?;
+async fn write_redacted_config(database_url: &str, output_dir: &Path) -> anyhow::Result<()> {
+    let pool = novelforge_store::db::connect(database_url).await?;
+    let rows = sqlx::query_as::<_, (String, Option<String>, String, Option<String>)>(
+        r#"
+        SELECT provider_kind, base_url, model, api_key_env
+        FROM provider_configs
+        WHERE enabled = 1
+        ORDER BY updated_at DESC
+        "#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    let mut config = String::new();
+    for (index, (provider_kind, base_url, model, api_key_env)) in rows.into_iter().enumerate() {
+        if index > 0 {
+            config.push('\n');
+        }
+        config.push_str("[[providers]]\n");
+        config.push_str(&format!(
+            "provider_kind = \"{}\"\n",
+            toml_escape(&provider_kind)
+        ));
+        if let Some(base_url) = base_url {
+            config.push_str(&format!("base_url = \"{}\"\n", toml_escape(&base_url)));
+        }
+        config.push_str(&format!("model = \"{}\"\n", toml_escape(&model)));
+        if let Some(api_key_env) = api_key_env {
+            config.push_str(&format!(
+                "api_key_env = \"{}\"\n",
+                toml_escape(&api_key_env)
+            ));
+        }
+    }
+
+    if config.is_empty() {
+        config.push_str("[[providers]]\nprovider_kind = \"mock\"\napi_key_env = \"\"\n");
+    }
+
+    std::fs::write(output_dir.join("config.redacted.toml"), config)?;
     Ok(())
+}
+
+fn toml_escape(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
 async fn write_events_jsonl(database_url: &str, output_dir: &Path) -> anyhow::Result<()> {
@@ -317,6 +356,66 @@ mod tests {
         assert!(output.contains("Backup complete"));
         assert!(output_dir.join("manifest.json").exists());
         assert!(output_dir.join("database.sqlite").exists());
+    }
+
+    #[tokio::test]
+    async fn backup_redacts_provider_secret_values() {
+        let database_url = test_database_url("backup-redacts");
+        let pool = novelforge_store::db::connect(&database_url).await.unwrap();
+        sqlx::query(
+            r#"
+            INSERT INTO local_users (user_id, display_name, role, created_at, updated_at)
+            VALUES ('local-user', 'Local User', 'owner', '0', '0')
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"
+            INSERT INTO provider_configs (
+                provider_id,
+                owner_id,
+                provider_kind,
+                base_url,
+                model,
+                api_key_env,
+                enabled,
+                created_at,
+                updated_at
+            )
+            VALUES (
+                'local-default-provider',
+                'local-user',
+                'openai_compatible',
+                'https://api.example.test/v1',
+                'writer',
+                'NOVELFORGE_TEST_SECRET_VALUE',
+                1,
+                '0',
+                '0'
+            )
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+        std::env::set_var("NOVELFORGE_TEST_SECRET_VALUE", "should-not-appear");
+
+        let output_dir =
+            std::env::temp_dir().join(format!("novelforge-backup-redacts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&output_dir);
+        let command = format!("backup:{}", output_dir.display());
+
+        handle_command(Some(&command), &database_url).await.unwrap();
+
+        let redacted_config =
+            std::fs::read_to_string(output_dir.join("config.redacted.toml")).unwrap();
+        assert!(redacted_config.contains("NOVELFORGE_TEST_SECRET_VALUE"));
+        assert!(!redacted_config.contains("should-not-appear"));
+
+        std::env::remove_var("NOVELFORGE_TEST_SECRET_VALUE");
     }
 
     #[tokio::test]

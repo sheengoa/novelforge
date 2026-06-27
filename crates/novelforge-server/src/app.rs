@@ -206,6 +206,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn export_route_requires_session_token() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let response = super::app_with_pool(pool)
+            .oneshot(
+                Request::builder()
+                    .uri("/api/novels/not-a-real-id/export")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn protected_api_route_accepts_custom_session_token() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool_and_token(pool, "rotated-token".to_owned());
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/settings")
+                    .header("x-novelforge-session", "rotated-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
     async fn provider_settings_rejects_local_url_without_override() {
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         let app = super::app_with_pool(pool);

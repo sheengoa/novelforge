@@ -100,6 +100,32 @@ mod tests {
     }
 
     #[test]
+    fn rejects_private_and_metadata_provider_urls_by_default() {
+        for base_url in [
+            "http://169.254.169.254/latest/meta-data",
+            "http://10.0.0.1/v1",
+            "http://172.20.0.1/v1",
+            "http://192.168.1.1/v1",
+            "http://[::1]/v1",
+        ] {
+            let config = ProviderConfig {
+                provider_kind: "openai_compatible".to_owned(),
+                base_url: Some(base_url.to_owned()),
+                model: "writer".to_owned(),
+                api_key_env: Some("NOVELFORGE_TEST_KEY".to_owned()),
+                allow_local_base_url: false,
+            };
+
+            let err = validate_provider_config(&config).unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("local provider URL is not allowed"),
+                "{base_url}"
+            );
+        }
+    }
+
+    #[test]
     fn allows_local_provider_url_when_explicit() {
         let config = ProviderConfig {
             provider_kind: "openai_compatible".to_owned(),
