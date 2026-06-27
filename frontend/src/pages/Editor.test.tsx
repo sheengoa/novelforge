@@ -83,6 +83,7 @@ describe("Editor", () => {
 
     await waitFor(() => {
       expect(mockedStartWriteChapter).toHaveBeenCalledWith({
+        idempotency_key: expect.any(String),
         scene_drafts: [
           {
             scene_id: "00000000-0000-0000-0000-000000000113",

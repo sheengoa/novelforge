@@ -30,7 +30,9 @@ export function Editor() {
     setIsSubmitting(true);
 
     try {
+      const idempotencyKey = globalThis.crypto?.randomUUID?.() ?? `${currentSceneId}-${Date.now()}`;
       const result = await startWriteChapter({
+        idempotency_key: idempotencyKey,
         scene_drafts: [
           {
             scene_id: currentSceneId,

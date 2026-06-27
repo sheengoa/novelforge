@@ -12,8 +12,8 @@ use novelforge_llm::mock::MockProvider;
 use novelforge_store::{
     event_store::EventStore,
     jobs::{
-        create_job_if_absent, record_workflow_event_if_absent, save_candidate_artifact_if_absent,
-        JobStatus,
+        create_job_if_absent, find_completed_submitted_job_by_idempotency_key,
+        record_workflow_event_if_absent, save_candidate_artifact_if_absent, JobStatus,
     },
     projections::{
         load_current_read_model, projection_is_current, record_projection_status,
@@ -184,10 +184,55 @@ pub async fn persist_submitted_write_chapter(
     pool: &SqlitePool,
     submissions: Vec<SubmittedSceneDraft>,
 ) -> Result<SubmittedWorkflowResult> {
-    let submitted_matches = submitted_scene_matches(&submissions);
-    let result = run_submitted_write_chapter(submissions)?;
+    persist_submitted_write_chapter_command(
+        pool,
+        SubmittedWriteChapterCommand {
+            idempotency_key: None,
+            submissions,
+        },
+    )
+    .await
+}
+
+#[derive(Debug, Clone)]
+pub struct SubmittedWriteChapterCommand {
+    pub idempotency_key: Option<String>,
+    pub submissions: Vec<SubmittedSceneDraft>,
+}
+
+pub async fn persist_submitted_write_chapter_command(
+    pool: &SqlitePool,
+    command: SubmittedWriteChapterCommand,
+) -> Result<SubmittedWorkflowResult> {
+    let novel_id = demo_novel_id();
+    let idempotency_key = command
+        .idempotency_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .map(str::to_owned);
+
+    if let Some(key) = idempotency_key.as_deref() {
+        if let Some((job_id, payload)) =
+            find_completed_submitted_job_by_idempotency_key(pool, novel_id, key).await?
+        {
+            let read_model = load_or_rebuild_demo_read_model(pool)
+                .await?
+                .ok_or_else(|| anyhow!("submitted duplicate missing read model"))?;
+
+            return Ok(SubmittedWorkflowResult {
+                job_id,
+                accepted_scene_count: payload["accepted_scene_count"].as_u64().unwrap_or(0)
+                    as usize,
+                blocked_scene_count: payload["blocked_scene_count"].as_u64().unwrap_or(0) as usize,
+                read_model,
+            });
+        }
+    }
+
+    let submitted_matches = submitted_scene_matches(&command.submissions);
+    let result = run_submitted_write_chapter(command.submissions)?;
     let submitted_scene_indices = submitted_scene_indices(&result.read_model, &submitted_matches)?;
-    let novel_id = result.read_model.novel.id;
     let job_id = result.job_id;
     let job_key = job_id.0;
 
@@ -196,7 +241,12 @@ pub async fn persist_submitted_write_chapter(
         job_id,
         novel_id,
         JobStatus::Completed,
-        &json!({ "workflow": "phase_1b_submitted_write_chapter" }),
+        &json!({
+            "workflow": "phase_1b_submitted_write_chapter",
+            "idempotency_key": idempotency_key,
+            "accepted_scene_count": result.accepted_scene_count,
+            "blocked_scene_count": result.blocked_scene_count
+        }),
     )
     .await?;
     record_workflow_event_if_absent(

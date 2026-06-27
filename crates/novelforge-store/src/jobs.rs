@@ -164,6 +164,38 @@ pub async fn load_workflow_events_for_job(
         .collect()
 }
 
+pub async fn find_completed_submitted_job_by_idempotency_key(
+    pool: &SqlitePool,
+    novel_id: NovelId,
+    idempotency_key: &str,
+) -> Result<Option<(JobId, Value)>> {
+    let rows = sqlx::query_as::<_, (String, String)>(
+        r#"
+        SELECT job_id, payload_json
+        FROM jobs
+        WHERE novel_id = ? AND status = 'completed'
+        ORDER BY created_at ASC
+        "#,
+    )
+    .bind(novel_id.0.to_string())
+    .fetch_all(pool)
+    .await?;
+
+    for (job_id, payload_json) in rows {
+        let payload: Value = serde_json::from_str(&payload_json)?;
+        let matches_submitted_workflow = payload.get("workflow").and_then(Value::as_str)
+            == Some("phase_1b_submitted_write_chapter");
+        let matches_key =
+            payload.get("idempotency_key").and_then(Value::as_str) == Some(idempotency_key);
+
+        if matches_submitted_workflow && matches_key {
+            return Ok(Some((JobId(uuid::Uuid::parse_str(&job_id)?), payload)));
+        }
+    }
+
+    Ok(None)
+}
+
 fn now_nanos() -> String {
     OffsetDateTime::now_utc().unix_timestamp_nanos().to_string()
 }

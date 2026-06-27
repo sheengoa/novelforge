@@ -10,7 +10,7 @@ use novelforge_core::models::{AuditSeverity, FinalVerdict, RiskAction};
 use novelforge_engine::{
     demo_runtime::{
         load_or_rebuild_demo_read_model, persist_mock_write_chapter,
-        persist_submitted_write_chapter,
+        persist_submitted_write_chapter_command, SubmittedWriteChapterCommand,
     },
     workflow::{SubmittedSceneDraft, WorkflowResult},
 };
@@ -78,13 +78,19 @@ pub async fn write_chapter(
                 bad_request("empty_scene_drafts")
             } else {
                 write_chapter_response(
-                    persist_submitted_write_chapter(&state.pool, submissions)
-                        .await
-                        .map(|result| WorkflowResult {
-                            job_id: result.job_id,
-                            accepted_scene_count: result.accepted_scene_count,
-                            blocked_scene_count: result.blocked_scene_count,
-                        }),
+                    persist_submitted_write_chapter_command(
+                        &state.pool,
+                        SubmittedWriteChapterCommand {
+                            idempotency_key: request.idempotency_key,
+                            submissions,
+                        },
+                    )
+                    .await
+                    .map(|result| WorkflowResult {
+                        job_id: result.job_id,
+                        accepted_scene_count: result.accepted_scene_count,
+                        blocked_scene_count: result.blocked_scene_count,
+                    }),
                 )
             }
         }

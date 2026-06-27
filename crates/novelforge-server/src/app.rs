@@ -208,6 +208,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn write_chapter_route_reuses_duplicate_submitted_idempotency_key() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+        let body = r#"{"idempotency_key":"repeat-safe-submit","scene_drafts":[{"scene_id":null,"text":"Lin Chen hides the ember clue."}]}"#;
+
+        for _ in 0..2 {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/jobs/write-chapter")
+                        .header("content-type", "application/json")
+                        .header("x-novelforge-session", "local-dev-token")
+                        .body(Body::from(body))
+                        .expect("request should build"),
+                )
+                .await
+                .expect("write chapter request should succeed");
+
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+
+        let submitted_scene_events: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM event_store WHERE idempotency_key LIKE 'phase-1c:%scene-0-submitted'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        assert_eq!(submitted_scene_events, 1);
+    }
+
+    #[tokio::test]
     async fn write_chapter_route_rejects_blank_submitted_drafts_as_empty() {
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         let app = super::app_with_pool(pool.clone());

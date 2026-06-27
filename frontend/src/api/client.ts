@@ -19,6 +19,7 @@ export type SceneDraftSubmission = {
 };
 
 export type StartWriteChapterRequest = {
+  idempotency_key?: string;
   scene_drafts: SceneDraftSubmission[];
 };
 
