@@ -56,6 +56,11 @@ test("shows the workbench dashboard smoke signals", async ({ page }) => {
 
   await page.getByText("Review", { exact: true }).click();
   await expect(page.getByText("Final verdict: pass. Fatal findings: 0.")).toBeVisible();
+
+  await page.reload();
+  await page.getByRole("button", { name: "Open review" }).click();
+  await expect(page.getByText("Final verdict: pass. Fatal findings: 0.")).toBeVisible();
+  await expect(page.getByText("No fatal audit finding")).toBeVisible();
 });
 
 test("submitted safe draft clears fatal blocker", async ({ page }) => {
