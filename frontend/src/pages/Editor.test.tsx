@@ -85,6 +85,15 @@ describe("Editor", () => {
     });
   });
 
+  it("shows job recovery controls while a job is running", async () => {
+    render(<Editor />);
+
+    expect(await screen.findByRole("button", { name: "Cancel job" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry job" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Reload scene" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Keep local copy" })).toBeTruthy();
+  });
+
   it("submits the current editor draft to the backend", async () => {
     mockedStartWriteChapter.mockResolvedValue({
       job_id: "00000000-0000-0000-0000-000000000999",

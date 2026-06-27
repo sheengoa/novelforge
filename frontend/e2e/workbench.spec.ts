@@ -109,3 +109,10 @@ test("creates a novel, edits a draft, and keeps state after reload", async ({ pa
   await page.getByRole("button", { name: "Editor" }).click();
   await expect(page.getByLabel("Scene draft")).toContainText("Lin Chen hides the ember clue");
 });
+
+test("shows production recovery controls", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Settings" }).click();
+  await expect(page.getByText("Provider setup")).toBeVisible();
+  await expect(page.getByText("Operation history")).toBeVisible();
+});

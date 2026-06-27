@@ -83,6 +83,39 @@ describe("Review", () => {
     expect(screen.getByRole("button", { name: "Confirm human review" })).toBeTruthy();
   });
 
+  it("shows human confirmation for blocked quality report", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+
+        if (url.includes("quality-report")) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                final_verdict: "blocked",
+                fatal_count: 1,
+                important_count: 0,
+                suggestion_count: 0,
+                human_confirmation_required: true,
+                explanations: [],
+              }),
+          });
+        }
+
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ final_verdict: "blocked", fatal_findings: 1 }),
+        });
+      }),
+    );
+
+    render(<Review />);
+
+    expect(await screen.findByRole("button", { name: "Confirm human review" })).toBeTruthy();
+  });
+
   it("renders an error state when the review request fails", async () => {
     vi.stubGlobal(
       "fetch",

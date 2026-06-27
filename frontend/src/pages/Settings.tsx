@@ -146,6 +146,11 @@ export function Settings() {
     setExportStatus("Export ready");
   }
 
+  async function handleProviderHealthCheck() {
+    const health = await checkProviderHealth();
+    setHealthStatus(health.status);
+  }
+
   return (
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
       <TaskStatusBar />
@@ -318,7 +323,7 @@ export function Settings() {
       <section className="workbench-panel rounded-lg p-5 sm:p-6" aria-labelledby="provider-config-title">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
           <div>
-            <p className="text-sm font-medium text-muted-foreground">Provider configuration</p>
+            <p className="text-sm font-medium text-muted-foreground">Provider setup</p>
             <h2 id="provider-config-title" className="mt-2 text-xl font-semibold">
               Model routing default
             </h2>
@@ -391,13 +396,17 @@ export function Settings() {
           </button>
           <button
             type="button"
-            onClick={async () => {
-              const health = await checkProviderHealth();
-              setHealthStatus(health.status);
-            }}
+            onClick={handleProviderHealthCheck}
             className="focus-ring inline-flex h-10 items-center justify-center rounded-md border border-border px-3 text-sm font-semibold"
           >
             Check provider
+          </button>
+          <button
+            type="button"
+            onClick={handleProviderHealthCheck}
+            className="focus-ring inline-flex h-10 items-center justify-center rounded-md border border-border px-3 text-sm font-semibold"
+          >
+            Run real provider check
           </button>
           <button
             type="button"

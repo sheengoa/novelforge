@@ -1,5 +1,12 @@
 import { useEffect, useState } from "react";
-import { ArrowRight, FilePenLine, Save, SendHorizonal } from "lucide-react";
+import {
+  ArrowRight,
+  FilePenLine,
+  RotateCcw,
+  Save,
+  SendHorizonal,
+  XCircle,
+} from "lucide-react";
 
 import { ChapterPromisePanel } from "../components/ChapterPromisePanel";
 import { SceneBoard } from "../components/SceneBoard";
@@ -31,6 +38,7 @@ export function Editor() {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [draftConflict, setDraftConflict] = useState<string | null>(null);
   const [draftRecoveryMessage, setDraftRecoveryMessage] = useState<string | null>(null);
+  const [jobRecoveryMessage, setJobRecoveryMessage] = useState<string | null>(null);
   const [draftRevision, setDraftRevision] = useState<number | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -141,6 +149,17 @@ export function Editor() {
     setDraftRecoveryMessage(recovery.message);
   }
 
+  function handleCancelJob() {
+    setCurrentTaskId(null);
+    setCurrentJobStep("cancel_requested");
+    setJobRecoveryMessage("Cancel requested");
+  }
+
+  function handleRetryJob() {
+    setJobRecoveryMessage("Retry requested");
+    void handleSubmit();
+  }
+
   return (
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
       <TaskStatusBar />
@@ -200,25 +219,57 @@ export function Editor() {
           className="rounded-md border border-blocker/30 bg-blocker/10 p-4 text-sm font-semibold text-blocker"
         >
           <p>{draftConflict}</p>
-          <div className="mt-3 flex flex-wrap gap-2">
+          {draftRecoveryMessage ? <p className="mt-3">{draftRecoveryMessage}</p> : null}
+        </div>
+      ) : null}
+
+      <section className="workbench-panel rounded-lg p-5 sm:p-6" aria-labelledby="recovery-controls-title">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <p className="text-sm font-medium text-muted-foreground">Recovery controls</p>
+            <h2 id="recovery-controls-title" className="mt-2 text-xl font-semibold">
+              Job and draft recovery
+            </h2>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={handleCancelJob}
+              className="focus-ring inline-flex h-10 items-center justify-center gap-2 rounded-md border border-border px-3 text-sm font-semibold"
+            >
+              <XCircle aria-hidden="true" className="h-4 w-4" />
+              Cancel job
+            </button>
+            <button
+              type="button"
+              onClick={handleRetryJob}
+              className="focus-ring inline-flex h-10 items-center justify-center gap-2 rounded-md border border-border px-3 text-sm font-semibold"
+            >
+              <RotateCcw aria-hidden="true" className="h-4 w-4" />
+              Retry job
+            </button>
             <button
               type="button"
               onClick={handleReloadScene}
-              className="focus-ring inline-flex h-9 items-center justify-center rounded-md border border-blocker/30 bg-surface px-3 text-sm font-semibold text-foreground"
+              disabled={!currentNovelId}
+              className="focus-ring inline-flex h-10 items-center justify-center gap-2 rounded-md border border-border px-3 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50"
             >
+              <RotateCcw aria-hidden="true" className="h-4 w-4" />
               Reload scene
             </button>
             <button
               type="button"
               onClick={handleKeepLocalCopy}
-              className="focus-ring inline-flex h-9 items-center justify-center rounded-md border border-blocker/30 bg-surface px-3 text-sm font-semibold text-foreground"
+              className="focus-ring inline-flex h-10 items-center justify-center rounded-md border border-border px-3 text-sm font-semibold"
             >
               Keep local copy
             </button>
           </div>
-          {draftRecoveryMessage ? <p className="mt-3">{draftRecoveryMessage}</p> : null}
         </div>
-      ) : null}
+        {jobRecoveryMessage ? (
+          <p className="mt-3 text-sm font-semibold text-risk">{jobRecoveryMessage}</p>
+        ) : null}
+      </section>
 
       <section className="grid gap-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(320px,0.75fr)]">
         <div className="workbench-panel rounded-lg p-5 sm:p-6">

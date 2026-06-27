@@ -32,6 +32,55 @@ describe("Settings", () => {
     expect(screen.queryByText("No API key is configured for this provider.")).toBeNull();
   });
 
+  it("shows provider setup and operation history", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((url: string) => {
+        if (url === "/api/diagnostics") {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                total_llm_calls: 0,
+                total_tokens: 0,
+                average_latency_ms: 0,
+                error_count: 0,
+                blocked_call_count: 0,
+                human_intervention_count: 0,
+                blocker_rate_percent: 0,
+                human_intervention_rate_percent: 0,
+              }),
+          });
+        }
+
+        if (url === "/api/operations") {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ operations: [] }),
+          });
+        }
+
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              provider_kind: "mock",
+              base_url: null,
+              model: "mock-three-scenes",
+              api_key_configured: false,
+              allow_local_base_url: false,
+            }),
+        });
+      }),
+    );
+
+    render(<Settings />);
+
+    expect(await screen.findByText("Provider setup")).toBeTruthy();
+    expect(await screen.findByText("Operation history")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Run real provider check" })).toBeTruthy();
+  });
+
   it("shows provider model and can run a health check", async () => {
     const createObjectURL = vi.fn().mockReturnValue("blob:novelforge-export");
     const revokeObjectURL = vi.fn();
