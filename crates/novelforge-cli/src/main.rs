@@ -46,11 +46,11 @@ async fn handle_command(command: Option<&str>, database_url: &str) -> anyhow::Re
 }
 
 async fn run_backup(database_url: &str, output_path: &str) -> anyhow::Result<String> {
-    let source_path = sqlite_file_path(database_url)?;
+    sqlite_file_path(database_url)?;
     let output_dir = Path::new(output_path);
     std::fs::create_dir_all(output_dir)?;
 
-    std::fs::copy(&source_path, output_dir.join("database.sqlite"))?;
+    write_database_snapshot(database_url, &output_dir.join("database.sqlite")).await?;
     write_manifest(output_dir, database_url)?;
     write_redacted_config(database_url, output_dir).await?;
     write_events_jsonl(database_url, output_dir).await?;
@@ -125,15 +125,35 @@ async fn validate_backup_database(database_path: &Path) -> anyhow::Result<()> {
 }
 
 fn sqlite_file_path(database_url: &str) -> anyhow::Result<PathBuf> {
-    let path = database_url
-        .strip_prefix("sqlite:")
+    let raw = database_url
+        .strip_prefix("sqlite://")
+        .or_else(|| database_url.strip_prefix("sqlite:"))
         .ok_or_else(|| anyhow::anyhow!("backup only supports sqlite:<path> database URLs"))?;
+    let (database, params) = raw
+        .split_once('?')
+        .map_or((raw, ""), |(database, params)| (database, params));
 
-    if path == ":memory:" || path.trim().is_empty() {
+    if database == ":memory:"
+        || database.trim().is_empty()
+        || params
+            .split('&')
+            .any(|param| matches!(param, "mode=memory" | "mode=memory;"))
+    {
         anyhow::bail!("backup requires a file-backed SQLite database");
     }
 
-    Ok(PathBuf::from(path))
+    Ok(PathBuf::from(database))
+}
+
+async fn write_database_snapshot(database_url: &str, output_path: &Path) -> anyhow::Result<()> {
+    let _ = std::fs::remove_file(output_path);
+    let escaped = output_path.to_string_lossy().replace('\'', "''");
+    let pool = novelforge_store::db::connect(database_url).await?;
+    sqlx::query(&format!("VACUUM main INTO '{escaped}'"))
+        .execute(&pool)
+        .await?;
+    pool.close().await;
+    Ok(())
 }
 
 fn write_manifest(output_dir: &Path, database_url: &str) -> anyhow::Result<()> {
@@ -399,6 +419,60 @@ mod tests {
         assert!(output.contains("Backup complete"));
         assert!(output_dir.join("manifest.json").exists());
         assert!(output_dir.join("database.sqlite").exists());
+    }
+
+    #[test]
+    fn sqlite_file_path_supports_sqlite_double_slash_relative_urls() {
+        assert_eq!(
+            sqlite_file_path("sqlite://.novelforge/novelforge.sqlite")
+                .unwrap()
+                .to_string_lossy(),
+            ".novelforge/novelforge.sqlite"
+        );
+    }
+
+    #[test]
+    fn sqlite_file_path_supports_sqlite_triple_slash_absolute_urls() {
+        assert_eq!(
+            sqlite_file_path("sqlite:///tmp/novelforge.sqlite")
+                .unwrap()
+                .to_string_lossy(),
+            "/tmp/novelforge.sqlite"
+        );
+    }
+
+    #[tokio::test]
+    async fn backup_snapshot_can_be_opened_after_source_connection_stays_alive() {
+        let database_url = test_database_url("backup-online-source");
+        let pool = novelforge_store::db::connect(&database_url).await.unwrap();
+        novelforge_engine::demo_runtime::seed_demo(&pool)
+            .await
+            .unwrap();
+
+        let output_dir =
+            std::env::temp_dir().join(format!("novelforge-online-backup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&output_dir);
+
+        handle_command(
+            Some(&format!("backup:{}", output_dir.display())),
+            &database_url,
+        )
+        .await
+        .unwrap();
+
+        let backup_database_url =
+            format!("sqlite:{}", output_dir.join("database.sqlite").display());
+        let backup_pool = novelforge_store::db::connect(&backup_database_url)
+            .await
+            .unwrap();
+        assert!(
+            novelforge_engine::demo_runtime::load_or_rebuild_demo_read_model(&backup_pool)
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        pool.close().await;
     }
 
     #[tokio::test]
