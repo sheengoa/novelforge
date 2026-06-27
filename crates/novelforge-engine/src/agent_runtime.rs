@@ -116,6 +116,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn agent_route_model_override_applies_to_writer_auditor_and_reviewer() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        novelforge_store::settings::save_provider_settings(
+            &pool,
+            &ProviderSettingsRequest {
+                provider_kind: "mock".to_owned(),
+                base_url: None,
+                model: "default-model".to_owned(),
+                api_key_env: None,
+                allow_local_base_url: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        for (agent_kind, route_name, model) in [
+            (AgentKind::Writer, "writer", "writer-model"),
+            (AgentKind::Auditor, "auditor", "auditor-model"),
+            (AgentKind::Reviewer, "reviewer", "reviewer-model"),
+        ] {
+            novelforge_store::settings::save_provider_route(
+                &pool,
+                &ProviderRouteRequest {
+                    agent_kind: route_name.to_owned(),
+                    provider_id: novelforge_store::settings::DEFAULT_PROVIDER_ID.to_owned(),
+                    model: model.to_owned(),
+                },
+            )
+            .await
+            .unwrap();
+
+            let request = build_agent_request(&pool, agent_kind, "agent_operation", "Run agent.")
+                .await
+                .unwrap();
+
+            assert_eq!(request.model_override.as_deref(), Some(model));
+            assert_eq!(request.timeout_ms, Some(30_000));
+            assert_eq!(request.max_retries, 2);
+        }
+    }
+
+    #[tokio::test]
     async fn records_provider_call_telemetry_for_agent_run() {
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         record_agent_call(
