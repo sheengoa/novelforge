@@ -1213,4 +1213,41 @@ mod tests {
             .any(|event| event.event_type == DomainEventType::SceneAudited
                 && event.idempotency_key.starts_with("phase-1c:")));
     }
+
+    #[tokio::test]
+    async fn submitted_domain_events_recover_projection_after_projection_rows_are_lost() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+
+        persist_submitted_write_chapter(
+            &pool,
+            vec![SubmittedSceneDraft {
+                scene_id: None,
+                text: "Lin Chen keeps the ember clue private.".to_owned(),
+            }],
+        )
+        .await
+        .unwrap();
+
+        sqlx::query("DELETE FROM read_model_current WHERE novel_id = ?")
+            .bind(demo_novel_id().0.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM projection_status WHERE novel_id = ?")
+            .bind(demo_novel_id().0.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let recovered = load_or_rebuild_demo_read_model(&pool)
+            .await
+            .unwrap()
+            .expect("projection should recover from submitted domain events");
+
+        assert!(matches!(
+            recovered.latest_verdict.unwrap().final_verdict,
+            FinalVerdict::Pass
+        ));
+        assert!(demo_projection_is_current(&pool).await.unwrap());
+    }
 }
