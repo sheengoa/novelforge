@@ -134,6 +134,28 @@ pub struct RecoveryActionResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct JobRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub novel_id: Option<NovelId>,
+    pub job_kind: String,
+    #[serde(default)]
+    pub payload_json: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct JobResponse {
+    pub queue_job_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct JobStatusResponse {
+    pub queue_job_id: String,
+    pub status: String,
+    pub progress_step: String,
+    pub progress_percent: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct NovelExportResponse {
     pub novel_id: NovelId,
     pub title: String,

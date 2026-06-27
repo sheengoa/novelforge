@@ -1,6 +1,7 @@
 pub mod db;
 pub mod drafts;
 pub mod event_store;
+pub mod job_queue;
 pub mod jobs;
 pub mod novels;
 pub mod projections;
@@ -39,6 +40,22 @@ mod phase_2_schema_tests {
             .unwrap();
 
             assert!(exists, "missing table {table_name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn phase_3_job_tables_exist_after_migration() {
+        let pool = crate::db::connect_memory().await.unwrap();
+
+        for table in ["job_queue", "job_attempts", "operation_history"] {
+            let count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
+            )
+            .bind(table)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(count, 1, "missing table {table}");
         }
     }
 }

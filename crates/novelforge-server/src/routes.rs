@@ -5,9 +5,9 @@ use axum::{
     Json,
 };
 use novelforge_core::api::{
-    CreateNovelRequest, CurrentReadModel, ListNovelsResponse, ProviderHealthResponse,
-    ProviderSettingsRequest, RecoveryActionResponse, SaveSceneDraftRequest,
-    StartWriteChapterRequest,
+    CreateNovelRequest, CurrentReadModel, JobRequest, JobResponse, JobStatusResponse,
+    ListNovelsResponse, ProviderHealthResponse, ProviderSettingsRequest, RecoveryActionResponse,
+    SaveSceneDraftRequest, StartWriteChapterRequest,
 };
 use novelforge_core::ids::{JobId, NovelId, SceneId};
 use novelforge_core::models::{AuditSeverity, FinalVerdict, RiskAction};
@@ -145,6 +145,111 @@ pub async fn write_chapter(
             write_chapter_response(persist_configured_write_chapter(&state.pool).await)
         }
         Err(rejection) => rejection.into_response(),
+    }
+}
+
+pub async fn create_queue_job(
+    State(state): State<AppState>,
+    ExtractJson(request): ExtractJson<JobRequest>,
+) -> Response {
+    match novelforge_engine::job_runner::enqueue_background_job(
+        &state.pool,
+        request.novel_id,
+        &request.job_kind,
+        request.payload_json,
+    )
+    .await
+    {
+        Ok(job) => (
+            StatusCode::CREATED,
+            Json(JobResponse {
+                queue_job_id: job.queue_job_id,
+            }),
+        )
+            .into_response(),
+        Err(error) => {
+            tracing::error!(error = %error, "failed to enqueue job");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    error: "job_enqueue_failed",
+                }),
+            )
+                .into_response()
+        }
+    }
+}
+
+pub async fn get_queue_job(
+    State(state): State<AppState>,
+    Path(queue_job_id): Path<String>,
+) -> Response {
+    match novelforge_store::job_queue::load_job(&state.pool, &queue_job_id).await {
+        Ok(Some(job)) => (StatusCode::OK, Json(job_status_response(job))).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(ErrorResponse {
+                error: "job_not_found",
+            }),
+        )
+            .into_response(),
+        Err(error) => {
+            tracing::error!(error = %error, "failed to load queue job");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    error: "job_unavailable",
+                }),
+            )
+                .into_response()
+        }
+    }
+}
+
+pub async fn cancel_queue_job(
+    State(state): State<AppState>,
+    Path(queue_job_id): Path<String>,
+) -> Response {
+    match novelforge_engine::job_runner::cancel_background_job(&state.pool, &queue_job_id).await {
+        Ok(()) => get_queue_job(State(state), Path(queue_job_id)).await,
+        Err(error) => {
+            tracing::error!(error = %error, "failed to cancel queue job");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    error: "job_cancel_failed",
+                }),
+            )
+                .into_response()
+        }
+    }
+}
+
+pub async fn retry_queue_job(
+    State(state): State<AppState>,
+    Path(queue_job_id): Path<String>,
+) -> Response {
+    match novelforge_engine::job_runner::retry_background_job(&state.pool, &queue_job_id).await {
+        Ok(_) => get_queue_job(State(state), Path(queue_job_id)).await,
+        Err(error) => {
+            tracing::error!(error = %error, "failed to retry queue job");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    error: "job_retry_failed",
+                }),
+            )
+                .into_response()
+        }
+    }
+}
+
+fn job_status_response(job: novelforge_store::job_queue::QueueJob) -> JobStatusResponse {
+    JobStatusResponse {
+        queue_job_id: job.queue_job_id,
+        status: job.status,
+        progress_step: job.progress_step,
+        progress_percent: job.progress_percent,
     }
 }
 

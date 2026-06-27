@@ -60,6 +60,16 @@ fn app_with_pool_and_token(pool: SqlitePool, session_token: String) -> Router {
             get(routes::novel_quality_report),
         )
         .route("/api/novels/:novel_id/export", get(routes::export_novel))
+        .route("/api/jobs", post(routes::create_queue_job))
+        .route("/api/jobs/:queue_job_id", get(routes::get_queue_job))
+        .route(
+            "/api/jobs/:queue_job_id/cancel",
+            post(routes::cancel_queue_job),
+        )
+        .route(
+            "/api/jobs/:queue_job_id/retry",
+            post(routes::retry_queue_job),
+        )
         .route("/api/jobs/write-chapter", post(routes::write_chapter))
         .route("/api/read-model/current", get(routes::current_read_model))
         .route("/api/review/current", get(routes::current_review))
@@ -304,6 +314,84 @@ mod tests {
             json["message"],
             "Reload scene or keep local copy before saving again."
         );
+    }
+
+    #[tokio::test]
+    async fn job_queue_routes_create_cancel_and_retry_jobs() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool);
+
+        let create_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/jobs")
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"job_kind":"write_chapter","payload_json":{"source":"test"}}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create_response.status(), StatusCode::CREATED);
+        let body = to_bytes(create_response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let queue_job_id = json["queue_job_id"].as_str().unwrap();
+
+        let get_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/jobs/{queue_job_id}"))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get_response.status(), StatusCode::OK);
+
+        let cancel_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/jobs/{queue_job_id}/cancel"))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cancel_response.status(), StatusCode::OK);
+        let body = to_bytes(cancel_response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["status"], "cancelled");
+
+        let retry_response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/jobs/{queue_job_id}/retry"))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(retry_response.status(), StatusCode::OK);
+        let body = to_bytes(retry_response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["status"], "queued");
     }
 
     #[tokio::test]
