@@ -245,6 +245,19 @@ pub async fn persist_submitted_write_chapter(
         .await?;
     }
 
+    if let Some(verdict) = result.read_model.latest_verdict.as_ref() {
+        save_candidate_artifact_if_absent(
+            pool,
+            submitted_audit_artifact_id(job_id),
+            novel_id,
+            job_id,
+            "AuditReport",
+            &serde_json::to_value(verdict)?,
+            "accepted",
+        )
+        .await?;
+    }
+
     ensure_demo_domain_events(pool).await?;
     append_submitted_domain_events(pool, &result, &submitted_matches).await?;
 
@@ -482,6 +495,10 @@ fn submitted_candidate_artifact_id(job_id: JobId, index: usize) -> CandidateArti
     CandidateArtifactId(Uuid::from_u128(
         job_id.0.as_u128().wrapping_add(0x5000 + index as u128),
     ))
+}
+
+fn submitted_audit_artifact_id(job_id: JobId) -> CandidateArtifactId {
+    CandidateArtifactId(Uuid::from_u128(job_id.0.as_u128().wrapping_add(0x5F00)))
 }
 
 fn submitted_event_id(job_id: JobId, offset: u128) -> EventId {
@@ -1016,6 +1033,35 @@ mod tests {
         assert!(events
             .iter()
             .any(|event| event.event_type == WorkflowEventType::JobCompleted));
+    }
+
+    #[tokio::test]
+    async fn submitted_draft_persists_audit_report_artifact() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+
+        let result = persist_submitted_write_chapter(
+            &pool,
+            vec![SubmittedSceneDraft {
+                scene_id: None,
+                text: "Lin Chen keeps the ember clue private.".to_owned(),
+            }],
+        )
+        .await
+        .unwrap();
+
+        let audit_report_count: i64 = sqlx::query_scalar(
+            r#"
+            SELECT COUNT(*)
+            FROM candidate_artifacts
+            WHERE job_id = ? AND artifact_type = 'AuditReport' AND status = 'accepted'
+            "#,
+        )
+        .bind(result.job_id.0.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        assert_eq!(audit_report_count, 1);
     }
 
     #[tokio::test]
