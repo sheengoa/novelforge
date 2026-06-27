@@ -115,7 +115,21 @@ pub struct QualityReportResponse {
     pub important_count: u64,
     pub suggestion_count: u64,
     pub human_confirmation_required: bool,
+    pub false_positive_state: String,
+    pub human_confirmation_state: String,
     pub explanations: Vec<QualityExplanation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct QualityConfirmationRequest {
+    pub action: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct QualityConfirmationResponse {
+    pub false_positive_state: String,
+    pub human_confirmation_state: String,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

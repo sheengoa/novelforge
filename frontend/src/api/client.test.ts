@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  confirmQualityReport,
   createNovel,
   exportNovel,
   getCurrentReview,
@@ -63,6 +64,8 @@ describe("api client", () => {
         important_count: 0,
         suggestion_count: 0,
         human_confirmation_required: true,
+        false_positive_state: "unreviewed",
+        human_confirmation_state: "required",
         explanations: [
           {
             severity: "fatal",
@@ -86,6 +89,33 @@ describe("api client", () => {
         Accept: "application/json",
         "x-novelforge-session": "local-dev-token",
       }),
+    });
+  });
+
+  it("posts quality confirmation actions", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({
+        false_positive_state: "marked_false_positive",
+        human_confirmation_state: "confirmed",
+        message: "Finding marked as false positive after human review.",
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(confirmQualityReport(null, "mark_false_positive")).resolves.toMatchObject({
+      false_positive_state: "marked_false_positive",
+      human_confirmation_state: "confirmed",
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith("/api/quality-report/confirmation", {
+      method: "POST",
+      headers: expect.objectContaining({
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "x-novelforge-session": "local-dev-token",
+      }),
+      body: JSON.stringify({ action: "mark_false_positive" }),
     });
   });
 

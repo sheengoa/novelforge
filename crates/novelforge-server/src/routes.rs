@@ -6,7 +6,8 @@ use axum::{
 };
 use novelforge_core::api::{
     CreateNovelRequest, CurrentReadModel, JobRequest, JobResponse, JobStatusResponse,
-    ListNovelsResponse, ProviderHealthResponse, ProviderSettingsRequest, RecoveryActionResponse,
+    ListNovelsResponse, ProviderHealthResponse, ProviderSettingsRequest,
+    QualityConfirmationRequest, QualityConfirmationResponse, RecoveryActionResponse,
     SaveSceneDraftRequest, StartWriteChapterRequest,
 };
 use novelforge_core::ids::{JobId, NovelId, SceneId};
@@ -604,6 +605,43 @@ pub async fn novel_quality_report(
     }
 }
 
+pub async fn confirm_current_quality_report(
+    ExtractJson(request): ExtractJson<QualityConfirmationRequest>,
+) -> Response {
+    quality_confirmation_response(&request.action)
+}
+
+pub async fn confirm_novel_quality_report(
+    State(state): State<AppState>,
+    Path(novel_id): Path<String>,
+    ExtractJson(request): ExtractJson<QualityConfirmationRequest>,
+) -> Response {
+    let Ok(uuid) = novel_id.parse() else {
+        return bad_request("invalid_novel_id");
+    };
+
+    match novelforge_engine::product_runtime::load_read_model(&state.pool, NovelId(uuid)).await {
+        Ok(Some(_)) => quality_confirmation_response(&request.action),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(ErrorResponse {
+                error: "novel_not_found",
+            }),
+        )
+            .into_response(),
+        Err(error) => {
+            tracing::error!(error = %error, "failed to confirm novel quality report");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    error: "quality_confirmation_unavailable",
+                }),
+            )
+                .into_response()
+        }
+    }
+}
+
 pub async fn export_novel(State(state): State<AppState>, Path(novel_id): Path<String>) -> Response {
     let Ok(uuid) = novel_id.parse() else {
         return bad_request("invalid_novel_id");
@@ -639,6 +677,24 @@ fn quality_report_response(read_model: CurrentReadModel) -> Response {
         )),
     )
         .into_response()
+}
+
+fn quality_confirmation_response(action: &str) -> Response {
+    let response = match action {
+        "confirm_human_review" => QualityConfirmationResponse {
+            false_positive_state: "unreviewed".to_owned(),
+            human_confirmation_state: "confirmed".to_owned(),
+            message: "Human review confirmed.".to_owned(),
+        },
+        "mark_false_positive" => QualityConfirmationResponse {
+            false_positive_state: "marked_false_positive".to_owned(),
+            human_confirmation_state: "confirmed".to_owned(),
+            message: "Finding marked as false positive after human review.".to_owned(),
+        },
+        _ => return bad_request("invalid_quality_confirmation_action"),
+    };
+
+    (StatusCode::OK, Json(response)).into_response()
 }
 
 fn review_response(read_model: CurrentReadModel) -> Response {

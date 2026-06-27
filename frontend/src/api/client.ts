@@ -106,7 +106,17 @@ export type QualityReportResponse = {
   important_count: number;
   suggestion_count: number;
   human_confirmation_required: boolean;
+  false_positive_state: string;
+  human_confirmation_state: string;
   explanations: QualityExplanation[];
+};
+
+export type QualityConfirmationAction = "confirm_human_review" | "mark_false_positive";
+
+export type QualityConfirmationResponse = {
+  false_positive_state: string;
+  human_confirmation_state: string;
+  message: string;
 };
 
 export type QualityExplanation = {
@@ -229,6 +239,30 @@ export async function getQualityReport(novelId?: string | null): Promise<Quality
   }
 
   return response.json() as Promise<QualityReportResponse>;
+}
+
+export async function confirmQualityReport(
+  novelId: string | null | undefined,
+  action: QualityConfirmationAction,
+): Promise<QualityConfirmationResponse> {
+  const response = await fetch(
+    novelScopedPath(
+      novelId,
+      "/quality-report/confirmation",
+      "/api/quality-report/confirmation",
+    ),
+    {
+      method: "POST",
+      headers: apiHeaders(true),
+      body: JSON.stringify({ action }),
+    },
+  );
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to update quality confirmation");
+  }
+
+  return response.json() as Promise<QualityConfirmationResponse>;
 }
 
 export async function listNovels(): Promise<ListNovelsResponse> {

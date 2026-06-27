@@ -2,9 +2,11 @@ import { useEffect, useState } from "react";
 import { ArrowRight, Gavel, ShieldAlert } from "lucide-react";
 
 import {
+  confirmQualityReport,
   getCurrentReview,
   getQualityReport,
   type CurrentReview,
+  type QualityConfirmationAction,
   type QualityReportResponse,
 } from "../api/client";
 import { AuditPanel } from "../components/AuditPanel";
@@ -53,6 +55,9 @@ export function Review() {
   const setCurrentPage = useSessionStore((state) => state.setCurrentPage);
   const [review, setReview] = useState<CurrentReview | null>(null);
   const [qualityReport, setQualityReport] = useState<QualityReportResponse | null>(null);
+  const [falsePositiveState, setFalsePositiveState] = useState<string | null>(null);
+  const [humanConfirmationState, setHumanConfirmationState] = useState<string | null>(null);
+  const [confirmationError, setConfirmationError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -72,6 +77,9 @@ export function Review() {
         if (active) {
           setReview(currentReview);
           setQualityReport(currentQualityReport);
+          setFalsePositiveState(currentQualityReport.false_positive_state);
+          setHumanConfirmationState(currentQualityReport.human_confirmation_state);
+          setConfirmationError(null);
         }
       } catch (loadError) {
         if (active) {
@@ -99,6 +107,22 @@ export function Review() {
   const fatalFindings = review?.fatal_findings ?? 0;
   const riskScore = review ? riskScoreForReview(review) : 0;
   const riskDetail = review ? riskDetailForReview(review) : "Audit pressure";
+
+  async function handleQualityConfirmation(action: QualityConfirmationAction) {
+    setConfirmationError(null);
+
+    try {
+      const response = await confirmQualityReport(currentNovelId, action);
+      setFalsePositiveState(response.false_positive_state);
+      setHumanConfirmationState(response.human_confirmation_state);
+    } catch (confirmationFailure) {
+      setConfirmationError(
+        confirmationFailure instanceof Error
+          ? confirmationFailure.message
+          : "Failed to update quality confirmation.",
+      );
+    }
+  }
 
   return (
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
@@ -182,13 +206,46 @@ export function Review() {
                   </h2>
                 </div>
                 {qualityReport.human_confirmation_required ? (
-                  <button
-                    type="button"
-                    className="focus-ring inline-flex h-9 shrink-0 items-center justify-center rounded-md border border-border bg-surface-raised px-3 text-sm font-semibold transition hover:bg-surface"
-                  >
-                    Confirm human review
-                  </button>
+                  <div className="flex shrink-0 flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleQualityConfirmation("confirm_human_review")}
+                      className="focus-ring inline-flex h-9 items-center justify-center rounded-md border border-border bg-surface-raised px-3 text-sm font-semibold transition hover:bg-surface"
+                    >
+                      Confirm human review
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleQualityConfirmation("mark_false_positive")}
+                      className="focus-ring inline-flex h-9 items-center justify-center rounded-md border border-border bg-surface-raised px-3 text-sm font-semibold transition hover:bg-surface"
+                    >
+                      Mark false positive
+                    </button>
+                  </div>
                 ) : null}
+              </div>
+              {confirmationError ? (
+                <p role="alert" className="mt-3 text-sm leading-6 text-blocker">
+                  {confirmationError}
+                </p>
+              ) : null}
+              <div className="mt-4 grid gap-2 text-sm sm:grid-cols-2">
+                <div className="rounded-md border border-border bg-surface-raised p-3">
+                  <p className="text-xs font-medium uppercase text-muted-foreground">
+                    False positive
+                  </p>
+                  <p className="mt-1 font-semibold">
+                    {falsePositiveState ?? qualityReport.false_positive_state}
+                  </p>
+                </div>
+                <div className="rounded-md border border-border bg-surface-raised p-3">
+                  <p className="text-xs font-medium uppercase text-muted-foreground">
+                    Human confirmation
+                  </p>
+                  <p className="mt-1 font-semibold">
+                    {humanConfirmationState ?? qualityReport.human_confirmation_state}
+                  </p>
+                </div>
               </div>
               <div className="mt-4 grid grid-cols-3 gap-2 text-sm">
                 <div className="rounded-md bg-surface-raised p-3">

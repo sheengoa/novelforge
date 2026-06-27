@@ -59,6 +59,10 @@ fn app_with_pool_and_token(pool: SqlitePool, session_token: String) -> Router {
             "/api/novels/:novel_id/quality-report/current",
             get(routes::novel_quality_report),
         )
+        .route(
+            "/api/novels/:novel_id/quality-report/confirmation",
+            post(routes::confirm_novel_quality_report),
+        )
         .route("/api/novels/:novel_id/export", get(routes::export_novel))
         .route("/api/jobs", post(routes::create_queue_job))
         .route("/api/jobs/:queue_job_id", get(routes::get_queue_job))
@@ -76,6 +80,10 @@ fn app_with_pool_and_token(pool: SqlitePool, session_token: String) -> Router {
         .route(
             "/api/quality-report/current",
             get(routes::current_quality_report),
+        )
+        .route(
+            "/api/quality-report/confirmation",
+            post(routes::confirm_current_quality_report),
         )
         .route("/api/diagnostics", get(routes::diagnostics))
         .route("/api/operations", get(routes::operations))
@@ -1260,5 +1268,56 @@ mod tests {
         assert_eq!(json["fatal_count"], 1);
         assert_eq!(json["human_confirmation_required"], true);
         assert_eq!(json["explanations"][0]["severity"], "fatal");
+    }
+
+    #[tokio::test]
+    async fn quality_confirmation_route_updates_human_state() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        novelforge_engine::demo_runtime::seed_demo(&pool)
+            .await
+            .expect("demo seed should succeed");
+
+        let response = super::app_with_pool(pool)
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/quality-report/confirmation")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"action":"mark_false_positive"}"#))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("quality confirmation request should succeed");
+
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let json: Value = serde_json::from_slice(&body).expect("body should be JSON");
+
+        assert_eq!(json["false_positive_state"], "marked_false_positive");
+        assert_eq!(json["human_confirmation_state"], "confirmed");
+    }
+
+    #[tokio::test]
+    async fn quality_confirmation_route_rejects_unknown_action() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+
+        let response = super::app_with_pool(pool)
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/quality-report/confirmation")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"action":"skip_review"}"#))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("quality confirmation request should succeed");
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 }
