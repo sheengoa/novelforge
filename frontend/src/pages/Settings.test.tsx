@@ -90,6 +90,23 @@ describe("Settings", () => {
         });
       }
 
+      if (url === "/api/operations") {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              operations: [
+                {
+                  operation_kind: "backup",
+                  status: "ok",
+                  message: "backup created",
+                  created_at: "123",
+                },
+              ],
+            }),
+        });
+      }
+
       if (url === "/api/novels/00000000-0000-0000-0000-000000000201/export") {
         return Promise.resolve({
           ok: true,
@@ -127,6 +144,9 @@ describe("Settings", () => {
     expect(screen.getByText("1 errors")).toBeTruthy();
     expect(screen.getByText("25% blocked")).toBeTruthy();
     expect(screen.getByText("25% human")).toBeTruthy();
+    expect(screen.getByText("Operation history")).toBeTruthy();
+    expect(screen.getByText("backup")).toBeTruthy();
+    expect(screen.getByText("backup created")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Check provider" }));
 

@@ -89,6 +89,17 @@ export type DiagnosticsResponse = {
   human_intervention_rate_percent: number;
 };
 
+export type OperationHistoryItem = {
+  operation_kind: string;
+  status: string;
+  message: string;
+  created_at: string;
+};
+
+export type OperationHistoryResponse = {
+  operations: OperationHistoryItem[];
+};
+
 export type QualityReportResponse = {
   final_verdict: ReviewVerdict;
   fatal_count: number;
@@ -364,6 +375,18 @@ export async function getDiagnostics(): Promise<DiagnosticsResponse> {
   }
 
   return response.json() as Promise<DiagnosticsResponse>;
+}
+
+export async function getOperations(): Promise<OperationHistoryResponse> {
+  const response = await fetch("/api/operations", {
+    headers: apiHeaders(),
+  });
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to fetch operations");
+  }
+
+  return response.json() as Promise<OperationHistoryResponse>;
 }
 
 async function postRecoveryAction(

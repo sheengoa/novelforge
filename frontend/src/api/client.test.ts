@@ -5,6 +5,7 @@ import {
   exportNovel,
   getCurrentReview,
   getDiagnostics,
+  getOperations,
   getQualityReport,
   listNovels,
   recoverDraftConflict,
@@ -269,6 +270,41 @@ describe("api client", () => {
     });
 
     expect(fetchMock).toHaveBeenCalledWith("/api/diagnostics", {
+      headers: expect.objectContaining({
+        Accept: "application/json",
+        "x-novelforge-session": "local-dev-token",
+      }),
+    });
+  });
+
+  it("loads operations from the operations endpoint", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({
+        operations: [
+          {
+            operation_kind: "backup",
+            status: "ok",
+            message: "backup created",
+            created_at: "123",
+          },
+        ],
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(getOperations()).resolves.toEqual({
+      operations: [
+        {
+          operation_kind: "backup",
+          status: "ok",
+          message: "backup created",
+          created_at: "123",
+        },
+      ],
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith("/api/operations", {
       headers: expect.objectContaining({
         Accept: "application/json",
         "x-novelforge-session": "local-dev-token",

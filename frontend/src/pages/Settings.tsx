@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import {
   Activity,
   Download,
+  History,
   KeyRound,
   Radio,
   Settings2,
@@ -12,10 +13,12 @@ import {
   checkProviderHealth,
   exportNovel,
   getDiagnostics,
+  getOperations,
   getSettings,
   recoverProviderConfig,
   saveProviderSettings,
   type DiagnosticsResponse,
+  type OperationHistoryItem,
   type SettingsResponse,
 } from "../api/client";
 import { TaskStatusBar } from "../components/TaskStatusBar";
@@ -32,9 +35,11 @@ export function Settings() {
   const [allowLocalBaseUrl, setAllowLocalBaseUrl] = useState(false);
   const [healthStatus, setHealthStatus] = useState<string | null>(null);
   const [diagnostics, setDiagnostics] = useState<DiagnosticsResponse | null>(null);
+  const [operations, setOperations] = useState<OperationHistoryItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [diagnosticsError, setDiagnosticsError] = useState<string | null>(null);
+  const [operationsError, setOperationsError] = useState<string | null>(null);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
   const [recoveryMessage, setRecoveryMessage] = useState<string | null>(null);
 
@@ -45,15 +50,24 @@ export function Settings() {
       setIsLoading(true);
       setError(null);
       setDiagnosticsError(null);
+      setOperationsError(null);
 
       try {
-        const [response, diagnosticsResponse] = await Promise.all([
+        const [response, diagnosticsResponse, operationsResponse] = await Promise.all([
           getSettings(),
           getDiagnostics().catch((loadError) => {
             setDiagnosticsError(
               loadError instanceof Error
                 ? `Diagnostics unavailable: ${loadError.message}`
                 : "Diagnostics unavailable.",
+            );
+            return null;
+          }),
+          getOperations().catch((loadError) => {
+            setOperationsError(
+              loadError instanceof Error
+                ? `Operation history unavailable: ${loadError.message}`
+                : "Operation history unavailable.",
             );
             return null;
           }),
@@ -66,6 +80,7 @@ export function Settings() {
           setModel(response.model);
           setAllowLocalBaseUrl(response.allow_local_base_url);
           setDiagnostics(diagnosticsResponse);
+          setOperations(operationsResponse?.operations ?? []);
         }
       } catch (loadError) {
         if (active) {
@@ -238,6 +253,37 @@ export function Settings() {
               <div key={item.label} className="rounded-md border border-border bg-surface-raised p-4">
                 <p className="text-xs font-medium uppercase text-muted-foreground">{item.label}</p>
                 <p className="mt-2 text-lg font-semibold">{item.value}</p>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="workbench-panel rounded-lg p-5 sm:p-6" aria-labelledby="operations-title">
+        <div className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
+          <History aria-hidden="true" className="h-4 w-4" />
+          Operation log
+        </div>
+        <h2 id="operations-title" className="mt-2 text-xl font-semibold">
+          Operation history
+        </h2>
+        {operationsError ? (
+          <p className="mt-3 text-sm font-semibold text-blocker">{operationsError}</p>
+        ) : operations.length === 0 ? (
+          <p className="mt-3 text-sm leading-6 text-muted-foreground">
+            No operations have been recorded yet.
+          </p>
+        ) : (
+          <div className="mt-5 divide-y divide-border rounded-md border border-border bg-surface-raised">
+            {operations.map((operation) => (
+              <div
+                key={`${operation.operation_kind}-${operation.created_at}-${operation.message}`}
+                className="grid gap-3 p-4 sm:grid-cols-[140px_96px_minmax(0,1fr)_160px] sm:items-center"
+              >
+                <span className="text-sm font-semibold">{operation.operation_kind}</span>
+                <span className="text-sm text-muted-foreground">{operation.status}</span>
+                <span className="text-sm leading-6">{operation.message}</span>
+                <span className="text-xs text-muted-foreground">{operation.created_at}</span>
               </div>
             ))}
           </div>

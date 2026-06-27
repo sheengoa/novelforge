@@ -62,6 +62,19 @@ pub struct SettingsResponse {
     allow_local_base_url: bool,
 }
 
+#[derive(Debug, Serialize)]
+pub struct OperationHistoryResponse {
+    operations: Vec<OperationHistoryItem>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OperationHistoryItem {
+    operation_kind: String,
+    status: String,
+    message: String,
+    created_at: String,
+}
+
 pub async fn health() -> Json<HealthResponse> {
     Json(HealthResponse { status: "ok" })
 }
@@ -770,6 +783,38 @@ pub async fn diagnostics(State(state): State<AppState>) -> Response {
     }
 }
 
+pub async fn operations(State(state): State<AppState>) -> Response {
+    match novelforge_store::operation_history::list_operations(&state.pool, 50).await {
+        Ok(operations) => {
+            let operations = operations
+                .into_iter()
+                .map(|operation| OperationHistoryItem {
+                    operation_kind: operation.operation_kind,
+                    status: operation.status,
+                    message: operation.message,
+                    created_at: operation.created_at,
+                })
+                .collect();
+
+            (
+                StatusCode::OK,
+                Json(OperationHistoryResponse { operations }),
+            )
+                .into_response()
+        }
+        Err(error) => {
+            tracing::error!(error = %error, "load operations failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    error: "operations_unavailable",
+                }),
+            )
+                .into_response()
+        }
+    }
+}
+
 pub async fn recover_provider_config(State(state): State<AppState>) -> Response {
     let settings = match novelforge_store::settings::load_provider_settings(&state.pool).await {
         Ok(Some(settings)) => settings,
@@ -820,16 +865,42 @@ pub async fn recover_draft_conflict() -> Response {
         .into_response()
 }
 
-pub async fn recover_backup_restore() -> Response {
-    (
-        StatusCode::OK,
-        Json(RecoveryActionResponse {
+pub async fn recover_backup_restore(State(state): State<AppState>) -> Response {
+    let operations =
+        match novelforge_store::operation_history::list_operations(&state.pool, 50).await {
+            Ok(operations) => operations,
+            Err(error) => {
+                tracing::error!(error = %error, "load backup recovery operation failed");
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(ErrorResponse {
+                        error: "recovery_unavailable",
+                    }),
+                )
+                    .into_response();
+            }
+        };
+
+    let response = operations
+        .into_iter()
+        .find(|operation| {
+            operation.operation_kind == "backup" || operation.operation_kind == "restore"
+        })
+        .map(|operation| RecoveryActionResponse {
+            action: "backup-restore".to_owned(),
+            status: operation.status,
+            message: format!(
+                "Latest {} operation: {}",
+                operation.operation_kind, operation.message
+            ),
+        })
+        .unwrap_or_else(|| RecoveryActionResponse {
             action: "backup-restore".to_owned(),
             status: "not_available".to_owned(),
             message: "Operation history is not available yet.".to_owned(),
-        }),
-    )
-        .into_response()
+        });
+
+    (StatusCode::OK, Json(response)).into_response()
 }
 
 fn default_provider_settings() -> ProviderSettingsRequest {

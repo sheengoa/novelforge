@@ -78,6 +78,7 @@ fn app_with_pool_and_token(pool: SqlitePool, session_token: String) -> Router {
             get(routes::current_quality_report),
         )
         .route("/api/diagnostics", get(routes::diagnostics))
+        .route("/api/operations", get(routes::operations))
         .route(
             "/api/recovery/provider-config",
             post(routes::recover_provider_config),
@@ -352,6 +353,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn recovery_backup_restore_returns_latest_operation_history() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        novelforge_store::operation_history::record_operation(
+            &pool,
+            "backup",
+            "ok",
+            "backup created",
+            serde_json::json!({ "path": "backup-a" }),
+        )
+        .await
+        .unwrap();
+        let app = super::app_with_pool(pool);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/recovery/backup-restore")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["action"], "backup-restore");
+        assert_eq!(json["status"], "ok");
+        assert_eq!(json["message"], "Latest backup operation: backup created");
+    }
+
+    #[tokio::test]
     async fn job_queue_routes_create_cancel_and_retry_jobs() {
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         let app = super::app_with_pool(pool);
@@ -525,6 +560,53 @@ mod tests {
         assert_eq!(json["human_intervention_count"], 0);
         assert_eq!(json["blocker_rate_percent"], 50);
         assert_eq!(json["human_intervention_rate_percent"], 0);
+    }
+
+    #[tokio::test]
+    async fn operations_route_returns_newest_history() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        novelforge_store::operation_history::record_operation(
+            &pool,
+            "backup",
+            "ok",
+            "backup created",
+            serde_json::json!({ "path": "backup-a" }),
+        )
+        .await
+        .unwrap();
+        novelforge_store::operation_history::record_operation(
+            &pool,
+            "provider_call",
+            "error",
+            "provider timeout",
+            serde_json::json!({ "error_kind": "timeout" }),
+        )
+        .await
+        .unwrap();
+
+        let response = super::app_with_pool(pool)
+            .oneshot(
+                Request::builder()
+                    .uri("/api/operations")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("operations request should succeed");
+
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let json: Value = serde_json::from_slice(&body).expect("body should be JSON");
+
+        assert_eq!(json["operations"][0]["operation_kind"], "provider_call");
+        assert_eq!(json["operations"][0]["status"], "error");
+        assert_eq!(json["operations"][0]["message"], "provider timeout");
+        assert!(json["operations"][0]["created_at"].is_string());
+        assert_eq!(json["operations"][1]["operation_kind"], "backup");
     }
 
     #[tokio::test]

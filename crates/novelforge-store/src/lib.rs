@@ -4,6 +4,7 @@ pub mod event_store;
 pub mod job_queue;
 pub mod jobs;
 pub mod novels;
+pub mod operation_history;
 pub mod projections;
 pub mod settings;
 pub mod telemetry;
