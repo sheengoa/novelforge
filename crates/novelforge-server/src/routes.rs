@@ -11,6 +11,7 @@ use novelforge_core::api::{
 use novelforge_core::ids::{JobId, NovelId, SceneId};
 use novelforge_core::models::{AuditSeverity, FinalVerdict, RiskAction};
 use novelforge_engine::{
+    agent_runtime::{build_agent_request, AgentKind},
     demo_runtime::{
         load_or_rebuild_demo_read_model, persist_submitted_write_chapter_command,
         persist_write_chapter_with_provider, SubmittedWriteChapterCommand,
@@ -19,7 +20,6 @@ use novelforge_engine::{
 };
 use novelforge_llm::{
     config::ProviderConfig, mock::MockProvider, openai_compatible::OpenAiCompatibleProvider,
-    provider::LlmRequest,
 };
 use serde::Serialize;
 use sqlx::SqlitePool;
@@ -150,8 +150,13 @@ async fn persist_configured_write_chapter(pool: &SqlitePool) -> anyhow::Result<W
     let settings = novelforge_store::settings::load_provider_settings(pool)
         .await?
         .unwrap_or_else(default_provider_settings);
-    let route = novelforge_store::settings::load_provider_route(pool, "writer").await?;
-    let request = writer_request(route.as_ref().map(|route| route.model.as_str()));
+    let request = build_agent_request(
+        pool,
+        AgentKind::Writer,
+        "draft_scenes",
+        "Draft three xuanhuan progression scenes.",
+    )
+    .await?;
 
     match settings.provider_kind.as_str() {
         "mock" => {
@@ -169,17 +174,6 @@ async fn persist_configured_write_chapter(pool: &SqlitePool) -> anyhow::Result<W
             persist_write_chapter_with_provider(pool, &provider, request).await
         }
         provider_kind => anyhow::bail!("unsupported provider kind: {provider_kind}"),
-    }
-}
-
-fn writer_request(model_override: Option<&str>) -> LlmRequest {
-    let request = LlmRequest::new("draft_scenes", "Draft three xuanhuan progression scenes.")
-        .with_timeout_ms(30_000)
-        .with_max_retries(2);
-
-    match model_override {
-        Some(model) if !model.trim().is_empty() => request.with_model(model),
-        _ => request,
     }
 }
 

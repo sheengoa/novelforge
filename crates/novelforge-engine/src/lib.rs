@@ -1,3 +1,4 @@
+pub mod agent_runtime;
 pub mod arbiter;
 pub mod auditor;
 pub mod demo_runtime;
