@@ -3,13 +3,22 @@ import { expect, type Page, test } from "@playwright/test";
 async function seedBlockedDraft(page: Page) {
   const response = await page.request.post("/api/jobs/write-chapter", {
     headers: {
+      "content-type": "application/json",
       "x-novelforge-session": "local-dev-token",
+    },
+    data: {
+      scene_drafts: [
+        {
+          scene_id: null,
+          text: "The elder announces the hidden ember secret before the whole sect.",
+        },
+      ],
     },
   });
 
   expect(response.ok()).toBeTruthy();
   const job = await response.json();
-  expect(job.accepted_scene_count).toBe(2);
+  expect(job.accepted_scene_count).toBe(0);
   expect(job.blocked_scene_count).toBe(1);
 }
 

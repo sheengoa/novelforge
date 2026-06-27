@@ -23,6 +23,7 @@ use novelforge_store::{
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
+use std::collections::HashMap;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -244,8 +245,13 @@ pub async fn persist_submitted_write_chapter(
         .await?;
     }
 
-    save_current_read_model(pool, novel_id, &result.read_model).await?;
-    record_projection_status(pool, READ_MODEL_PROJECTION, novel_id, None).await?;
+    ensure_demo_domain_events(pool).await?;
+    append_submitted_domain_events(pool, &result, &submitted_matches).await?;
+
+    let projected = rebuild_demo_projection(pool).await?.ok_or_else(|| {
+        anyhow!("submitted projection rebuild produced no read model after appending events")
+    })?;
+    save_current_read_model(pool, novel_id, &projected).await?;
     record_workflow_event_if_absent(
         pool,
         &format!("phase-1b-workflow-projection-updated-{job_key}"),
@@ -266,6 +272,157 @@ pub async fn persist_submitted_write_chapter(
     .await?;
 
     Ok(result)
+}
+
+async fn ensure_demo_domain_events(pool: &SqlitePool) -> Result<()> {
+    let novel_id = demo_novel_id();
+    let event_store = EventStore::new(pool.clone());
+
+    if !event_store.load_all(novel_id).await?.is_empty() {
+        return Ok(());
+    }
+
+    for (event, expected_version) in demo_domain_events(&build_demo_read_model())? {
+        event_store
+            .append(&event, expected_version)
+            .await
+            .with_context(|| {
+                format!(
+                    "append {} with idempotency key {}",
+                    event.event_id.0, event.idempotency_key
+                )
+            })?;
+    }
+
+    Ok(())
+}
+
+async fn append_submitted_domain_events(
+    pool: &SqlitePool,
+    result: &SubmittedWorkflowResult,
+    submissions: &[SubmittedSceneMatch],
+) -> Result<()> {
+    let event_store = EventStore::new(pool.clone());
+    let stored_events = event_store.load_all(result.read_model.novel.id).await?;
+    let mut aggregate_versions = aggregate_versions(&stored_events);
+    let submitted_scene_indices = submitted_scene_indices(&result.read_model, submissions)?;
+    let mut events = Vec::new();
+
+    for (index, scene_index) in submitted_scene_indices.into_iter().enumerate() {
+        let scene = &result.read_model.scenes[scene_index];
+        let event_type = if matches!(scene.status, novelforge_core::models::SceneStatus::Audited) {
+            DomainEventType::SceneAudited
+        } else {
+            DomainEventType::SceneDrafted
+        };
+
+        events.push(next_submitted_event(
+            SubmittedDomainEvent {
+                job_id: result.job_id,
+                event_offset: 0x7000 + index as u128,
+                novel_id: result.read_model.novel.id,
+                aggregate_id: AggregateId(scene.id.0),
+                event_type,
+                payload_json: json!({ "scene": scene }),
+                idempotency_key: format!("phase-1c:{}:scene-{}-submitted", result.job_id.0, index),
+            },
+            &mut aggregate_versions,
+        ));
+    }
+
+    if let Some(verdict) = result.read_model.latest_verdict.as_ref() {
+        events.push(next_submitted_event(
+            SubmittedDomainEvent {
+                job_id: result.job_id,
+                event_offset: 0x7100,
+                novel_id: result.read_model.novel.id,
+                aggregate_id: AggregateId(verdict.id.0),
+                event_type: DomainEventType::AuditVerdictIssued,
+                payload_json: json!({ "verdict": verdict }),
+                idempotency_key: format!("phase-1c:{}:audit-verdict-issued", result.job_id.0),
+            },
+            &mut aggregate_versions,
+        ));
+    }
+
+    if let Some(risk) = result.read_model.latest_risk.as_ref() {
+        events.push(next_submitted_event(
+            SubmittedDomainEvent {
+                job_id: result.job_id,
+                event_offset: 0x7200,
+                novel_id: result.read_model.novel.id,
+                aggregate_id: fixed_aggregate_id(0x122),
+                event_type: DomainEventType::RiskScoreCalculated,
+                payload_json: json!({ "risk": risk }),
+                idempotency_key: format!("phase-1c:{}:risk-score-calculated", result.job_id.0),
+            },
+            &mut aggregate_versions,
+        ));
+    }
+
+    for (event, expected_version) in events {
+        event_store
+            .append(&event, expected_version)
+            .await
+            .with_context(|| {
+                format!(
+                    "append {} with idempotency key {}",
+                    event.event_id.0, event.idempotency_key
+                )
+            })?;
+    }
+
+    Ok(())
+}
+
+fn aggregate_versions(events: &[EventEnvelope]) -> HashMap<AggregateId, u64> {
+    let mut versions: HashMap<AggregateId, u64> = HashMap::new();
+
+    for event in events {
+        versions
+            .entry(event.aggregate_id)
+            .and_modify(|version| *version = (*version).max(event.aggregate_version))
+            .or_insert(event.aggregate_version);
+    }
+
+    versions
+}
+
+struct SubmittedDomainEvent {
+    job_id: JobId,
+    event_offset: u128,
+    novel_id: NovelId,
+    aggregate_id: AggregateId,
+    event_type: DomainEventType,
+    payload_json: Value,
+    idempotency_key: String,
+}
+
+fn next_submitted_event(
+    event: SubmittedDomainEvent,
+    aggregate_versions: &mut HashMap<AggregateId, u64>,
+) -> (EventEnvelope, u64) {
+    let expected_version = *aggregate_versions.get(&event.aggregate_id).unwrap_or(&0);
+    let aggregate_version = expected_version + 1;
+    aggregate_versions.insert(event.aggregate_id, aggregate_version);
+
+    (
+        EventEnvelope {
+            event_id: submitted_event_id(event.job_id, event.event_offset),
+            novel_id: event.novel_id,
+            aggregate_id: event.aggregate_id,
+            aggregate_version,
+            event_type: event.event_type,
+            payload_schema_version: 1,
+            payload_json: normalize_payload(event.payload_json),
+            actor: Actor::System,
+            causation_id: None,
+            correlation_id: CorrelationId(event.job_id.0),
+            idempotency_key: event.idempotency_key,
+            created_at: fixed_created_at(),
+        },
+        expected_version,
+    )
 }
 
 #[derive(Debug)]
@@ -325,6 +482,10 @@ fn submitted_candidate_artifact_id(job_id: JobId, index: usize) -> CandidateArti
     CandidateArtifactId(Uuid::from_u128(
         job_id.0.as_u128().wrapping_add(0x5000 + index as u128),
     ))
+}
+
+fn submitted_event_id(job_id: JobId, offset: u128) -> EventId {
+    EventId(Uuid::from_u128(job_id.0.as_u128().wrapping_add(offset)))
 }
 
 pub async fn load_or_rebuild_demo_read_model(
@@ -858,7 +1019,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn submitted_projection_snapshot_does_not_rebuild_from_event_store() {
+    async fn submitted_projection_rebuilds_from_event_store() {
         let pool = novelforge_store::db::connect_memory().await.unwrap();
 
         seed_demo(&pool).await.unwrap();
@@ -892,11 +1053,68 @@ mod tests {
         let rebuilt = load_or_rebuild_demo_read_model(&pool)
             .await
             .unwrap()
-            .expect("seeded Phase 1A events should rebuild a projection");
+            .expect("submitted domain events should rebuild a projection");
+
+        assert!(matches!(
+            rebuilt.latest_verdict.unwrap().final_verdict,
+            FinalVerdict::Pass
+        ));
+
+        let domain_events = EventStore::new(pool.clone())
+            .load_all(demo_novel_id())
+            .await
+            .unwrap();
+        assert!(domain_events
+            .iter()
+            .any(|event| event.event_type == DomainEventType::SceneDrafted
+                && event.idempotency_key.starts_with("phase-1c:")));
+        assert!(domain_events.iter().any(|event| event.event_type
+            == DomainEventType::AuditVerdictIssued
+            && event.idempotency_key.starts_with("phase-1c:")));
+        assert!(domain_events.iter().any(|event| event.event_type
+            == DomainEventType::RiskScoreCalculated
+            && event.idempotency_key.starts_with("phase-1c:")));
+    }
+
+    #[tokio::test]
+    async fn blocked_submitted_projection_rebuilds_audited_event_from_event_store() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+
+        seed_demo(&pool).await.unwrap();
+        persist_submitted_write_chapter(
+            &pool,
+            vec![SubmittedSceneDraft {
+                scene_id: None,
+                text: "The elder announces the hidden ember secret before the whole sect."
+                    .to_owned(),
+            }],
+        )
+        .await
+        .unwrap();
+
+        sqlx::query("DELETE FROM read_model_current WHERE novel_id = ?")
+            .bind(demo_novel_id().0.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let rebuilt = load_or_rebuild_demo_read_model(&pool)
+            .await
+            .unwrap()
+            .expect("blocked submitted domain events should rebuild a projection");
 
         assert!(matches!(
             rebuilt.latest_verdict.unwrap().final_verdict,
             FinalVerdict::Blocked
         ));
+
+        let domain_events = EventStore::new(pool.clone())
+            .load_all(demo_novel_id())
+            .await
+            .unwrap();
+        assert!(domain_events
+            .iter()
+            .any(|event| event.event_type == DomainEventType::SceneAudited
+                && event.idempotency_key.starts_with("phase-1c:")));
     }
 }
