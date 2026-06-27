@@ -432,4 +432,32 @@ mod tests {
         assert_eq!(saved.payload_json, json!({ "title": "A Test Novel" }));
         assert_eq!(saved.idempotency_key, "create-novel");
     }
+
+    #[tokio::test]
+    async fn concurrent_writes_to_same_expected_version_allow_only_one_commit() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let store = EventStore::new(pool);
+        let novel_id = NovelId::new();
+        let aggregate_id = AggregateId::new();
+        let first = envelope(novel_id, aggregate_id, 1, "concurrent-1");
+        let mut second = envelope(novel_id, aggregate_id, 1, "concurrent-2");
+        second.payload_json = json!({ "title": "Concurrent Loser" });
+
+        let first_store = store.clone();
+        let second_store = store.clone();
+        let (first_result, second_result) = tokio::join!(
+            first_store.append(&first, 0),
+            second_store.append(&second, 0)
+        );
+
+        let success_count = [first_result.is_ok(), second_result.is_ok()]
+            .into_iter()
+            .filter(|result| *result)
+            .count();
+        assert_eq!(success_count, 1);
+
+        let events = store.load_all(novel_id).await.unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].aggregate_version, 1);
+    }
 }

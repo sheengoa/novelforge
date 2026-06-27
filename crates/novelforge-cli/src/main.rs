@@ -4,6 +4,7 @@ use std::{
 };
 
 const DEFAULT_DATABASE_URL: &str = "sqlite:.novelforge/novelforge.sqlite";
+const SUPPORTED_BACKUP_SCHEMA_VERSION: u64 = 1;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -69,6 +70,8 @@ async fn run_restore(database_url: &str, backup_path: &str) -> anyhow::Result<St
     if !database_path.exists() {
         anyhow::bail!("restore requires database.sqlite");
     }
+    validate_manifest(&manifest_path)?;
+    validate_backup_database(&database_path).await?;
 
     if let Some(parent) = target_path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -79,6 +82,46 @@ async fn run_restore(database_url: &str, backup_path: &str) -> anyhow::Result<St
     pool.close().await;
 
     Ok(format!("Restore complete: {}", target_path.display()))
+}
+
+fn validate_manifest(manifest_path: &Path) -> anyhow::Result<()> {
+    let manifest: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(manifest_path)?)?;
+    let schema_version = manifest
+        .get("schema_version")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| anyhow::anyhow!("restore manifest missing schema_version"))?;
+
+    if schema_version != SUPPORTED_BACKUP_SCHEMA_VERSION {
+        anyhow::bail!("unsupported backup schema_version: {schema_version}");
+    }
+
+    Ok(())
+}
+
+async fn validate_backup_database(database_path: &Path) -> anyhow::Result<()> {
+    let validation_path = std::env::temp_dir().join(format!(
+        "novelforge-restore-validation-{}-{}.sqlite",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+
+    let validation_result = async {
+        std::fs::copy(database_path, &validation_path)?;
+        let validation_database_url = format!("sqlite:{}", validation_path.display());
+        let pool = novelforge_store::db::connect(&validation_database_url).await?;
+        pool.close().await;
+        anyhow::Ok(())
+    }
+    .await;
+
+    let _ = std::fs::remove_file(&validation_path);
+
+    if validation_result.is_err() {
+        anyhow::bail!("restore backup database is invalid");
+    }
+
+    Ok(())
 }
 
 fn sqlite_file_path(database_url: &str) -> anyhow::Result<PathBuf> {
@@ -444,6 +487,91 @@ mod tests {
 
         assert!(output.contains("Restore complete"));
         let pool = novelforge_store::db::connect(&restore_database_url)
+            .await
+            .unwrap();
+        assert!(
+            novelforge_engine::demo_runtime::load_or_rebuild_demo_read_model(&pool)
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn restore_rejects_unsupported_backup_manifest_version() {
+        let database_url = test_database_url("restore-version-source");
+        handle_command(Some("demo-seed"), &database_url)
+            .await
+            .unwrap();
+        let output_dir = std::env::temp_dir().join(format!(
+            "novelforge-restore-version-backup-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&output_dir);
+        handle_command(
+            Some(&format!("backup:{}", output_dir.display())),
+            &database_url,
+        )
+        .await
+        .unwrap();
+
+        std::fs::write(
+            output_dir.join("manifest.json"),
+            serde_json::json!({
+                "schema_version": 999,
+                "created_at": "0",
+                "database_url_redacted": "sqlite:<redacted>"
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let restore_database_url = test_database_url("restore-version-target");
+        let error = handle_command(
+            Some(&format!("restore:{}", output_dir.display())),
+            &restore_database_url,
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(error.to_string(), "unsupported backup schema_version: 999");
+    }
+
+    #[tokio::test]
+    async fn restore_rejects_corrupted_backup_without_overwriting_target() {
+        let target_database_url = test_database_url("restore-corrupt-target");
+        handle_command(Some("demo-seed"), &target_database_url)
+            .await
+            .unwrap();
+
+        let output_dir = std::env::temp_dir().join(format!(
+            "novelforge-restore-corrupt-backup-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&output_dir);
+        std::fs::create_dir_all(&output_dir).unwrap();
+        std::fs::write(
+            output_dir.join("manifest.json"),
+            serde_json::json!({
+                "schema_version": 1,
+                "created_at": "0",
+                "database_url_redacted": "sqlite:<redacted>"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(output_dir.join("database.sqlite"), "not a sqlite database").unwrap();
+
+        let error = handle_command(
+            Some(&format!("restore:{}", output_dir.display())),
+            &target_database_url,
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(error.to_string(), "restore backup database is invalid");
+
+        let pool = novelforge_store::db::connect(&target_database_url)
             .await
             .unwrap();
         assert!(

@@ -13,6 +13,12 @@ pub use event_store::EventStore;
 
 #[cfg(test)]
 mod phase_2_schema_tests {
+    use sqlx::{
+        sqlite::{SqliteConnectOptions, SqlitePoolOptions},
+        Row,
+    };
+    use std::str::FromStr;
+
     #[tokio::test]
     async fn phase_2_tables_exist_after_migration() {
         let pool = crate::db::connect_memory().await.unwrap();
@@ -58,5 +64,98 @@ mod phase_2_schema_tests {
             .unwrap();
             assert_eq!(count, 1, "missing table {table}");
         }
+    }
+
+    #[tokio::test]
+    async fn migrations_upgrade_legacy_nullable_idempotency_rows() {
+        let options = SqliteConnectOptions::from_str("sqlite::memory:")
+            .unwrap()
+            .create_if_missing(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+
+        sqlx::query(
+            r#"
+            CREATE TABLE event_store (
+                sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                event_id TEXT NOT NULL UNIQUE,
+                novel_id TEXT NOT NULL,
+                aggregate_id TEXT NOT NULL,
+                aggregate_version INTEGER NOT NULL,
+                event_type TEXT NOT NULL,
+                payload_schema_version INTEGER NOT NULL,
+                payload_json TEXT NOT NULL,
+                actor_json TEXT NOT NULL,
+                causation_id TEXT,
+                correlation_id TEXT NOT NULL,
+                idempotency_key TEXT,
+                created_at TEXT NOT NULL,
+                UNIQUE (aggregate_id, aggregate_version),
+                UNIQUE (novel_id, idempotency_key)
+            )
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        sqlx::query(
+            r#"
+            INSERT INTO event_store (
+                event_id,
+                novel_id,
+                aggregate_id,
+                aggregate_version,
+                event_type,
+                payload_schema_version,
+                payload_json,
+                actor_json,
+                causation_id,
+                correlation_id,
+                idempotency_key,
+                created_at
+            )
+            VALUES (
+                '11111111-1111-1111-1111-111111111111',
+                '22222222-2222-2222-2222-222222222222',
+                '33333333-3333-3333-3333-333333333333',
+                1,
+                'novel_created',
+                1,
+                '{"title":"Legacy Novel"}',
+                '{"Agent":"planner"}',
+                NULL,
+                '44444444-4444-4444-4444-444444444444',
+                NULL,
+                '1700000000000000000'
+            )
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+
+        let columns = sqlx::query("PRAGMA table_info(event_store)")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert!(columns.iter().any(|row| {
+            row.get::<String, _>("name") == "idempotency_key" && row.get::<i64, _>("notnull") == 1
+        }));
+
+        let idempotency_key: String =
+            sqlx::query_scalar("SELECT idempotency_key FROM event_store WHERE sequence = 1")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            idempotency_key,
+            "legacy:11111111-1111-1111-1111-111111111111"
+        );
     }
 }
