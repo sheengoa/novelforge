@@ -36,6 +36,7 @@ export function Editor() {
   const setCurrentJobStep = useSessionStore((state) => state.setCurrentJobStep);
   const setRiskState = useSessionStore((state) => state.setRiskState);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submitRecoveryHint, setSubmitRecoveryHint] = useState<string | null>(null);
   const [draftConflict, setDraftConflict] = useState<string | null>(null);
   const [draftRecoveryMessage, setDraftRecoveryMessage] = useState<string | null>(null);
   const [jobRecoveryMessage, setJobRecoveryMessage] = useState<string | null>(null);
@@ -103,6 +104,7 @@ export function Editor() {
 
   async function handleSubmit() {
     setSubmitError(null);
+    setSubmitRecoveryHint(null);
     setIsSubmitting(true);
 
     try {
@@ -121,11 +123,13 @@ export function Editor() {
       setRiskState(0, null);
       setCurrentTaskId(result.job_id);
     } catch (error) {
+      const message = error instanceof Error ? error.message : "";
       setSubmitError(
-        error instanceof Error
-          ? `Unable to start chapter writing job: ${error.message}`
+        message
+          ? `Unable to start chapter writing job: ${message}`
           : "Unable to start chapter writing job.",
       );
+      setSubmitRecoveryHint(recoveryHintForSubmitError(message));
     } finally {
       setIsSubmitting(false);
     }
@@ -209,7 +213,8 @@ export function Editor() {
           role="alert"
           className="rounded-md border border-blocker/30 bg-blocker/10 p-4 text-sm font-semibold text-blocker"
         >
-          {submitError}
+          <p>{submitError}</p>
+          {submitRecoveryHint ? <p className="mt-3">{submitRecoveryHint}</p> : null}
         </div>
       ) : null}
 
@@ -325,4 +330,23 @@ export function Editor() {
       />
     </div>
   );
+}
+
+function recoveryHintForSubmitError(message: string): string {
+  const normalized = message.toLowerCase();
+
+  if (normalized.includes("timeout") || normalized.includes("timed out")) {
+    return "Provider timed out. Retry the job, or keep editing while provider health is checked.";
+  }
+
+  if (
+    normalized.includes("non-json") ||
+    normalized.includes("non json") ||
+    normalized.includes("malformed") ||
+    normalized.includes("json")
+  ) {
+    return "Model returned non-JSON output. Retry the job or switch the provider route in Settings.";
+  }
+
+  return "Retry the job after checking provider health and local draft state.";
 }

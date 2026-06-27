@@ -15,6 +15,7 @@ import {
   getDiagnostics,
   getOperations,
   getSettings,
+  recoverBackupRestore,
   recoverProviderConfig,
   saveProviderSettings,
   type DiagnosticsResponse,
@@ -41,7 +42,9 @@ export function Settings() {
   const [diagnosticsError, setDiagnosticsError] = useState<string | null>(null);
   const [operationsError, setOperationsError] = useState<string | null>(null);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
   const [recoveryMessage, setRecoveryMessage] = useState<string | null>(null);
+  const [backupRecoveryMessage, setBackupRecoveryMessage] = useState<string | null>(null);
   const [realProviderCheckMessage, setRealProviderCheckMessage] = useState<string | null>(null);
 
   useEffect(() => {
@@ -129,22 +132,32 @@ export function Settings() {
 
   async function handleExportNovel() {
     if (!currentNovelId) {
+      setExportStatus("Select a novel before exporting.");
       return;
     }
 
-    const exported = await exportNovel(currentNovelId);
-    const blob = new Blob([JSON.stringify(exported, null, 2)], {
-      type: "application/json",
-    });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `${exported.title || currentNovelName || "novel"}-export.json`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
-    setExportStatus("Export ready");
+    setExportStatus(null);
+    setExportError(null);
+
+    try {
+      const exported = await exportNovel(currentNovelId);
+      const blob = new Blob([JSON.stringify(exported, null, 2)], {
+        type: "application/json",
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${exported.title || currentNovelName || "novel"}-export.json`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      setExportStatus("Export ready");
+    } catch (error) {
+      setExportError(
+        error instanceof Error ? `Export unavailable: ${error.message}` : "Export unavailable.",
+      );
+    }
   }
 
   async function handleProviderHealthCheck() {
@@ -374,6 +387,44 @@ export function Settings() {
         </div>
         {exportStatus ? (
           <p className="mt-3 text-sm font-semibold text-pass">{exportStatus}</p>
+        ) : null}
+        {!currentNovelId ? (
+          <p className="mt-3 text-sm leading-6 text-muted-foreground">
+            Select a novel before exporting.
+          </p>
+        ) : null}
+        {exportError ? (
+          <p role="alert" className="mt-3 text-sm font-semibold text-blocker">
+            {exportError}
+          </p>
+        ) : null}
+      </section>
+
+      <section className="workbench-panel rounded-lg p-5 sm:p-6" aria-labelledby="backup-title">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <p className="text-sm font-medium text-muted-foreground">Backup storage</p>
+            <h2 id="backup-title" className="mt-2 text-xl font-semibold">
+              Backup and restore
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={async () => {
+              const recovery = await recoverBackupRestore();
+              setBackupRecoveryMessage(recovery.message);
+            }}
+            className="focus-ring inline-flex h-10 items-center justify-center rounded-md border border-border px-3 text-sm font-semibold"
+          >
+            Check backup recovery
+          </button>
+        </div>
+        <p className="mt-3 text-sm leading-6 text-muted-foreground">
+          Backup restore checks preserve the current database until the backup manifest and SQLite
+          copy pass validation.
+        </p>
+        {backupRecoveryMessage ? (
+          <p className="mt-3 text-sm font-semibold text-risk">{backupRecoveryMessage}</p>
         ) : null}
       </section>
 

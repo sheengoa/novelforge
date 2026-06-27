@@ -83,6 +83,8 @@ describe("Settings", () => {
 
     expect(await screen.findByText("Provider setup")).toBeTruthy();
     expect(await screen.findByText("Operation history")).toBeTruthy();
+    expect(screen.getByText("Select a novel before exporting.")).toBeTruthy();
+    expect(screen.getByText("Backup and restore")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Run real provider check" })).toBeTruthy();
   });
 
@@ -123,6 +125,18 @@ describe("Settings", () => {
               status: "needs_user_action",
               message:
                 "Set environment variable NOVELFORGE_TEST_KEY and retry provider health check.",
+            }),
+        });
+      }
+
+      if (url === "/api/recovery/backup-restore") {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              action: "backup-restore",
+              status: "ready",
+              message: "Latest restore completed; corrupted backups are rejected before overwrite.",
             }),
         });
       }
@@ -242,5 +256,81 @@ describe("Settings", () => {
     });
     expect(anchorClick).toHaveBeenCalled();
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:novelforge-export");
+
+    fireEvent.click(screen.getByRole("button", { name: "Check backup recovery" }));
+
+    expect(
+      await screen.findByText(
+        "Latest restore completed; corrupted backups are rejected before overwrite.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("shows export errors without hiding recovery controls", async () => {
+    useSessionStore.setState({
+      currentNovelId: "00000000-0000-0000-0000-000000000201",
+      currentNovelName: "Ash Crown",
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((url: string) => {
+        if (url === "/api/diagnostics") {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                total_llm_calls: 0,
+                total_tokens: 0,
+                average_latency_ms: 0,
+                error_count: 0,
+                blocked_call_count: 0,
+                human_intervention_count: 0,
+                blocker_rate_percent: 0,
+                human_intervention_rate_percent: 0,
+                trace_id_count: 0,
+                latency_buckets: [],
+                failure_classes: [],
+                cost_by_novel: [],
+                cost_by_agent: [],
+              }),
+          });
+        }
+
+        if (url === "/api/operations") {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ operations: [] }),
+          });
+        }
+
+        if (url === "/api/novels/00000000-0000-0000-0000-000000000201/export") {
+          return Promise.resolve({
+            ok: false,
+            status: 500,
+            statusText: "Internal Server Error",
+            text: () => Promise.resolve("export failed"),
+          });
+        }
+
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              provider_kind: "mock",
+              base_url: null,
+              model: "mock-three-scenes",
+              api_key_configured: false,
+              allow_local_base_url: false,
+            }),
+        });
+      }),
+    );
+
+    render(<Settings />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Export novel" }));
+
+    expect((await screen.findByRole("alert")).textContent).toContain("Export unavailable");
+    expect(screen.getByText("Backup and restore")).toBeTruthy();
   });
 });

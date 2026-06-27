@@ -85,6 +85,26 @@ describe("Editor", () => {
     });
   });
 
+  it("shows provider timeout recovery guidance", async () => {
+    mockedStartWriteChapter.mockRejectedValue(new Error("provider timeout"));
+
+    render(<Editor />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Submit chapter" }));
+
+    expect(await screen.findByText(/Provider timed out/)).toBeTruthy();
+  });
+
+  it("shows non-JSON provider recovery guidance", async () => {
+    mockedStartWriteChapter.mockRejectedValue(new Error("malformed JSON provider payload"));
+
+    render(<Editor />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Submit chapter" }));
+
+    expect(await screen.findByText(/Model returned non-JSON output/)).toBeTruthy();
+  });
+
   it("shows job recovery controls while a job is running", async () => {
     render(<Editor />);
 

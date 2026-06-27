@@ -115,4 +115,10 @@ test("shows production recovery controls", async ({ page }) => {
   await page.getByRole("button", { name: "Settings" }).click();
   await expect(page.getByText("Provider setup")).toBeVisible();
   await expect(page.getByText("Operation history")).toBeVisible();
+  await expect(page.getByText("Novel archive")).toBeVisible();
+  await expect(page.getByText("Backup and restore")).toBeVisible();
+
+  await page.getByRole("button", { name: "Editor" }).click();
+  await expect(page.getByText("Job and draft recovery")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Retry job" })).toBeVisible();
 });
