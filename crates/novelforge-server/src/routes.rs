@@ -1,11 +1,14 @@
 use axum::{
-    extract::{rejection::JsonRejection, Json as ExtractJson, State},
+    extract::{rejection::JsonRejection, Json as ExtractJson, Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
 };
-use novelforge_core::api::{CurrentReadModel, StartWriteChapterRequest};
-use novelforge_core::ids::JobId;
+use novelforge_core::api::{
+    CreateNovelRequest, CurrentReadModel, ListNovelsResponse, ProviderHealthResponse,
+    ProviderSettingsRequest, SaveSceneDraftRequest, StartWriteChapterRequest,
+};
+use novelforge_core::ids::{JobId, NovelId, SceneId};
 use novelforge_core::models::{AuditSeverity, FinalVerdict, RiskAction};
 use novelforge_engine::{
     demo_runtime::{
@@ -46,12 +49,50 @@ pub struct ReviewResponse {
 
 #[derive(Debug, Serialize)]
 pub struct SettingsResponse {
-    provider_kind: &'static str,
+    provider_kind: String,
+    base_url: Option<String>,
+    model: String,
     api_key_configured: bool,
+    allow_local_base_url: bool,
 }
 
 pub async fn health() -> Json<HealthResponse> {
     Json(HealthResponse { status: "ok" })
+}
+
+pub async fn create_novel(
+    State(state): State<AppState>,
+    ExtractJson(request): ExtractJson<CreateNovelRequest>,
+) -> Response {
+    match novelforge_engine::product_runtime::create_novel(&state.pool, request).await {
+        Ok(response) => (StatusCode::CREATED, Json(response)).into_response(),
+        Err(error) => {
+            tracing::error!(error = %error, "create novel failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    error: "create_novel_failed",
+                }),
+            )
+                .into_response()
+        }
+    }
+}
+
+pub async fn list_novels(State(state): State<AppState>) -> Response {
+    match novelforge_store::novels::list_novels(&state.pool).await {
+        Ok(novels) => (StatusCode::OK, Json(ListNovelsResponse { novels })).into_response(),
+        Err(error) => {
+            tracing::error!(error = %error, "list novels failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    error: "list_novels_failed",
+                }),
+            )
+                .into_response()
+        }
+    }
 }
 
 pub async fn write_chapter(
@@ -101,6 +142,75 @@ pub async fn write_chapter(
     }
 }
 
+pub async fn get_scene_draft(
+    State(state): State<AppState>,
+    Path((_novel_id, scene_id)): Path<(String, String)>,
+) -> Response {
+    let Ok(scene_uuid) = scene_id.parse() else {
+        return bad_request("invalid_scene_id");
+    };
+
+    match novelforge_store::drafts::latest_scene_draft(&state.pool, SceneId(scene_uuid)).await {
+        Ok(Some(draft)) => (StatusCode::OK, Json(draft)).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(ErrorResponse {
+                error: "draft_not_found",
+            }),
+        )
+            .into_response(),
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorResponse {
+                error: "draft_unavailable",
+            }),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn save_scene_draft(
+    State(state): State<AppState>,
+    Path((novel_id, scene_id)): Path<(String, String)>,
+    ExtractJson(request): ExtractJson<SaveSceneDraftRequest>,
+) -> Response {
+    let Ok(novel_uuid) = novel_id.parse() else {
+        return bad_request("invalid_novel_id");
+    };
+    let Ok(scene_uuid) = scene_id.parse() else {
+        return bad_request("invalid_scene_id");
+    };
+
+    match novelforge_store::drafts::save_scene_draft(
+        &state.pool,
+        NovelId(novel_uuid),
+        SceneId(scene_uuid),
+        request.base_revision,
+        request.draft_text,
+    )
+    .await
+    {
+        Ok(response) => (StatusCode::OK, Json(response)).into_response(),
+        Err(error) if error.to_string().contains("draft revision conflict") => (
+            StatusCode::CONFLICT,
+            Json(ErrorResponse {
+                error: "draft_revision_conflict",
+            }),
+        )
+            .into_response(),
+        Err(error) => {
+            tracing::error!(error = %error, "save scene draft failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    error: "save_draft_failed",
+                }),
+            )
+                .into_response()
+        }
+    }
+}
+
 fn bad_request(error: &'static str) -> Response {
     (StatusCode::BAD_REQUEST, Json(ErrorResponse { error })).into_response()
 }
@@ -137,11 +247,99 @@ pub async fn current_read_model(State(state): State<AppState>) -> Response {
     }
 }
 
+pub async fn novel_read_model(
+    State(state): State<AppState>,
+    Path(novel_id): Path<String>,
+) -> Response {
+    let Ok(uuid) = novel_id.parse() else {
+        return bad_request("invalid_novel_id");
+    };
+
+    match novelforge_engine::product_runtime::load_read_model(&state.pool, NovelId(uuid)).await {
+        Ok(Some(read_model)) => (StatusCode::OK, Json(read_model)).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(ErrorResponse {
+                error: "novel_not_found",
+            }),
+        )
+            .into_response(),
+        Err(error) => {
+            tracing::error!(error = %error, "failed to load novel read model");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    error: "read_model_unavailable",
+                }),
+            )
+                .into_response()
+        }
+    }
+}
+
 pub async fn current_review(State(state): State<AppState>) -> Response {
     let read_model = match load_current_read_model_response(&state.pool).await {
         Ok(read_model) => read_model,
         Err(response) => return response,
     };
+    review_response(read_model)
+}
+
+pub async fn novel_review(State(state): State<AppState>, Path(novel_id): Path<String>) -> Response {
+    let Ok(uuid) = novel_id.parse() else {
+        return bad_request("invalid_novel_id");
+    };
+
+    match novelforge_engine::product_runtime::load_read_model(&state.pool, NovelId(uuid)).await {
+        Ok(Some(read_model)) => review_response(read_model),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(ErrorResponse {
+                error: "novel_not_found",
+            }),
+        )
+            .into_response(),
+        Err(error) => {
+            tracing::error!(error = %error, "failed to load novel review");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    error: "review_unavailable",
+                }),
+            )
+                .into_response()
+        }
+    }
+}
+
+pub async fn export_novel(State(state): State<AppState>, Path(novel_id): Path<String>) -> Response {
+    let Ok(uuid) = novel_id.parse() else {
+        return bad_request("invalid_novel_id");
+    };
+
+    match novelforge_engine::product_runtime::export_novel(&state.pool, NovelId(uuid)).await {
+        Ok(Some(export)) => (StatusCode::OK, Json(export)).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(ErrorResponse {
+                error: "novel_not_found",
+            }),
+        )
+            .into_response(),
+        Err(error) => {
+            tracing::error!(error = %error, "failed to export novel");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    error: "export_unavailable",
+                }),
+            )
+                .into_response()
+        }
+    }
+}
+
+fn review_response(read_model: CurrentReadModel) -> Response {
     let verdict = read_model.latest_verdict.as_ref();
     let fatal_findings = verdict
         .map(|verdict| {
@@ -211,11 +409,99 @@ async fn load_current_read_model_response(pool: &SqlitePool) -> Result<CurrentRe
     }
 }
 
-pub async fn settings() -> Json<SettingsResponse> {
-    Json(SettingsResponse {
-        provider_kind: "mock",
-        api_key_configured: false,
+pub async fn settings(State(state): State<AppState>) -> Json<SettingsResponse> {
+    let settings = novelforge_store::settings::load_provider_settings(&state.pool)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(default_provider_settings);
+
+    Json(settings_response(settings))
+}
+
+pub async fn save_provider_settings(
+    State(state): State<AppState>,
+    ExtractJson(request): ExtractJson<ProviderSettingsRequest>,
+) -> Response {
+    let config = novelforge_llm::config::ProviderConfig {
+        provider_kind: request.provider_kind.clone(),
+        base_url: request.base_url.clone(),
+        model: request.model.clone(),
+        api_key_env: request.api_key_env.clone(),
+        allow_local_base_url: request.allow_local_base_url,
+    };
+
+    if let Err(error) = novelforge_llm::config::validate_provider_config(&config) {
+        tracing::warn!(error = %error, "provider settings rejected");
+        return bad_request("invalid_provider_settings");
+    }
+
+    match novelforge_store::settings::save_provider_settings(&state.pool, &request).await {
+        Ok(()) => (StatusCode::OK, Json(settings_response(request))).into_response(),
+        Err(error) => {
+            tracing::error!(error = %error, "save provider settings failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    error: "save_provider_settings_failed",
+                }),
+            )
+                .into_response()
+        }
+    }
+}
+
+pub async fn provider_health(State(state): State<AppState>) -> Json<ProviderHealthResponse> {
+    let settings = novelforge_store::settings::load_provider_settings(&state.pool)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(default_provider_settings);
+
+    Json(ProviderHealthResponse {
+        status: "ok".to_owned(),
+        provider_kind: settings.provider_kind,
+        model: settings.model,
     })
+}
+
+pub async fn diagnostics(State(state): State<AppState>) -> Response {
+    match novelforge_store::telemetry::load_diagnostics(&state.pool).await {
+        Ok(diagnostics) => (StatusCode::OK, Json(diagnostics)).into_response(),
+        Err(error) => {
+            tracing::error!(error = %error, "load diagnostics failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    error: "diagnostics_unavailable",
+                }),
+            )
+                .into_response()
+        }
+    }
+}
+
+fn default_provider_settings() -> ProviderSettingsRequest {
+    ProviderSettingsRequest {
+        provider_kind: "mock".to_owned(),
+        base_url: None,
+        model: "mock-three-scenes".to_owned(),
+        api_key_env: None,
+        allow_local_base_url: false,
+    }
+}
+
+fn settings_response(settings: ProviderSettingsRequest) -> SettingsResponse {
+    SettingsResponse {
+        provider_kind: settings.provider_kind,
+        base_url: settings.base_url,
+        model: settings.model,
+        api_key_configured: settings
+            .api_key_env
+            .as_ref()
+            .is_some_and(|value| !value.trim().is_empty()),
+        allow_local_base_url: settings.allow_local_base_url,
+    }
 }
 
 #[cfg(test)]

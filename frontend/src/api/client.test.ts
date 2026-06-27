@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { getCurrentReview, startWriteChapter } from "./client";
+import {
+  createNovel,
+  exportNovel,
+  getCurrentReview,
+  getDiagnostics,
+  listNovels,
+  startWriteChapter,
+} from "./client";
 
 describe("api client", () => {
   afterEach(() => {
@@ -95,5 +102,115 @@ describe("api client", () => {
     const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(init.headers).not.toHaveProperty("Content-Type");
     expect(init).not.toHaveProperty("body");
+  });
+
+  it("lists novels from the novels endpoint", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({ novels: [] }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(listNovels()).resolves.toEqual({ novels: [] });
+
+    expect(fetchMock).toHaveBeenCalledWith("/api/novels", {
+      method: "GET",
+      headers: expect.objectContaining({
+        Accept: "application/json",
+        "x-novelforge-session": "local-dev-token",
+      }),
+    });
+  });
+
+  it("creates a novel through the novels endpoint", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({
+        novel_id: "00000000-0000-0000-0000-000000000201",
+        title: "Ash Crown",
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await createNovel({
+      title: "Ash Crown",
+      target_reader: "Progression readers",
+      long_term_promise: "A fallen heir rebuilds a flame empire.",
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith("/api/novels", {
+      method: "POST",
+      headers: expect.objectContaining({
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "x-novelforge-session": "local-dev-token",
+      }),
+      body: JSON.stringify({
+        title: "Ash Crown",
+        target_reader: "Progression readers",
+        long_term_promise: "A fallen heir rebuilds a flame empire.",
+      }),
+    });
+  });
+
+  it("loads diagnostics from the diagnostics endpoint", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({
+        total_llm_calls: 2,
+        total_tokens: 40,
+        average_latency_ms: 200,
+        error_count: 1,
+        blocked_call_count: 1,
+        human_intervention_count: 1,
+        blocker_rate_percent: 25,
+        human_intervention_rate_percent: 25,
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(getDiagnostics()).resolves.toEqual({
+      total_llm_calls: 2,
+      total_tokens: 40,
+      average_latency_ms: 200,
+      error_count: 1,
+      blocked_call_count: 1,
+      human_intervention_count: 1,
+      blocker_rate_percent: 25,
+      human_intervention_rate_percent: 25,
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith("/api/diagnostics", {
+      headers: expect.objectContaining({
+        Accept: "application/json",
+        "x-novelforge-session": "local-dev-token",
+      }),
+    });
+  });
+
+  it("exports a novel through the novel export endpoint", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({
+        novel_id: "00000000-0000-0000-0000-000000000201",
+        title: "Ash Crown",
+        chapters: [],
+        audit_records: [],
+        plotlines: [],
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await exportNovel("00000000-0000-0000-0000-000000000201");
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/novels/00000000-0000-0000-0000-000000000201/export",
+      {
+        headers: expect.objectContaining({
+          Accept: "application/json",
+          "x-novelforge-session": "local-dev-token",
+        }),
+      },
+    );
   });
 });

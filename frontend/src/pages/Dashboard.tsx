@@ -43,6 +43,7 @@ function formatStatus(status: string): string {
 }
 
 export function Dashboard() {
+  const currentNovelId = useSessionStore((state) => state.currentNovelId);
   const setCurrentPage = useSessionStore((state) => state.setCurrentPage);
   const [readModel, setReadModel] = useState<CurrentReadModel | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -52,7 +53,7 @@ export function Dashboard() {
 
     async function loadReadModel() {
       try {
-        const current = await getCurrentReadModel();
+        const current = await getCurrentReadModel(currentNovelId);
 
         if (active) {
           setReadModel(current);
@@ -70,7 +71,7 @@ export function Dashboard() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [currentNovelId]);
 
   const fatalFinding = readModel?.latest_verdict?.accepted_findings.find(
     (finding) => finding.severity === "fatal",

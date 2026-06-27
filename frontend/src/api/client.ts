@@ -13,9 +13,42 @@ export type StartWriteChapterResponse = {
   blocked_scene_count: number;
 };
 
+export type CreateNovelRequest = {
+  title: string;
+  target_reader: string;
+  long_term_promise: string;
+};
+
+export type CreateNovelResponse = {
+  novel_id: string;
+  title: string;
+};
+
+export type NovelSummary = {
+  novel_id: string;
+  title: string;
+  genre: string;
+  status: string;
+};
+
+export type ListNovelsResponse = {
+  novels: NovelSummary[];
+};
+
 export type SceneDraftSubmission = {
   scene_id: string | null;
   text: string;
+};
+
+export type SaveSceneDraftRequest = {
+  base_revision: number | null;
+  draft_text: string;
+};
+
+export type SceneDraftResponse = {
+  scene_id: string;
+  revision: number;
+  draft_text: string;
 };
 
 export type StartWriteChapterRequest = {
@@ -25,7 +58,43 @@ export type StartWriteChapterRequest = {
 
 export type SettingsResponse = {
   provider_kind: string;
+  base_url?: string | null;
+  model: string;
   api_key_configured: boolean;
+  allow_local_base_url: boolean;
+};
+
+export type ProviderSettingsRequest = {
+  provider_kind: string;
+  base_url: string | null;
+  model: string;
+  api_key_env: string | null;
+  allow_local_base_url: boolean;
+};
+
+export type ProviderHealthResponse = {
+  status: string;
+  provider_kind: string;
+  model: string;
+};
+
+export type DiagnosticsResponse = {
+  total_llm_calls: number;
+  total_tokens: number;
+  average_latency_ms: number;
+  error_count: number;
+  blocked_call_count: number;
+  human_intervention_count: number;
+  blocker_rate_percent: number;
+  human_intervention_rate_percent: number;
+};
+
+export type NovelExportResponse = {
+  novel_id: string;
+  title: string;
+  chapters: unknown[];
+  audit_records: unknown[];
+  plotlines: unknown[];
 };
 
 export type CurrentReadModel = {
@@ -34,6 +103,9 @@ export type CurrentReadModel = {
   };
   plotlines: Array<{
     name: string;
+    kind?: string;
+    status?: string;
+    reader_forget_risk?: string;
   }>;
   scenes: Array<{
     id: string;
@@ -76,6 +148,14 @@ function apiHeaders(hasJsonBody = false): HeadersInit {
   };
 }
 
+function novelScopedPath(novelId: string | null | undefined, suffix: string, fallback: string): string {
+  if (novelId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(novelId)) {
+    return `/api/novels/${novelId}${suffix}`;
+  }
+
+  return fallback;
+}
+
 async function readError(response: Response, action: string): Promise<Error> {
   let detail = "";
 
@@ -91,8 +171,8 @@ async function readError(response: Response, action: string): Promise<Error> {
   return new Error(`${action}: ${response.status} ${statusText}${suffix}`);
 }
 
-export async function getCurrentReview(): Promise<CurrentReview> {
-  const response = await fetch("/api/review/current", {
+export async function getCurrentReview(novelId?: string | null): Promise<CurrentReview> {
+  const response = await fetch(novelScopedPath(novelId, "/review/current", "/api/review/current"), {
     headers: apiHeaders(),
   });
 
@@ -103,10 +183,42 @@ export async function getCurrentReview(): Promise<CurrentReview> {
   return response.json() as Promise<CurrentReview>;
 }
 
-export async function getCurrentReadModel(): Promise<CurrentReadModel> {
-  const response = await fetch("/api/read-model/current", {
+export async function listNovels(): Promise<ListNovelsResponse> {
+  const response = await fetch("/api/novels", {
+    method: "GET",
     headers: apiHeaders(),
   });
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to fetch novels");
+  }
+
+  return response.json() as Promise<ListNovelsResponse>;
+}
+
+export async function createNovel(
+  request: CreateNovelRequest,
+): Promise<CreateNovelResponse> {
+  const response = await fetch("/api/novels", {
+    method: "POST",
+    headers: apiHeaders(true),
+    body: JSON.stringify(request),
+  });
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to create novel");
+  }
+
+  return response.json() as Promise<CreateNovelResponse>;
+}
+
+export async function getCurrentReadModel(novelId?: string | null): Promise<CurrentReadModel> {
+  const response = await fetch(
+    novelScopedPath(novelId, "/read-model/current", "/api/read-model/current"),
+    {
+    headers: apiHeaders(),
+    },
+  );
 
   if (!response.ok) {
     throw await readError(response, "Failed to fetch current read model");
@@ -131,6 +243,39 @@ export async function startWriteChapter(
   return response.json() as Promise<StartWriteChapterResponse>;
 }
 
+export async function getSceneDraft(
+  novelId: string,
+  sceneId: string,
+): Promise<SceneDraftResponse> {
+  const response = await fetch(`/api/novels/${novelId}/scenes/${sceneId}/draft`, {
+    headers: apiHeaders(),
+  });
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to fetch scene draft");
+  }
+
+  return response.json() as Promise<SceneDraftResponse>;
+}
+
+export async function saveSceneDraft(
+  novelId: string,
+  sceneId: string,
+  request: SaveSceneDraftRequest,
+): Promise<SceneDraftResponse> {
+  const response = await fetch(`/api/novels/${novelId}/scenes/${sceneId}/draft`, {
+    method: "PUT",
+    headers: apiHeaders(true),
+    body: JSON.stringify(request),
+  });
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to save scene draft");
+  }
+
+  return response.json() as Promise<SceneDraftResponse>;
+}
+
 export async function getSettings(): Promise<SettingsResponse> {
   const response = await fetch("/api/settings", {
     headers: apiHeaders(),
@@ -141,4 +286,57 @@ export async function getSettings(): Promise<SettingsResponse> {
   }
 
   return response.json() as Promise<SettingsResponse>;
+}
+
+export async function saveProviderSettings(
+  request: ProviderSettingsRequest,
+): Promise<SettingsResponse> {
+  const response = await fetch("/api/settings/provider", {
+    method: "PUT",
+    headers: apiHeaders(true),
+    body: JSON.stringify(request),
+  });
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to save provider settings");
+  }
+
+  return response.json() as Promise<SettingsResponse>;
+}
+
+export async function checkProviderHealth(): Promise<ProviderHealthResponse> {
+  const response = await fetch("/api/settings/provider/health", {
+    method: "POST",
+    headers: apiHeaders(),
+  });
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to check provider health");
+  }
+
+  return response.json() as Promise<ProviderHealthResponse>;
+}
+
+export async function getDiagnostics(): Promise<DiagnosticsResponse> {
+  const response = await fetch("/api/diagnostics", {
+    headers: apiHeaders(),
+  });
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to fetch diagnostics");
+  }
+
+  return response.json() as Promise<DiagnosticsResponse>;
+}
+
+export async function exportNovel(novelId: string): Promise<NovelExportResponse> {
+  const response = await fetch(`/api/novels/${novelId}/export`, {
+    headers: apiHeaders(),
+  });
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to export novel");
+  }
+
+  return response.json() as Promise<NovelExportResponse>;
 }

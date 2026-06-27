@@ -2,12 +2,14 @@ import { AlertTriangle, ClipboardCheck, FileSearch, ShieldAlert } from "lucide-r
 import { useEffect, useState } from "react";
 
 import { getCurrentReadModel, type CurrentReadModel } from "../api/client";
+import { useSessionStore } from "../stores/sessionStore";
 
 type AuditPanelProps = {
   compact?: boolean;
 };
 
 export function AuditPanel({ compact = false }: AuditPanelProps) {
+  const currentNovelId = useSessionStore((state) => state.currentNovelId);
   const [readModel, setReadModel] = useState<CurrentReadModel | null>(null);
 
   useEffect(() => {
@@ -15,7 +17,7 @@ export function AuditPanel({ compact = false }: AuditPanelProps) {
 
     async function loadAuditEvidence() {
       try {
-        const current = await getCurrentReadModel();
+        const current = await getCurrentReadModel(currentNovelId);
 
         if (active) {
           setReadModel(current);
@@ -32,7 +34,7 @@ export function AuditPanel({ compact = false }: AuditPanelProps) {
     return () => {
       active = false;
     };
-  }, []);
+  }, [currentNovelId]);
 
   const fatalFinding = readModel?.latest_verdict?.accepted_findings.find(
     (finding) => finding.severity === "fatal",

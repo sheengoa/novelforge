@@ -44,6 +44,7 @@ function riskDetailForReview(review: CurrentReview): string {
 }
 
 export function Review() {
+  const currentNovelId = useSessionStore((state) => state.currentNovelId);
   const setCurrentPage = useSessionStore((state) => state.setCurrentPage);
   const [review, setReview] = useState<CurrentReview | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -57,7 +58,7 @@ export function Review() {
       setError(null);
 
       try {
-        const currentReview = await getCurrentReview();
+        const currentReview = await getCurrentReview(currentNovelId);
 
         if (active) {
           setReview(currentReview);
@@ -82,7 +83,7 @@ export function Review() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [currentNovelId]);
 
   const verdict = review ? formatVerdict(review.final_verdict) : "pending";
   const fatalFindings = review?.fatal_findings ?? 0;

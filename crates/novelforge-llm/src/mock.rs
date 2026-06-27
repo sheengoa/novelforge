@@ -1,7 +1,7 @@
 use anyhow::bail;
 use async_trait::async_trait;
 
-use crate::provider::{LlmProvider, LlmRequest, LlmResponse, LlmUsage};
+use crate::provider::{LlmCallStatus, LlmProvider, LlmRequest, LlmResponse, LlmUsage};
 
 const MOCK_THREE_SCENES: &str = include_str!("../fixtures/mock_three_scenes.json");
 
@@ -23,6 +23,10 @@ impl LlmProvider for MockProvider {
                         total_tokens: 1200,
                     },
                     finish_reason: "stop".to_owned(),
+                    latency_ms: 0,
+                    retry_count: 0,
+                    status: LlmCallStatus::Ok,
+                    provider_error_kind: None,
                 })
             }
             operation => bail!("unsupported mock LLM operation: {operation}"),

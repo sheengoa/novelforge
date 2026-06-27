@@ -4,6 +4,8 @@ set -euo pipefail
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cargo test -p novelforge-cli backup_
+cargo test -p novelforge-cli restore_
 
 pushd frontend >/dev/null
 npm run build

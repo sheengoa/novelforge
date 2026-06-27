@@ -1,4 +1,4 @@
-import { render, waitFor } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { useSessionStore } from "../stores/sessionStore";
@@ -15,8 +15,11 @@ const mockedConnectJobEvents = vi.mocked(connectJobEvents);
 describe("App job stream", () => {
   afterEach(() => {
     mockedConnectJobEvents.mockClear();
+    vi.unstubAllGlobals();
     useSessionStore.setState({
       currentPage: "dashboard",
+      currentNovelId: null,
+      currentNovelName: "Ember Ascendant",
       currentTaskId: null,
       websocketStatus: "idle",
       currentJobStep: null,
@@ -41,5 +44,30 @@ describe("App job stream", () => {
         }),
       );
     });
+  });
+
+  it("shows a new novel entry when no novels are loaded", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((url: string) => {
+        if (url === "/api/novels") {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ novels: [] }),
+          });
+        }
+
+        return Promise.resolve({
+          ok: false,
+          status: 404,
+          statusText: "Not Found",
+          text: () => Promise.resolve("missing"),
+        });
+      }),
+    );
+
+    render(<App />);
+
+    expect(await screen.findByRole("button", { name: /new novel/i })).toBeTruthy();
   });
 });

@@ -83,3 +83,29 @@ test("submitted safe draft clears fatal blocker", async ({ page }) => {
   await page.getByText("Review", { exact: true }).click();
   await expect(page.getByText("Final verdict: pass. Fatal findings: 0.")).toBeVisible();
 });
+
+test("creates a novel, edits a draft, and keeps state after reload", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "New novel" }).click();
+  await page.getByLabel("Title").fill("Ash Crown");
+  await page.getByLabel("Target reader").fill("Progression readers");
+  await page
+    .getByLabel("Long-term promise")
+    .fill("A fallen heir rebuilds a flame empire.");
+  await page.getByRole("button", { name: "Create" }).click();
+  await expect(page.getByText("Ash Crown", { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "Editor" }).click();
+  const draft = page.getByLabel("Scene draft");
+  const savedDraft = page.waitForResponse(
+    (response) => response.url().includes("/draft") && response.request().method() === "PUT",
+  );
+  await draft.fill("Lin Chen hides the ember clue from the hall.");
+  await savedDraft;
+  await expect(page.getByText("saved", { exact: true })).toBeVisible();
+
+  await page.reload();
+  await expect(page.getByText("Ash Crown", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Editor" }).click();
+  await expect(page.getByLabel("Scene draft")).toContainText("Lin Chen hides the ember clue");
+});

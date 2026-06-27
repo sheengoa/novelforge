@@ -4,7 +4,7 @@ export type WorkbenchPage = "dashboard" | "plot-lines" | "editor" | "review" | "
 export type WebsocketStatus = "idle" | "connecting" | "connected" | "reconnecting" | "closed";
 
 type SessionState = {
-  currentNovelId: string;
+  currentNovelId: string | null;
   currentNovelName: string;
   currentPage: WorkbenchPage;
   currentTaskId: string | null;
@@ -14,6 +14,7 @@ type SessionState = {
   currentJobStep: string | null;
   riskScore: number;
   riskAction: string | null;
+  setCurrentNovel: (novelId: string | null, novelName: string) => void;
   setCurrentPage: (page: WorkbenchPage) => void;
   setCurrentTaskId: (taskId: string | null) => void;
   setWebsocketStatus: (status: WebsocketStatus) => void;
@@ -23,7 +24,7 @@ type SessionState = {
 };
 
 export const useSessionStore = create<SessionState>((set) => ({
-  currentNovelId: "novel-ember-ascendant",
+  currentNovelId: null,
   currentNovelName: "Ember Ascendant",
   currentPage: "dashboard",
   currentTaskId: null,
@@ -33,6 +34,7 @@ export const useSessionStore = create<SessionState>((set) => ({
   currentJobStep: null,
   riskScore: 0,
   riskAction: null,
+  setCurrentNovel: (currentNovelId, currentNovelName) => set({ currentNovelId, currentNovelName }),
   setCurrentPage: (currentPage) => set({ currentPage }),
   setCurrentTaskId: (currentTaskId) => set({ currentTaskId }),
   setWebsocketStatus: (websocketStatus) => set({ websocketStatus }),

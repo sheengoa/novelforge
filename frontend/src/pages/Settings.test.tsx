@@ -1,12 +1,17 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { useSessionStore } from "../stores/sessionStore";
 import { Settings } from "./Settings";
 
 describe("Settings", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+    useSessionStore.setState({
+      currentNovelId: null,
+      currentNovelName: "Ember Ascendant",
+    });
   });
 
   it("shows credential state unavailable when settings cannot be fetched", async () => {
@@ -25,5 +30,101 @@ describe("Settings", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("Settings unavailable");
     expect(screen.getByText("Credential state unavailable")).toBeTruthy();
     expect(screen.queryByText("No API key is configured for this provider.")).toBeNull();
+  });
+
+  it("shows provider model and can run a health check", async () => {
+    const createObjectURL = vi.fn().mockReturnValue("blob:novelforge-export");
+    const revokeObjectURL = vi.fn();
+    const anchorClick = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+    vi.stubGlobal("URL", {
+      ...URL,
+      createObjectURL,
+      revokeObjectURL,
+    });
+    useSessionStore.setState({
+      currentNovelId: "00000000-0000-0000-0000-000000000201",
+      currentNovelName: "Ash Crown",
+    });
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url === "/api/settings/provider/health") {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              status: "ok",
+              provider_kind: "openai_compatible",
+              model: "nf-test-model",
+            }),
+        });
+      }
+
+      if (url === "/api/diagnostics") {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              total_llm_calls: 2,
+              total_tokens: 40,
+              average_latency_ms: 200,
+              error_count: 1,
+              blocked_call_count: 1,
+              human_intervention_count: 1,
+              blocker_rate_percent: 25,
+              human_intervention_rate_percent: 25,
+            }),
+        });
+      }
+
+      if (url === "/api/novels/00000000-0000-0000-0000-000000000201/export") {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              novel_id: "00000000-0000-0000-0000-000000000201",
+              title: "Ash Crown",
+              chapters: [],
+              audit_records: [],
+              plotlines: [],
+            }),
+        });
+      }
+
+      return Promise.resolve({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            provider_kind: "openai_compatible",
+            base_url: "https://api.example.com/v1",
+            model: "nf-test-model",
+            api_key_configured: true,
+            allow_local_base_url: false,
+          }),
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<Settings />);
+
+    expect(await screen.findByDisplayValue("nf-test-model")).toBeTruthy();
+    expect(await screen.findByText("2 calls")).toBeTruthy();
+    expect(screen.getByText("40 tokens")).toBeTruthy();
+    expect(screen.getByText("200 ms avg")).toBeTruthy();
+    expect(screen.getByText("1 errors")).toBeTruthy();
+    expect(screen.getByText("25% blocked")).toBeTruthy();
+    expect(screen.getByText("25% human")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Check provider" }));
+
+    expect(await screen.findByText("Health: ok")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Export novel" }));
+
+    await waitFor(() => {
+      expect(createObjectURL).toHaveBeenCalled();
+    });
+    expect(anchorClick).toHaveBeenCalled();
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:novelforge-export");
   });
 });

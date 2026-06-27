@@ -1,13 +1,40 @@
 import { useEffect, useState } from "react";
-import { KeyRound, Radio, Settings2, SlidersHorizontal } from "lucide-react";
+import {
+  Activity,
+  Download,
+  KeyRound,
+  Radio,
+  Settings2,
+  SlidersHorizontal,
+} from "lucide-react";
 
-import { getSettings, type SettingsResponse } from "../api/client";
+import {
+  checkProviderHealth,
+  exportNovel,
+  getDiagnostics,
+  getSettings,
+  saveProviderSettings,
+  type DiagnosticsResponse,
+  type SettingsResponse,
+} from "../api/client";
 import { TaskStatusBar } from "../components/TaskStatusBar";
+import { useSessionStore } from "../stores/sessionStore";
 
 export function Settings() {
+  const currentNovelId = useSessionStore((state) => state.currentNovelId);
+  const currentNovelName = useSessionStore((state) => state.currentNovelName);
   const [settings, setSettings] = useState<SettingsResponse | null>(null);
+  const [providerKind, setProviderKind] = useState("mock");
+  const [baseUrl, setBaseUrl] = useState("");
+  const [model, setModel] = useState("mock-three-scenes");
+  const [apiKeyEnv, setApiKeyEnv] = useState("");
+  const [allowLocalBaseUrl, setAllowLocalBaseUrl] = useState(false);
+  const [healthStatus, setHealthStatus] = useState<string | null>(null);
+  const [diagnostics, setDiagnostics] = useState<DiagnosticsResponse | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [diagnosticsError, setDiagnosticsError] = useState<string | null>(null);
+  const [exportStatus, setExportStatus] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -15,12 +42,28 @@ export function Settings() {
     async function loadSettings() {
       setIsLoading(true);
       setError(null);
+      setDiagnosticsError(null);
 
       try {
-        const response = await getSettings();
+        const [response, diagnosticsResponse] = await Promise.all([
+          getSettings(),
+          getDiagnostics().catch((loadError) => {
+            setDiagnosticsError(
+              loadError instanceof Error
+                ? `Diagnostics unavailable: ${loadError.message}`
+                : "Diagnostics unavailable.",
+            );
+            return null;
+          }),
+        ]);
 
         if (active) {
           setSettings(response);
+          setProviderKind(response.provider_kind);
+          setBaseUrl(response.base_url ?? "");
+          setModel(response.model);
+          setAllowLocalBaseUrl(response.allow_local_base_url);
+          setDiagnostics(diagnosticsResponse);
         }
       } catch (loadError) {
         if (active) {
@@ -44,7 +87,6 @@ export function Settings() {
     };
   }, []);
 
-  const providerKind = settings?.provider_kind ?? "unknown";
   const keyConfigured = settings?.api_key_configured ?? false;
   const providerText = error
     ? "Provider state unavailable."
@@ -64,8 +106,28 @@ export function Settings() {
     : isLoading
       ? "Checking credential"
       : keyConfigured
-        ? "Masked credential"
-        : "Not configured";
+      ? "Masked credential"
+      : "Not configured";
+
+  async function handleExportNovel() {
+    if (!currentNovelId) {
+      return;
+    }
+
+    const exported = await exportNovel(currentNovelId);
+    const blob = new Blob([JSON.stringify(exported, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${exported.title || currentNovelName || "novel"}-export.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    setExportStatus("Export ready");
+  }
 
   return (
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
@@ -129,6 +191,167 @@ export function Settings() {
             </span>
           </div>
         </article>
+      </section>
+
+      <section className="workbench-panel rounded-lg p-5 sm:p-6" aria-labelledby="diagnostics-title">
+        <div className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
+          <Activity aria-hidden="true" className="h-4 w-4" />
+          Runtime telemetry
+        </div>
+        <h2 id="diagnostics-title" className="mt-2 text-xl font-semibold">
+          Diagnostics
+        </h2>
+        {diagnosticsError ? (
+          <p className="mt-3 text-sm font-semibold text-blocker">{diagnosticsError}</p>
+        ) : (
+          <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+            {[
+              {
+                label: "LLM calls",
+                value: diagnostics ? `${diagnostics.total_llm_calls} calls` : "Loading",
+              },
+              {
+                label: "Token usage",
+                value: diagnostics ? `${diagnostics.total_tokens} tokens` : "Loading",
+              },
+              {
+                label: "Latency",
+                value: diagnostics ? `${diagnostics.average_latency_ms} ms avg` : "Loading",
+              },
+              {
+                label: "Errors",
+                value: diagnostics ? `${diagnostics.error_count} errors` : "Loading",
+              },
+              {
+                label: "Blocker rate",
+                value: diagnostics ? `${diagnostics.blocker_rate_percent}% blocked` : "Loading",
+              },
+              {
+                label: "Human rate",
+                value: diagnostics
+                  ? `${diagnostics.human_intervention_rate_percent}% human`
+                  : "Loading",
+              },
+            ].map((item) => (
+              <div key={item.label} className="rounded-md border border-border bg-surface-raised p-4">
+                <p className="text-xs font-medium uppercase text-muted-foreground">{item.label}</p>
+                <p className="mt-2 text-lg font-semibold">{item.value}</p>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="workbench-panel rounded-lg p-5 sm:p-6" aria-labelledby="export-title">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <div className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
+              <Download aria-hidden="true" className="h-4 w-4" />
+              Data export
+            </div>
+            <h2 id="export-title" className="mt-2 text-xl font-semibold">
+              Novel archive
+            </h2>
+          </div>
+          <button
+            type="button"
+            disabled={!currentNovelId}
+            onClick={handleExportNovel}
+            className="focus-ring inline-flex h-10 items-center justify-center rounded-md border border-border px-3 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Export novel
+          </button>
+        </div>
+        {exportStatus ? (
+          <p className="mt-3 text-sm font-semibold text-pass">{exportStatus}</p>
+        ) : null}
+      </section>
+
+      <section className="workbench-panel rounded-lg p-5 sm:p-6" aria-labelledby="provider-config-title">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <p className="text-sm font-medium text-muted-foreground">Provider configuration</p>
+            <h2 id="provider-config-title" className="mt-2 text-xl font-semibold">
+              Model routing default
+            </h2>
+          </div>
+          {healthStatus ? (
+            <span className="rounded-full border border-pass/30 bg-pass/10 px-3 py-1 text-xs font-semibold text-pass">
+              Health: {healthStatus}
+            </span>
+          ) : null}
+        </div>
+        <div className="mt-5 grid gap-4 md:grid-cols-2">
+          <label className="grid gap-2 text-sm font-medium">
+            Provider kind
+            <input
+              value={providerKind}
+              onChange={(event) => setProviderKind(event.target.value)}
+              className="focus-ring h-11 rounded-md border border-border bg-background px-3 text-sm"
+            />
+          </label>
+          <label className="grid gap-2 text-sm font-medium">
+            Model
+            <input
+              value={model}
+              onChange={(event) => setModel(event.target.value)}
+              className="focus-ring h-11 rounded-md border border-border bg-background px-3 text-sm"
+            />
+          </label>
+          <label className="grid gap-2 text-sm font-medium">
+            Base URL
+            <input
+              value={baseUrl}
+              onChange={(event) => setBaseUrl(event.target.value)}
+              className="focus-ring h-11 rounded-md border border-border bg-background px-3 text-sm"
+            />
+          </label>
+          <label className="grid gap-2 text-sm font-medium">
+            API key env
+            <input
+              value={apiKeyEnv}
+              onChange={(event) => setApiKeyEnv(event.target.value)}
+              className="focus-ring h-11 rounded-md border border-border bg-background px-3 text-sm"
+            />
+          </label>
+          <label className="flex min-h-11 items-center gap-3 rounded-md border border-border bg-surface-raised px-3 text-sm font-semibold">
+            <input
+              type="checkbox"
+              checked={allowLocalBaseUrl}
+              onChange={(event) => setAllowLocalBaseUrl(event.target.checked)}
+              className="h-4 w-4"
+            />
+            Allow local provider URL
+          </label>
+        </div>
+        <div className="mt-5 flex flex-wrap gap-3">
+          <button
+            type="button"
+            onClick={async () => {
+              const saved = await saveProviderSettings({
+                provider_kind: providerKind,
+                base_url: baseUrl.trim() ? baseUrl.trim() : null,
+                model,
+                api_key_env: apiKeyEnv.trim() ? apiKeyEnv.trim() : null,
+                allow_local_base_url: allowLocalBaseUrl,
+              });
+              setSettings(saved);
+            }}
+            className="focus-ring inline-flex h-10 items-center justify-center rounded-md bg-accent px-3 text-sm font-semibold text-accent-foreground"
+          >
+            Save provider
+          </button>
+          <button
+            type="button"
+            onClick={async () => {
+              const health = await checkProviderHealth();
+              setHealthStatus(health.status);
+            }}
+            className="focus-ring inline-flex h-10 items-center justify-center rounded-md border border-border px-3 text-sm font-semibold"
+          >
+            Check provider
+          </button>
+        </div>
       </section>
     </div>
   );

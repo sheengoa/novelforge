@@ -10,12 +10,16 @@ vi.mock("../api/client", async () => {
 
   return {
     ...actual,
+    getSceneDraft: vi.fn(),
+    saveSceneDraft: vi.fn(),
     startWriteChapter: vi.fn(),
   };
 });
 
-import { startWriteChapter } from "../api/client";
+import { getSceneDraft, saveSceneDraft, startWriteChapter } from "../api/client";
 
+const mockedGetSceneDraft = vi.mocked(getSceneDraft);
+const mockedSaveSceneDraft = vi.mocked(saveSceneDraft);
 const mockedStartWriteChapter = vi.mocked(startWriteChapter);
 
 function resetEditorStore() {
@@ -37,6 +41,9 @@ describe("Editor", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
+    mockedGetSceneDraft.mockReset();
+    mockedSaveSceneDraft.mockReset();
     mockedStartWriteChapter.mockReset();
     resetEditorStore();
     useSessionStore.setState({
@@ -47,6 +54,8 @@ describe("Editor", () => {
       currentJobStep: null,
       riskScore: 0,
       riskAction: null,
+      currentNovelId: null,
+      currentNovelName: "Ember Ascendant",
     });
   });
 
@@ -92,5 +101,43 @@ describe("Editor", () => {
         ],
       });
     });
+  });
+
+  it("autosaves dirty drafts with the current base revision", async () => {
+    vi.useFakeTimers();
+    useSessionStore.setState({
+      currentNovelId: "00000000-0000-0000-0000-000000000201",
+      currentNovelName: "Ash Crown",
+    });
+    mockedGetSceneDraft.mockResolvedValue({
+      scene_id: "00000000-0000-0000-0000-000000000113",
+      revision: 1,
+      draft_text: "loaded draft",
+    });
+    mockedSaveSceneDraft.mockResolvedValue({
+      scene_id: "00000000-0000-0000-0000-000000000113",
+      revision: 2,
+      draft_text: "revised scene",
+    });
+
+    render(<Editor />);
+
+    await Promise.resolve();
+    expect(mockedGetSceneDraft).toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText("Scene draft"), {
+      target: { value: "revised scene" },
+    });
+    await vi.advanceTimersByTimeAsync(900);
+    await Promise.resolve();
+
+    expect(mockedSaveSceneDraft).toHaveBeenCalledWith(
+      "00000000-0000-0000-0000-000000000201",
+      "00000000-0000-0000-0000-000000000113",
+      {
+        base_revision: 1,
+        draft_text: "revised scene",
+      },
+    );
   });
 });

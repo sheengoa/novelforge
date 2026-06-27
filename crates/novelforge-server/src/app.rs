@@ -3,7 +3,7 @@ use axum::{
     http::StatusCode,
     middleware::{self, Next},
     response::Response,
-    routing::{get, post},
+    routing::{get, post, put},
     Router,
 };
 use sqlx::SqlitePool;
@@ -39,10 +39,36 @@ fn app_with_pool_and_token(pool: SqlitePool, session_token: String) -> Router {
         session_token: session_token.clone(),
     };
     let protected = Router::new()
+        .route(
+            "/api/novels",
+            get(routes::list_novels).post(routes::create_novel),
+        )
+        .route(
+            "/api/novels/:novel_id/scenes/:scene_id/draft",
+            get(routes::get_scene_draft).put(routes::save_scene_draft),
+        )
+        .route(
+            "/api/novels/:novel_id/read-model/current",
+            get(routes::novel_read_model),
+        )
+        .route(
+            "/api/novels/:novel_id/review/current",
+            get(routes::novel_review),
+        )
+        .route("/api/novels/:novel_id/export", get(routes::export_novel))
         .route("/api/jobs/write-chapter", post(routes::write_chapter))
         .route("/api/read-model/current", get(routes::current_read_model))
         .route("/api/review/current", get(routes::current_review))
+        .route("/api/diagnostics", get(routes::diagnostics))
         .route("/api/settings", get(routes::settings))
+        .route(
+            "/api/settings/provider",
+            put(routes::save_provider_settings),
+        )
+        .route(
+            "/api/settings/provider/health",
+            post(routes::provider_health),
+        )
         .route_layer(middleware::from_fn_with_state(
             session_token,
             require_session,
@@ -150,6 +176,115 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn provider_settings_rejects_local_url_without_override() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/settings/provider")
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"provider_kind":"openai_compatible","base_url":"http://127.0.0.1:11434/v1","model":"test-model","api_key_env":"NOVELFORGE_TEST_KEY","allow_local_base_url":false}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("settings request should succeed");
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn provider_health_returns_mock_status() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/settings/provider/health")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("health request should succeed");
+
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn diagnostics_route_returns_llm_telemetry_summary() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        novelforge_store::telemetry::record_llm_call(
+            &pool,
+            novelforge_store::telemetry::NewLlmCall {
+                novel_id: None,
+                provider_kind: "mock".to_owned(),
+                model: "writer".to_owned(),
+                operation: "draft".to_owned(),
+                prompt_tokens: 10,
+                completion_tokens: 20,
+                latency_ms: 100,
+                retry_count: 0,
+                status: "ok".to_owned(),
+                error_kind: None,
+            },
+        )
+        .await
+        .unwrap();
+        novelforge_store::telemetry::record_llm_call(
+            &pool,
+            novelforge_store::telemetry::NewLlmCall {
+                novel_id: None,
+                provider_kind: "mock".to_owned(),
+                model: "reviewer".to_owned(),
+                operation: "review".to_owned(),
+                prompt_tokens: 5,
+                completion_tokens: 5,
+                latency_ms: 300,
+                retry_count: 0,
+                status: "blocked".to_owned(),
+                error_kind: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let response = super::app_with_pool(pool)
+            .oneshot(
+                Request::builder()
+                    .uri("/api/diagnostics")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("diagnostics request should succeed");
+
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let json: Value = serde_json::from_slice(&body).expect("body should be JSON");
+
+        assert_eq!(json["total_llm_calls"], 2);
+        assert_eq!(json["total_tokens"], 40);
+        assert_eq!(json["average_latency_ms"], 200);
+        assert_eq!(json["error_count"], 0);
+        assert_eq!(json["blocked_call_count"], 1);
+        assert_eq!(json["human_intervention_count"], 0);
+        assert_eq!(json["blocker_rate_percent"], 50);
+        assert_eq!(json["human_intervention_rate_percent"], 0);
+    }
+
+    #[tokio::test]
     async fn write_chapter_route_returns_scene_counts() {
         let pool = novelforge_store::db::connect_memory().await.unwrap();
 
@@ -174,6 +309,203 @@ mod tests {
 
         assert_eq!(json["accepted_scene_count"], 2);
         assert_eq!(json["blocked_scene_count"], 1);
+    }
+
+    #[tokio::test]
+    async fn creates_and_lists_novels() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool);
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/novels")
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"title":"Ash Crown","target_reader":"Progression readers","long_term_promise":"A fallen heir rebuilds a flame empire."}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("create novel request should succeed");
+
+        assert_eq!(response.status(), StatusCode::CREATED);
+
+        let list_response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/novels")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("list novels request should succeed");
+
+        assert_eq!(list_response.status(), StatusCode::OK);
+
+        let body = to_bytes(list_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let json: Value = serde_json::from_slice(&body).expect("body should be JSON");
+
+        assert_eq!(json["novels"][0]["title"], "Ash Crown");
+    }
+
+    #[tokio::test]
+    async fn current_novel_review_route_returns_created_novel_review() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool);
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/novels")
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"title":"Ash Crown","target_reader":"Progression readers","long_term_promise":"A fallen heir rebuilds a flame empire."}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("create novel request should succeed");
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let created: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let novel_id = created["novel_id"].as_str().expect("novel_id should exist");
+
+        let review_response = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/novels/{novel_id}/review/current"))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("review request should succeed");
+
+        assert_eq!(review_response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn exports_created_novel_payload() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool);
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/novels")
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"title":"Ash Crown","target_reader":"Progression readers","long_term_promise":"A fallen heir rebuilds a flame empire."}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("create novel request should succeed");
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let created: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let novel_id = created["novel_id"].as_str().expect("novel_id should exist");
+
+        let export_response = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/novels/{novel_id}/export"))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("export request should succeed");
+
+        assert_eq!(export_response.status(), StatusCode::OK);
+
+        let body = to_bytes(export_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let json: Value = serde_json::from_slice(&body).expect("body should be JSON");
+
+        assert_eq!(json["title"], "Ash Crown");
+        assert!(!json["chapters"].as_array().unwrap().is_empty());
+        assert!(!json["audit_records"].as_array().unwrap().is_empty());
+        assert!(!json["plotlines"].as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn save_scene_draft_route_rejects_stale_revision() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool);
+
+        let create_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/novels")
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"title":"Ash Crown","target_reader":"Progression readers","long_term_promise":"A fallen heir rebuilds a flame empire."}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("create novel request should succeed");
+        let body = to_bytes(create_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let created: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let novel_id = created["novel_id"].as_str().expect("novel_id should exist");
+        let scene_id = "00000000-0000-0000-0000-000000000113";
+
+        let first_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/novels/{novel_id}/scenes/{scene_id}/draft"))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"base_revision":null,"draft_text":"first draft"}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("save draft request should succeed");
+
+        assert_eq!(first_response.status(), StatusCode::OK);
+
+        let stale_response = app
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/novels/{novel_id}/scenes/{scene_id}/draft"))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"base_revision":0,"draft_text":"stale draft"}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("stale draft request should succeed");
+
+        assert_eq!(stale_response.status(), StatusCode::CONFLICT);
     }
 
     #[tokio::test]

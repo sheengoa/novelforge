@@ -1,7 +1,7 @@
 import { CheckCircle2, CircleDot, FileWarning, LockKeyhole } from "lucide-react";
 import { clsx } from "clsx";
 
-export type SceneStatus = "accepted" | "observed" | "blocked" | "locked";
+export type SceneStatus = "accepted" | "observed" | "blocked" | "locked" | (string & {});
 
 export type SceneBoardScene = {
   id: string;
@@ -66,6 +66,22 @@ const statusMeta = {
   },
 };
 
+function metaForStatus(status: SceneStatus) {
+  if (status === "drafted" || status === "accepted" || status === "published") {
+    return statusMeta.accepted;
+  }
+
+  if (status === "audited" || status === "revising" || status === "blocked") {
+    return statusMeta.blocked;
+  }
+
+  if (status === "planned" || status === "drafting" || status === "observed") {
+    return statusMeta.observed;
+  }
+
+  return statusMeta.locked;
+}
+
 type SceneBoardProps = {
   scenes?: SceneBoardScene[];
   selectedScene?: string;
@@ -91,7 +107,7 @@ export function SceneBoard({
 
       <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         {scenes.map((scene) => {
-          const meta = statusMeta[scene.status];
+          const meta = metaForStatus(scene.status);
           const Icon = meta.icon;
           const selected = scene.id === selectedScene;
           const className = clsx(

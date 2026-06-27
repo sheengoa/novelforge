@@ -346,10 +346,10 @@ fn fixed_demo_audit_verdict_id() -> AuditVerdictId {
 
 pub async fn run_mock_write_chapter(provider: &dyn LlmProvider) -> anyhow::Result<WorkflowResult> {
     let response = provider
-        .complete(LlmRequest {
-            operation: "draft_scenes".to_owned(),
-            prompt: "Draft three xuanhuan progression scenes.".to_owned(),
-        })
+        .complete(LlmRequest::new(
+            "draft_scenes",
+            "Draft three xuanhuan progression scenes.",
+        ))
         .await?;
 
     let payload: serde_json::Value =
@@ -397,7 +397,7 @@ fn scene_text(payload: &serde_json::Value, key: &str) -> anyhow::Result<String> 
 mod tests {
     use super::*;
     use novelforge_llm::mock::MockProvider;
-    use novelforge_llm::provider::{LlmProvider, LlmRequest, LlmResponse, LlmUsage};
+    use novelforge_llm::provider::{LlmCallStatus, LlmProvider, LlmRequest, LlmResponse, LlmUsage};
     use std::future::Future;
     use std::pin::Pin;
 
@@ -424,6 +424,10 @@ mod tests {
                         total_tokens: 2,
                     },
                     finish_reason: "stop".to_owned(),
+                    latency_ms: 0,
+                    retry_count: 0,
+                    status: LlmCallStatus::Ok,
+                    provider_error_kind: None,
                 })
             })
         }

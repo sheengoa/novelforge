@@ -1,10 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ArrowRight, FilePenLine, Save, SendHorizonal } from "lucide-react";
 
 import { ChapterPromisePanel } from "../components/ChapterPromisePanel";
 import { SceneBoard } from "../components/SceneBoard";
 import { TaskStatusBar } from "../components/TaskStatusBar";
-import { startWriteChapter } from "../api/client";
+import { getSceneDraft, saveSceneDraft, startWriteChapter } from "../api/client";
 import { editorScenes, useEditorStore } from "../stores/editorStore";
 import { useSessionStore } from "../stores/sessionStore";
 
@@ -17,13 +17,75 @@ export function Editor() {
   const setDraft = useEditorStore((state) => state.setDraft);
   const setCurrentScene = useEditorStore((state) => state.setCurrentScene);
   const markSaved = useEditorStore((state) => state.markSaved);
+  const currentNovelId = useSessionStore((state) => state.currentNovelId);
   const setCurrentPage = useSessionStore((state) => state.setCurrentPage);
   const setCurrentTaskId = useSessionStore((state) => state.setCurrentTaskId);
   const setJobCounts = useSessionStore((state) => state.setJobCounts);
   const setCurrentJobStep = useSessionStore((state) => state.setCurrentJobStep);
   const setRiskState = useSessionStore((state) => state.setRiskState);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [draftConflict, setDraftConflict] = useState<string | null>(null);
+  const [draftRevision, setDraftRevision] = useState<number | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+
+    async function loadDraft() {
+      if (!currentNovelId) {
+        return;
+      }
+
+      try {
+        const loaded = await getSceneDraft(currentNovelId, currentSceneId);
+
+        if (active) {
+          setDraft(loaded.draft_text);
+          setDraftRevision(loaded.revision);
+          markSaved();
+        }
+      } catch {
+        if (active) {
+          setDraftRevision(null);
+        }
+      }
+    }
+
+    void loadDraft();
+
+    return () => {
+      active = false;
+    };
+  }, [currentNovelId, currentSceneId, markSaved, setDraft]);
+
+  useEffect(() => {
+    if (!currentNovelId || saveState !== "dirty") {
+      return undefined;
+    }
+
+    const timeout = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const saved = await saveSceneDraft(currentNovelId, currentSceneId, {
+            base_revision: draftRevision,
+            draft_text: draft,
+          });
+
+          setDraftConflict(null);
+          setDraftRevision(saved.revision);
+          markSaved();
+        } catch (error) {
+          setDraftConflict(
+            error instanceof Error && error.message.includes("409")
+              ? "Draft changed elsewhere. Reload the scene before saving again."
+              : "Unable to autosave draft.",
+          );
+        }
+      })();
+    }, 800);
+
+    return () => window.clearTimeout(timeout);
+  }, [currentNovelId, currentSceneId, draft, draftRevision, markSaved, saveState]);
 
   async function handleSubmit() {
     setSubmitError(null);
@@ -105,6 +167,15 @@ export function Editor() {
           className="rounded-md border border-blocker/30 bg-blocker/10 p-4 text-sm font-semibold text-blocker"
         >
           {submitError}
+        </div>
+      ) : null}
+
+      {draftConflict ? (
+        <div
+          role="alert"
+          className="rounded-md border border-blocker/30 bg-blocker/10 p-4 text-sm font-semibold text-blocker"
+        >
+          {draftConflict}
         </div>
       ) : null}
 

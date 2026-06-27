@@ -3,13 +3,16 @@ import {
   BookOpenText,
   FilePenLine,
   LayoutDashboard,
+  Plus,
   Settings,
   ShieldAlert,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { clsx } from "clsx";
 
+import { createNovel, listNovels, type NovelSummary } from "../api/client";
 import { useSessionStore, type WorkbenchPage } from "../stores/sessionStore";
 
 type NavigationItem = {
@@ -65,10 +68,83 @@ function NavigationButton({
 }
 
 export function AppShell({ children }: AppShellProps) {
+  const currentNovelId = useSessionStore((state) => state.currentNovelId);
   const currentNovelName = useSessionStore((state) => state.currentNovelName);
   const currentPage = useSessionStore((state) => state.currentPage);
+  const setCurrentNovel = useSessionStore((state) => state.setCurrentNovel);
   const setCurrentPage = useSessionStore((state) => state.setCurrentPage);
+  const [novels, setNovels] = useState<NovelSummary[]>([]);
+  const [isLoadingNovels, setIsLoadingNovels] = useState(true);
+  const [isCreatingNovel, setIsCreatingNovel] = useState(false);
+  const [title, setTitle] = useState("");
+  const [targetReader, setTargetReader] = useState("");
+  const [longTermPromise, setLongTermPromise] = useState("");
   const activeLabel = navigationItems.find((item) => item.page === currentPage)?.label ?? "Dashboard";
+
+  useEffect(() => {
+    let active = true;
+
+    async function loadNovels() {
+      setIsLoadingNovels(true);
+
+      try {
+        const response = await listNovels();
+
+        if (!active) {
+          return;
+        }
+
+        setNovels(response.novels);
+
+        const selectedNovel = response.novels.find((novel) => novel.novel_id === currentNovelId);
+
+        if (response.novels.length > 0 && !selectedNovel) {
+          const [firstNovel] = response.novels;
+          setCurrentNovel(firstNovel.novel_id, firstNovel.title);
+        }
+      } catch {
+        if (active) {
+          setNovels([]);
+        }
+      } finally {
+        if (active) {
+          setIsLoadingNovels(false);
+        }
+      }
+    }
+
+    void loadNovels();
+
+    return () => {
+      active = false;
+    };
+  }, [currentNovelId, setCurrentNovel]);
+
+  async function handleCreateNovel(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+
+    const created = await createNovel({
+      title: title.trim(),
+      target_reader: targetReader.trim(),
+      long_term_promise: longTermPromise.trim(),
+    });
+    const nextNovel = {
+      novel_id: created.novel_id,
+      title: created.title,
+      genre: "xuanhuan",
+      status: "drafting",
+    };
+
+    setNovels((current) => [nextNovel, ...current]);
+    setCurrentNovel(created.novel_id, created.title);
+    setIsCreatingNovel(false);
+    setTitle("");
+    setTargetReader("");
+    setLongTermPromise("");
+  }
+
+  const showNewNovelEntry = !isLoadingNovels && novels.length === 0;
+  const currentNovelLabel = currentNovelName || "No novel selected";
 
   return (
     <div className="min-h-dvh bg-background text-foreground">
@@ -98,6 +174,17 @@ export function AppShell({ children }: AppShellProps) {
             />
           ))}
         </nav>
+        <div className="border-t border-border p-4">
+          <button
+            type="button"
+            aria-label="New novel"
+            title="New novel"
+            onClick={() => setIsCreatingNovel(true)}
+            className="focus-ring flex h-11 w-11 items-center justify-center rounded-md border border-border bg-surface-raised text-muted-foreground transition hover:border-accent hover:text-foreground"
+          >
+            <Plus aria-hidden="true" className="h-5 w-5" />
+          </button>
+        </div>
       </aside>
 
       <header className="sticky top-0 z-20 border-b border-border bg-surface/95 backdrop-blur md:hidden">
@@ -109,10 +196,20 @@ export function AppShell({ children }: AppShellProps) {
             <div className="min-w-0">
               <p className="truncate text-sm font-semibold">NovelForge</p>
               <p className="truncate text-xs text-muted-foreground">
-                {currentNovelName} - {activeLabel}
+                {currentNovelLabel} - {activeLabel}
               </p>
             </div>
           </div>
+          {showNewNovelEntry ? (
+            <button
+              type="button"
+              onClick={() => setIsCreatingNovel(true)}
+              className="focus-ring inline-flex h-10 items-center justify-center gap-2 rounded-md border border-border bg-surface-raised px-3 text-sm font-semibold"
+            >
+              <Plus aria-hidden="true" className="h-4 w-4" />
+              New novel
+            </button>
+          ) : null}
         </div>
         <nav aria-label="Primary" className="grid grid-cols-5 gap-2 px-4 pb-3">
           {navigationItems.map((item) => (
@@ -128,8 +225,82 @@ export function AppShell({ children }: AppShellProps) {
       </header>
 
       <main id="main-content" className="min-w-0 md:pl-20">
+        {showNewNovelEntry ? (
+          <div className="border-b border-border bg-surface px-4 py-3 md:hidden">
+            <button
+              type="button"
+              onClick={() => setIsCreatingNovel(true)}
+              className="focus-ring inline-flex h-10 items-center justify-center gap-2 rounded-md border border-border bg-surface-raised px-3 text-sm font-semibold"
+            >
+              <Plus aria-hidden="true" className="h-4 w-4" />
+              New novel
+            </button>
+          </div>
+        ) : null}
         {children}
       </main>
+
+      {isCreatingNovel ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="new-novel-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-4 backdrop-blur"
+        >
+          <form
+            onSubmit={handleCreateNovel}
+            className="w-full max-w-md rounded-lg border border-border bg-surface p-5 shadow-panel"
+          >
+            <h2 id="new-novel-title" className="text-xl font-semibold">
+              New novel
+            </h2>
+            <div className="mt-5 grid gap-4">
+              <label className="grid gap-2 text-sm font-medium">
+                Title
+                <input
+                  value={title}
+                  onChange={(event) => setTitle(event.target.value)}
+                  className="focus-ring h-11 rounded-md border border-border bg-background px-3 text-sm"
+                  required
+                />
+              </label>
+              <label className="grid gap-2 text-sm font-medium">
+                Target reader
+                <input
+                  value={targetReader}
+                  onChange={(event) => setTargetReader(event.target.value)}
+                  className="focus-ring h-11 rounded-md border border-border bg-background px-3 text-sm"
+                  required
+                />
+              </label>
+              <label className="grid gap-2 text-sm font-medium">
+                Long-term promise
+                <textarea
+                  value={longTermPromise}
+                  onChange={(event) => setLongTermPromise(event.target.value)}
+                  className="focus-ring min-h-24 rounded-md border border-border bg-background px-3 py-2 text-sm"
+                  required
+                />
+              </label>
+            </div>
+            <div className="mt-5 flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setIsCreatingNovel(false)}
+                className="focus-ring inline-flex h-10 items-center justify-center rounded-md border border-border px-3 text-sm font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="focus-ring inline-flex h-10 items-center justify-center rounded-md bg-accent px-3 text-sm font-semibold text-accent-foreground"
+              >
+                Create
+              </button>
+            </div>
+          </form>
+        </div>
+      ) : null}
     </div>
   );
 }

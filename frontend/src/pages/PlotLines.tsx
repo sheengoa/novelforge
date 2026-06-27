@@ -1,27 +1,58 @@
 import { GitBranch, ListChecks, Milestone } from "lucide-react";
+import { useEffect, useState } from "react";
 
+import { getCurrentReadModel, type CurrentReadModel } from "../api/client";
 import { SceneBoard } from "../components/SceneBoard";
 import { TaskStatusBar } from "../components/TaskStatusBar";
+import { useSessionStore } from "../stores/sessionStore";
 
-const plotLines = [
-  {
-    title: "Outer sect pressure",
-    status: "Active",
-    detail: "Council pressure escalates while Mei tries to keep the furnace debt private.",
-  },
-  {
-    title: "Ember debt",
-    status: "Blocked by evidence",
-    detail: "The debt can be named, but the sealed vein cannot be confirmed yet.",
-  },
-  {
-    title: "Rival oath",
-    status: "Deferred",
-    detail: "Rival sect witnesses the oath and waits for the arbitration outcome.",
-  },
-];
+function formatValue(value: string | undefined): string {
+  if (!value) {
+    return "Active";
+  }
+
+  return value.replace(/_/g, " ");
+}
 
 export function PlotLines() {
+  const currentNovelId = useSessionStore((state) => state.currentNovelId);
+  const [readModel, setReadModel] = useState<CurrentReadModel | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+
+    async function loadPlotLines() {
+      try {
+        const current = await getCurrentReadModel(currentNovelId);
+
+        if (active) {
+          setReadModel(current);
+          setLoadError(null);
+        }
+      } catch (error) {
+        if (active) {
+          setLoadError(error instanceof Error ? error.message : "Plot lines unavailable");
+        }
+      }
+    }
+
+    void loadPlotLines();
+
+    return () => {
+      active = false;
+    };
+  }, [currentNovelId]);
+
+  const plotLines = readModel?.plotlines ?? [];
+  const scenes =
+    readModel?.scenes.map((scene, index) => ({
+      id: scene.id,
+      title: `Scene ${index + 1}`,
+      status: scene.status,
+      summary: scene.purpose,
+    })) ?? [];
+
   return (
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
       <TaskStatusBar />
@@ -38,23 +69,33 @@ export function PlotLines() {
       </section>
 
       <section className="grid gap-4 lg:grid-cols-3" aria-label="Story line list">
+        {loadError ? (
+          <div
+            role="alert"
+            className="rounded-md border border-blocker/30 bg-blocker/10 p-4 text-sm font-semibold text-blocker"
+          >
+            {loadError}
+          </div>
+        ) : null}
         {plotLines.map((line) => (
-          <article key={line.title} className="workbench-panel min-h-44 rounded-lg p-5">
+          <article key={line.name} className="workbench-panel min-h-44 rounded-lg p-5">
             <div className="flex items-start justify-between gap-3">
               <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-border bg-surface-raised">
                 <Milestone aria-hidden="true" className="h-5 w-5 text-accent" />
               </div>
               <span className="rounded-full border border-border bg-surface-raised px-3 py-1 text-xs font-semibold text-muted-foreground">
-                {line.status}
+                {formatValue(line.status)}
               </span>
             </div>
-            <h2 className="mt-5 text-lg font-semibold">{line.title}</h2>
-            <p className="mt-3 text-sm leading-6 text-muted-foreground">{line.detail}</p>
+            <h2 className="mt-5 text-lg font-semibold">{line.name}</h2>
+            <p className="mt-3 text-sm leading-6 text-muted-foreground">
+              {formatValue(line.kind)} line, forget risk {formatValue(line.reader_forget_risk)}.
+            </p>
           </article>
         ))}
       </section>
 
-      <SceneBoard />
+      <SceneBoard scenes={scenes} selectedScene={scenes[0]?.id} />
 
       <section className="workbench-panel rounded-lg p-5 sm:p-6">
         <div className="flex items-center gap-2 text-sm font-medium text-muted-foreground">

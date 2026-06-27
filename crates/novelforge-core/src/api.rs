@@ -11,6 +11,25 @@ pub struct CreateNovelRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CreateNovelResponse {
+    pub novel_id: NovelId,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct NovelSummary {
+    pub novel_id: NovelId,
+    pub title: String,
+    pub genre: GenreId,
+    pub status: NovelStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ListNovelsResponse {
+    pub novels: Vec<NovelSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CurrentReadModel {
     pub novel: Novel,
     pub author_intent: AuthorIntent,
@@ -39,6 +58,69 @@ pub struct SceneDraftSubmission {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct StartWriteChapterResponse {
     pub job_id: JobId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SaveSceneDraftRequest {
+    pub base_revision: Option<u64>,
+    pub draft_text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SceneDraftResponse {
+    pub scene_id: SceneId,
+    pub revision: u64,
+    pub draft_text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProviderSettingsRequest {
+    pub provider_kind: String,
+    pub base_url: Option<String>,
+    pub model: String,
+    pub api_key_env: Option<String>,
+    pub allow_local_base_url: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProviderHealthResponse {
+    pub status: String,
+    pub provider_kind: String,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProviderRouteRequest {
+    pub agent_kind: String,
+    pub provider_id: String,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct DiagnosticsResponse {
+    pub total_llm_calls: u64,
+    pub total_tokens: u64,
+    pub average_latency_ms: u64,
+    pub error_count: u64,
+    pub blocked_call_count: u64,
+    pub human_intervention_count: u64,
+    pub blocker_rate_percent: u64,
+    pub human_intervention_rate_percent: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct NovelExportResponse {
+    pub novel_id: NovelId,
+    pub title: String,
+    pub chapters: Vec<ExportedChapter>,
+    pub audit_records: Vec<AuditVerdict>,
+    pub plotlines: Vec<PlotLine>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ExportedChapter {
+    pub chapter_id: ChapterId,
+    pub scenes: Vec<Scene>,
 }
 
 #[cfg(test)]
@@ -70,5 +152,35 @@ mod tests {
         );
         assert_eq!(round_trip.scene_drafts.len(), 1);
         assert_eq!(round_trip.scene_drafts[0].scene_id, None);
+    }
+
+    #[test]
+    fn create_novel_response_round_trips() {
+        let response = CreateNovelResponse {
+            novel_id: NovelId::new(),
+            title: "Ash Crown".to_owned(),
+        };
+
+        let json = serde_json::to_value(&response).unwrap();
+        assert_eq!(json["title"], "Ash Crown");
+
+        let round_trip: CreateNovelResponse = serde_json::from_value(json).unwrap();
+        assert_eq!(round_trip.title, "Ash Crown");
+    }
+
+    #[test]
+    fn scene_draft_response_round_trips() {
+        let response = SceneDraftResponse {
+            scene_id: SceneId::new(),
+            revision: 2,
+            draft_text: "Lin Chen hides the ember clue.".to_owned(),
+        };
+
+        let json = serde_json::to_value(&response).unwrap();
+        assert_eq!(json["revision"], 2);
+
+        let round_trip: SceneDraftResponse = serde_json::from_value(json).unwrap();
+        assert_eq!(round_trip.revision, 2);
+        assert_eq!(round_trip.draft_text, "Lin Chen hides the ember clue.");
     }
 }

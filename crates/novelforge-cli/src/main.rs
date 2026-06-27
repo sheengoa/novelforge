@@ -1,3 +1,8 @@
+use std::{
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
 const DEFAULT_DATABASE_URL: &str = "sqlite:.novelforge/novelforge.sqlite";
 
 #[tokio::main]
@@ -11,6 +16,13 @@ async fn main() -> anyhow::Result<()> {
 }
 
 async fn handle_command(command: Option<&str>, database_url: &str) -> anyhow::Result<String> {
+    if let Some(path) = command.and_then(|value| value.strip_prefix("backup:")) {
+        return run_backup(database_url, path).await;
+    }
+    if let Some(path) = command.and_then(|value| value.strip_prefix("restore:")) {
+        return run_restore(database_url, path).await;
+    }
+
     match command.unwrap_or("doctor") {
         "doctor" => Ok(run_doctor(database_url).await.render()),
         "demo-seed" => {
@@ -29,6 +41,119 @@ async fn handle_command(command: Option<&str>, database_url: &str) -> anyhow::Re
             Ok("Demo reset complete".to_owned())
         }
         name => anyhow::bail!("unknown command: {name}"),
+    }
+}
+
+async fn run_backup(database_url: &str, output_path: &str) -> anyhow::Result<String> {
+    let source_path = sqlite_file_path(database_url)?;
+    let output_dir = Path::new(output_path);
+    std::fs::create_dir_all(output_dir)?;
+
+    std::fs::copy(&source_path, output_dir.join("database.sqlite"))?;
+    write_manifest(output_dir, database_url)?;
+    write_redacted_config(output_dir)?;
+    write_events_jsonl(database_url, output_dir).await?;
+
+    Ok(format!("Backup complete: {}", output_dir.display()))
+}
+
+async fn run_restore(database_url: &str, backup_path: &str) -> anyhow::Result<String> {
+    let target_path = sqlite_file_path(database_url)?;
+    let backup_dir = Path::new(backup_path);
+    let manifest_path = backup_dir.join("manifest.json");
+    let database_path = backup_dir.join("database.sqlite");
+
+    if !manifest_path.exists() {
+        anyhow::bail!("restore requires manifest.json");
+    }
+    if !database_path.exists() {
+        anyhow::bail!("restore requires database.sqlite");
+    }
+
+    if let Some(parent) = target_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::copy(database_path, &target_path)?;
+
+    let pool = novelforge_store::db::connect(database_url).await?;
+    pool.close().await;
+
+    Ok(format!("Restore complete: {}", target_path.display()))
+}
+
+fn sqlite_file_path(database_url: &str) -> anyhow::Result<PathBuf> {
+    let path = database_url
+        .strip_prefix("sqlite:")
+        .ok_or_else(|| anyhow::anyhow!("backup only supports sqlite:<path> database URLs"))?;
+
+    if path == ":memory:" || path.trim().is_empty() {
+        anyhow::bail!("backup requires a file-backed SQLite database");
+    }
+
+    Ok(PathBuf::from(path))
+}
+
+fn write_manifest(output_dir: &Path, database_url: &str) -> anyhow::Result<()> {
+    let created_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)?
+        .as_secs()
+        .to_string();
+    let manifest = serde_json::json!({
+        "schema_version": 1,
+        "created_at": created_at,
+        "database_url_redacted": redact_database_url(database_url),
+    });
+
+    std::fs::write(
+        output_dir.join("manifest.json"),
+        serde_json::to_string_pretty(&manifest)?,
+    )?;
+
+    Ok(())
+}
+
+fn write_redacted_config(output_dir: &Path) -> anyhow::Result<()> {
+    std::fs::write(
+        output_dir.join("config.redacted.toml"),
+        "provider = \"redacted\"\napi_key = \"redacted\"\n",
+    )?;
+    Ok(())
+}
+
+async fn write_events_jsonl(database_url: &str, output_dir: &Path) -> anyhow::Result<()> {
+    let pool = novelforge_store::db::connect(database_url).await?;
+    let rows = sqlx::query_as::<_, (i64, String, String, String)>(
+        r#"
+        SELECT sequence, event_type, payload_json, created_at
+        FROM event_store
+        ORDER BY sequence
+        "#,
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    let mut output = String::new();
+    for (sequence, event_type, payload_json, created_at) in rows {
+        let payload: serde_json::Value = serde_json::from_str(&payload_json)?;
+        let line = serde_json::json!({
+            "sequence": sequence,
+            "event_type": event_type,
+            "payload": payload,
+            "created_at": created_at,
+        });
+        output.push_str(&serde_json::to_string(&line)?);
+        output.push('\n');
+    }
+
+    std::fs::write(output_dir.join("events.jsonl"), output)?;
+    Ok(())
+}
+
+fn redact_database_url(database_url: &str) -> String {
+    if database_url.starts_with("sqlite:") {
+        "sqlite:<redacted>".to_owned()
+    } else {
+        "<redacted>".to_owned()
     }
 }
 
@@ -173,6 +298,60 @@ mod tests {
                 .await
                 .unwrap()
                 .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn backup_writes_manifest_and_database_copy() {
+        let database_url = test_database_url("backup");
+        handle_command(Some("demo-seed"), &database_url)
+            .await
+            .unwrap();
+        let output_dir =
+            std::env::temp_dir().join(format!("novelforge-backup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&output_dir);
+        let command = format!("backup:{}", output_dir.display());
+
+        let output = handle_command(Some(&command), &database_url).await.unwrap();
+
+        assert!(output.contains("Backup complete"));
+        assert!(output_dir.join("manifest.json").exists());
+        assert!(output_dir.join("database.sqlite").exists());
+    }
+
+    #[tokio::test]
+    async fn restore_copies_backup_database_and_runs_migrations() {
+        let database_url = test_database_url("restore-source");
+        handle_command(Some("demo-seed"), &database_url)
+            .await
+            .unwrap();
+        let output_dir =
+            std::env::temp_dir().join(format!("novelforge-restore-backup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&output_dir);
+        handle_command(
+            Some(&format!("backup:{}", output_dir.display())),
+            &database_url,
+        )
+        .await
+        .unwrap();
+
+        let restore_database_url = test_database_url("restore-target");
+        let output = handle_command(
+            Some(&format!("restore:{}", output_dir.display())),
+            &restore_database_url,
+        )
+        .await
+        .unwrap();
+
+        assert!(output.contains("Restore complete"));
+        let pool = novelforge_store::db::connect(&restore_database_url)
+            .await
+            .unwrap();
+        assert!(
+            novelforge_engine::demo_runtime::load_or_rebuild_demo_read_model(&pool)
+                .await
+                .unwrap()
+                .is_some()
         );
     }
 
