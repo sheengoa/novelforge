@@ -33,7 +33,7 @@ export function Editor() {
       const result = await startWriteChapter({
         scene_drafts: [
           {
-            scene_id: null,
+            scene_id: currentSceneId,
             text: draft,
           },
         ],

@@ -83,7 +83,12 @@ describe("Editor", () => {
 
     await waitFor(() => {
       expect(mockedStartWriteChapter).toHaveBeenCalledWith({
-        scene_drafts: [{ scene_id: null, text: "Lin Chen hides the ember clue." }],
+        scene_drafts: [
+          {
+            scene_id: "00000000-0000-0000-0000-000000000113",
+            text: "Lin Chen hides the ember clue.",
+          },
+        ],
       });
     });
   });
