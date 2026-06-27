@@ -274,7 +274,7 @@ async fn persist_configured_write_chapter(pool: &SqlitePool) -> anyhow::Result<W
         pool,
         AgentKind::Writer,
         "draft_scenes",
-        "Draft three xuanhuan progression scenes.",
+        writer_provider_prompt(),
     )
     .await?;
     let telemetry_operation = request.operation.clone();
@@ -926,6 +926,13 @@ fn settings_response(settings: ProviderSettingsRequest) -> SettingsResponse {
     }
 }
 
+fn writer_provider_prompt() -> &'static str {
+    r#"Draft three xuanhuan progression scenes.
+Return only compact JSON with this exact shape:
+{"scene_1":"...","scene_2":"...","scene_3":"..."}
+Each value must be a non-empty scene paragraph. Do not wrap the JSON in markdown."#
+}
+
 #[cfg(test)]
 mod tests {
     use axum::body::to_bytes;
@@ -948,5 +955,14 @@ mod tests {
 
         assert_eq!(json, serde_json::json!({ "error": "write_chapter_failed" }));
         assert!(!body_text.contains("sk-test-internal"));
+    }
+
+    #[test]
+    fn writer_provider_prompt_requires_scene_json_contract() {
+        let prompt = writer_provider_prompt();
+        assert!(prompt.contains("\"scene_1\""));
+        assert!(prompt.contains("\"scene_2\""));
+        assert!(prompt.contains("\"scene_3\""));
+        assert!(prompt.contains("Return only compact JSON"));
     }
 }
