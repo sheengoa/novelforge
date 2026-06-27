@@ -1,7 +1,10 @@
 //! LLM call telemetry storage.
 
 use anyhow::Result;
-use novelforge_core::{api::DiagnosticsResponse, ids::NovelId};
+use novelforge_core::{
+    api::{CostSummary, DiagnosticsResponse, FailureClassSummary, LatencyBucketSummary},
+    ids::NovelId,
+};
 use sqlx::SqlitePool;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -38,9 +41,10 @@ pub async fn record_llm_call(pool: &SqlitePool, call: NewLlmCall) -> Result<()> 
             retry_count,
             status,
             error_kind,
+            trace_id,
             created_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         "#,
     )
     .bind(Uuid::now_v7().to_string())
@@ -55,6 +59,7 @@ pub async fn record_llm_call(pool: &SqlitePool, call: NewLlmCall) -> Result<()> 
     .bind(call.retry_count as i64)
     .bind(call.status)
     .bind(call.error_kind)
+    .bind(Uuid::now_v7().to_string())
     .bind(now)
     .execute(pool)
     .await?;
@@ -88,6 +93,10 @@ pub async fn load_diagnostics(pool: &SqlitePool) -> Result<DiagnosticsResponse> 
     .await?;
     let blocker_rate_percent = percent(blocked_call_count, total_llm_calls);
     let human_intervention_rate_percent = percent(human_intervention_count, total_llm_calls);
+    let trace_id_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(NULLIF(trace_id, '')) FROM llm_call_telemetry")
+            .fetch_one(pool)
+            .await?;
 
     Ok(DiagnosticsResponse {
         total_llm_calls: total_llm_calls as u64,
@@ -98,7 +107,121 @@ pub async fn load_diagnostics(pool: &SqlitePool) -> Result<DiagnosticsResponse> 
         human_intervention_count: human_intervention_count as u64,
         blocker_rate_percent,
         human_intervention_rate_percent,
+        trace_id_count: trace_id_count as u64,
+        latency_buckets: load_latency_buckets(pool).await?,
+        failure_classes: load_failure_classes(pool).await?,
+        cost_by_novel: load_cost_by_novel(pool).await?,
+        cost_by_agent: load_cost_by_agent(pool).await?,
     })
+}
+
+async fn load_latency_buckets(pool: &SqlitePool) -> Result<Vec<LatencyBucketSummary>> {
+    let rows = sqlx::query_as::<_, (String, i64)>(
+        r#"
+        SELECT
+            CASE
+                WHEN latency_ms < 1000 THEN 'lt_1s'
+                WHEN latency_ms < 5000 THEN '1s_to_5s'
+                ELSE 'gte_5s'
+            END AS bucket,
+            COUNT(*) AS call_count
+        FROM llm_call_telemetry
+        GROUP BY bucket
+        "#,
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let mut buckets = rows
+        .into_iter()
+        .map(|(bucket, call_count)| LatencyBucketSummary {
+            bucket,
+            call_count: call_count as u64,
+        })
+        .collect::<Vec<_>>();
+    buckets.sort_by_key(|summary| latency_bucket_order(&summary.bucket));
+
+    Ok(buckets)
+}
+
+async fn load_failure_classes(pool: &SqlitePool) -> Result<Vec<FailureClassSummary>> {
+    let rows = sqlx::query_as::<_, (String, i64)>(
+        r#"
+        SELECT COALESCE(error_kind, 'unknown_error') AS error_kind, COUNT(*) AS call_count
+        FROM llm_call_telemetry
+        WHERE status = 'error' OR error_kind IS NOT NULL
+        GROUP BY COALESCE(error_kind, 'unknown_error')
+        ORDER BY call_count DESC, error_kind ASC
+        "#,
+    )
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|(error_kind, call_count)| FailureClassSummary {
+            error_kind,
+            call_count: call_count as u64,
+        })
+        .collect())
+}
+
+async fn load_cost_by_novel(pool: &SqlitePool) -> Result<Vec<CostSummary>> {
+    load_cost_summary(
+        pool,
+        r#"
+        SELECT COALESCE(novel_id, 'unscoped') AS scope,
+            COUNT(*) AS total_calls,
+            SUM(total_tokens) AS total_tokens
+        FROM llm_call_telemetry
+        GROUP BY COALESCE(novel_id, 'unscoped')
+        ORDER BY total_tokens DESC, scope ASC
+        "#,
+    )
+    .await
+}
+
+async fn load_cost_by_agent(pool: &SqlitePool) -> Result<Vec<CostSummary>> {
+    load_cost_summary(
+        pool,
+        r#"
+        SELECT
+            CASE
+                WHEN instr(operation, ':') > 0
+                    THEN substr(operation, 1, instr(operation, ':') - 1)
+                ELSE operation
+            END AS scope,
+            COUNT(*) AS total_calls,
+            SUM(total_tokens) AS total_tokens
+        FROM llm_call_telemetry
+        GROUP BY scope
+        ORDER BY total_tokens DESC, scope ASC
+        "#,
+    )
+    .await
+}
+
+async fn load_cost_summary(pool: &SqlitePool, query: &str) -> Result<Vec<CostSummary>> {
+    let rows = sqlx::query_as::<_, (String, i64, Option<i64>)>(query)
+        .fetch_all(pool)
+        .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|(scope, total_calls, total_tokens)| CostSummary {
+            scope,
+            total_calls: total_calls as u64,
+            total_tokens: total_tokens.unwrap_or(0) as u64,
+        })
+        .collect())
+}
+
+fn latency_bucket_order(bucket: &str) -> u8 {
+    match bucket {
+        "lt_1s" => 0,
+        "1s_to_5s" => 1,
+        _ => 2,
+    }
 }
 
 fn percent(count: i64, total: i64) -> u64 {
@@ -125,7 +248,7 @@ mod tests {
                 novel_id: Some(novel_id),
                 provider_kind: "mock".to_owned(),
                 model: "writer".to_owned(),
-                operation: "draft".to_owned(),
+                operation: "writer:draft".to_owned(),
                 prompt_tokens: 10,
                 completion_tokens: 20,
                 latency_ms: 100,
@@ -142,7 +265,7 @@ mod tests {
                 novel_id: Some(novel_id),
                 provider_kind: "mock".to_owned(),
                 model: "auditor".to_owned(),
-                operation: "audit".to_owned(),
+                operation: "auditor:audit".to_owned(),
                 prompt_tokens: 5,
                 completion_tokens: 5,
                 latency_ms: 300,
@@ -159,7 +282,7 @@ mod tests {
                 novel_id: Some(novel_id),
                 provider_kind: "mock".to_owned(),
                 model: "reviewer".to_owned(),
-                operation: "review".to_owned(),
+                operation: "reviewer:review".to_owned(),
                 prompt_tokens: 4,
                 completion_tokens: 6,
                 latency_ms: 100,
@@ -176,7 +299,7 @@ mod tests {
                 novel_id: Some(novel_id),
                 provider_kind: "mock".to_owned(),
                 model: "reviewer".to_owned(),
-                operation: "review".to_owned(),
+                operation: "reviewer:review".to_owned(),
                 prompt_tokens: 7,
                 completion_tokens: 3,
                 latency_ms: 300,
@@ -197,5 +320,16 @@ mod tests {
         assert_eq!(diagnostics.human_intervention_count, 1);
         assert_eq!(diagnostics.blocker_rate_percent, 25);
         assert_eq!(diagnostics.human_intervention_rate_percent, 25);
+        assert_eq!(diagnostics.trace_id_count, 4);
+        assert_eq!(diagnostics.latency_buckets[0].bucket, "lt_1s");
+        assert_eq!(diagnostics.latency_buckets[0].call_count, 4);
+        assert_eq!(diagnostics.failure_classes[0].error_kind, "timeout");
+        assert_eq!(diagnostics.failure_classes[0].call_count, 1);
+        assert_eq!(diagnostics.cost_by_novel[0].scope, novel_id.0.to_string());
+        assert_eq!(diagnostics.cost_by_novel[0].total_tokens, 60);
+        assert_eq!(diagnostics.cost_by_agent[0].scope, "writer");
+        assert_eq!(diagnostics.cost_by_agent[0].total_tokens, 30);
+        assert_eq!(diagnostics.cost_by_agent[1].scope, "reviewer");
+        assert_eq!(diagnostics.cost_by_agent[1].total_tokens, 20);
     }
 }

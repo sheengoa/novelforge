@@ -49,6 +49,11 @@ describe("Settings", () => {
                 human_intervention_count: 0,
                 blocker_rate_percent: 0,
                 human_intervention_rate_percent: 0,
+                trace_id_count: 0,
+                latency_buckets: [],
+                failure_classes: [],
+                cost_by_novel: [],
+                cost_by_agent: [],
               }),
           });
         }
@@ -135,6 +140,20 @@ describe("Settings", () => {
               human_intervention_count: 1,
               blocker_rate_percent: 25,
               human_intervention_rate_percent: 25,
+              trace_id_count: 2,
+              latency_buckets: [{ bucket: "lt_1s", call_count: 2 }],
+              failure_classes: [{ error_kind: "timeout", call_count: 1 }],
+              cost_by_novel: [
+                {
+                  scope: "00000000-0000-0000-0000-000000000201",
+                  total_calls: 2,
+                  total_tokens: 40,
+                },
+              ],
+              cost_by_agent: [
+                { scope: "writer", total_calls: 1, total_tokens: 30 },
+                { scope: "reviewer", total_calls: 1, total_tokens: 10 },
+              ],
             }),
         });
       }
@@ -193,6 +212,13 @@ describe("Settings", () => {
     expect(screen.getByText("1 errors")).toBeTruthy();
     expect(screen.getByText("25% blocked")).toBeTruthy();
     expect(screen.getByText("25% human")).toBeTruthy();
+    expect(screen.getByText("2 traces")).toBeTruthy();
+    expect(screen.getByText("lt_1s: 2")).toBeTruthy();
+    expect(screen.getByText("timeout: 1")).toBeTruthy();
+    expect(screen.getByText("writer: 30 tokens, reviewer: 10 tokens")).toBeTruthy();
+    expect(
+      screen.getByText("00000000-0000-0000-0000-000000000201: 40 tokens"),
+    ).toBeTruthy();
     expect(screen.getByText("Operation history")).toBeTruthy();
     expect(screen.getByText("backup")).toBeTruthy();
     expect(screen.getByText("backup created")).toBeTruthy();

@@ -106,6 +106,30 @@ pub struct DiagnosticsResponse {
     pub human_intervention_count: u64,
     pub blocker_rate_percent: u64,
     pub human_intervention_rate_percent: u64,
+    pub trace_id_count: u64,
+    pub latency_buckets: Vec<LatencyBucketSummary>,
+    pub failure_classes: Vec<FailureClassSummary>,
+    pub cost_by_novel: Vec<CostSummary>,
+    pub cost_by_agent: Vec<CostSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct LatencyBucketSummary {
+    pub bucket: String,
+    pub call_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct FailureClassSummary {
+    pub error_kind: String,
+    pub call_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CostSummary {
+    pub scope: String,
+    pub total_calls: u64,
+    pub total_tokens: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

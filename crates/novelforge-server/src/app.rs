@@ -513,7 +513,7 @@ mod tests {
                 novel_id: None,
                 provider_kind: "mock".to_owned(),
                 model: "writer".to_owned(),
-                operation: "draft".to_owned(),
+                operation: "writer:draft".to_owned(),
                 prompt_tokens: 10,
                 completion_tokens: 20,
                 latency_ms: 100,
@@ -530,7 +530,7 @@ mod tests {
                 novel_id: None,
                 provider_kind: "mock".to_owned(),
                 model: "reviewer".to_owned(),
-                operation: "review".to_owned(),
+                operation: "reviewer:review".to_owned(),
                 prompt_tokens: 5,
                 completion_tokens: 5,
                 latency_ms: 300,
@@ -568,6 +568,11 @@ mod tests {
         assert_eq!(json["human_intervention_count"], 0);
         assert_eq!(json["blocker_rate_percent"], 50);
         assert_eq!(json["human_intervention_rate_percent"], 0);
+        assert_eq!(json["trace_id_count"], 2);
+        assert_eq!(json["latency_buckets"][0]["bucket"], "lt_1s");
+        assert_eq!(json["latency_buckets"][0]["call_count"], 2);
+        assert_eq!(json["cost_by_agent"][0]["scope"], "writer");
+        assert_eq!(json["cost_by_agent"][0]["total_tokens"], 30);
     }
 
     #[tokio::test]

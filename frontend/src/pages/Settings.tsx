@@ -263,6 +263,10 @@ export function Settings() {
                   ? `${diagnostics.human_intervention_rate_percent}% human`
                   : "Loading",
               },
+              {
+                label: "Trace IDs",
+                value: diagnostics ? `${diagnostics.trace_id_count ?? 0} traces` : "Loading",
+              },
             ].map((item) => (
               <div key={item.label} className="rounded-md border border-border bg-surface-raised p-4">
                 <p className="text-xs font-medium uppercase text-muted-foreground">{item.label}</p>
@@ -271,6 +275,50 @@ export function Settings() {
             ))}
           </div>
         )}
+        {diagnostics && !diagnosticsError ? (
+          <div className="mt-5 grid gap-3 lg:grid-cols-3">
+            <div className="rounded-md border border-border bg-surface-raised p-4">
+              <p className="text-xs font-medium uppercase text-muted-foreground">
+                Latency buckets
+              </p>
+              <p className="mt-2 text-sm leading-6">
+                {(diagnostics.latency_buckets ?? [])
+                  .map((bucket) => `${bucket.bucket}: ${bucket.call_count}`)
+                  .join(", ") || "No latency samples"}
+              </p>
+            </div>
+            <div className="rounded-md border border-border bg-surface-raised p-4">
+              <p className="text-xs font-medium uppercase text-muted-foreground">
+                Failure classes
+              </p>
+              <p className="mt-2 text-sm leading-6">
+                {(diagnostics.failure_classes ?? [])
+                  .map((failure) => `${failure.error_kind}: ${failure.call_count}`)
+                  .join(", ") || "No failures"}
+              </p>
+            </div>
+            <div className="rounded-md border border-border bg-surface-raised p-4">
+              <p className="text-xs font-medium uppercase text-muted-foreground">
+                Cost by Agent
+              </p>
+              <p className="mt-2 text-sm leading-6">
+                {(diagnostics.cost_by_agent ?? [])
+                  .map((cost) => `${cost.scope}: ${cost.total_tokens} tokens`)
+                  .join(", ") || "No Agent cost"}
+              </p>
+            </div>
+            <div className="rounded-md border border-border bg-surface-raised p-4 lg:col-span-3">
+              <p className="text-xs font-medium uppercase text-muted-foreground">
+                Cost by novel
+              </p>
+              <p className="mt-2 text-sm leading-6">
+                {(diagnostics.cost_by_novel ?? [])
+                  .map((cost) => `${cost.scope}: ${cost.total_tokens} tokens`)
+                  .join(", ") || "No novel cost"}
+              </p>
+            </div>
+          </div>
+        ) : null}
       </section>
 
       <section className="workbench-panel rounded-lg p-5 sm:p-6" aria-labelledby="operations-title">

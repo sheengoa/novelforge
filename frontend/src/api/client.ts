@@ -87,6 +87,27 @@ export type DiagnosticsResponse = {
   human_intervention_count: number;
   blocker_rate_percent: number;
   human_intervention_rate_percent: number;
+  trace_id_count: number;
+  latency_buckets: LatencyBucketSummary[];
+  failure_classes: FailureClassSummary[];
+  cost_by_novel: CostSummary[];
+  cost_by_agent: CostSummary[];
+};
+
+export type LatencyBucketSummary = {
+  bucket: string;
+  call_count: number;
+};
+
+export type FailureClassSummary = {
+  error_kind: string;
+  call_count: number;
+};
+
+export type CostSummary = {
+  scope: string;
+  total_calls: number;
+  total_tokens: number;
 };
 
 export type OperationHistoryItem = {
