@@ -46,6 +46,7 @@ export function Settings() {
   const [recoveryMessage, setRecoveryMessage] = useState<string | null>(null);
   const [backupRecoveryMessage, setBackupRecoveryMessage] = useState<string | null>(null);
   const [realProviderCheckMessage, setRealProviderCheckMessage] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -162,16 +163,82 @@ export function Settings() {
   }
 
   async function handleProviderHealthCheck() {
-    const health = await checkProviderHealth();
-    setHealthStatus(health.status);
+    try {
+      setActionError(null);
+      const health = await checkProviderHealth();
+      setHealthStatus(health.status);
+    } catch (error) {
+      setActionError(
+        error instanceof Error
+          ? `Provider health failed: ${error.message}`
+          : "Provider health failed.",
+      );
+    }
   }
 
   async function handleRealProviderCheck() {
-    const health = await checkProviderHealth();
-    setHealthStatus(health.status);
-    setRealProviderCheckMessage(
-      health.status === "ok" ? "Real provider check passed" : "Real provider check failed",
-    );
+    try {
+      setActionError(null);
+      const health = await checkProviderHealth();
+      setHealthStatus(health.status);
+      setRealProviderCheckMessage(
+        health.status === "ok" ? "Real provider check passed" : "Real provider check failed",
+      );
+    } catch (error) {
+      setActionError(
+        error instanceof Error
+          ? `Real provider check failed: ${error.message}`
+          : "Real provider check failed.",
+      );
+    }
+  }
+
+  async function handleSaveProviderSettings() {
+    try {
+      setActionError(null);
+      const saved = await saveProviderSettings({
+        provider_kind: providerKind,
+        base_url: baseUrl.trim() ? baseUrl.trim() : null,
+        model,
+        api_key_env: apiKeyEnv.trim() ? apiKeyEnv.trim() : null,
+        allow_local_base_url: allowLocalBaseUrl,
+      });
+      setSettings(saved);
+    } catch (error) {
+      setActionError(
+        error instanceof Error
+          ? `Provider save failed: ${error.message}`
+          : "Provider save failed.",
+      );
+    }
+  }
+
+  async function handleProviderRecovery() {
+    try {
+      setActionError(null);
+      const recovery = await recoverProviderConfig();
+      setRecoveryMessage(recovery.message);
+    } catch (error) {
+      setActionError(
+        error instanceof Error
+          ? `Provider recovery failed: ${error.message}`
+          : "Provider recovery failed.",
+      );
+    }
+  }
+
+  async function handleBackupRecovery() {
+    try {
+      setActionError(null);
+      const recovery = await recoverBackupRestore();
+      setBackupRecoveryMessage(recovery.message);
+    } catch (error) {
+      setActionError(
+        error instanceof Error
+          ? `Backup recovery failed: ${error.message}`
+          : "Backup recovery failed.",
+      );
+    }
   }
 
   return (
@@ -195,6 +262,15 @@ export function Settings() {
           className="rounded-md border border-blocker/30 bg-blocker/10 p-4 text-sm font-semibold text-blocker"
         >
           {error}
+        </div>
+      ) : null}
+
+      {actionError ? (
+        <div
+          role="alert"
+          className="rounded-md border border-blocker/30 bg-blocker/10 p-4 text-sm font-semibold text-blocker"
+        >
+          {actionError}
         </div>
       ) : null}
 
@@ -411,10 +487,7 @@ export function Settings() {
           </div>
           <button
             type="button"
-            onClick={async () => {
-              const recovery = await recoverBackupRestore();
-              setBackupRecoveryMessage(recovery.message);
-            }}
+            onClick={handleBackupRecovery}
             className="focus-ring inline-flex h-10 items-center justify-center rounded-md border border-border px-3 text-sm font-semibold"
           >
             Check backup recovery
@@ -489,16 +562,7 @@ export function Settings() {
         <div className="mt-5 flex flex-wrap gap-3">
           <button
             type="button"
-            onClick={async () => {
-              const saved = await saveProviderSettings({
-                provider_kind: providerKind,
-                base_url: baseUrl.trim() ? baseUrl.trim() : null,
-                model,
-                api_key_env: apiKeyEnv.trim() ? apiKeyEnv.trim() : null,
-                allow_local_base_url: allowLocalBaseUrl,
-              });
-              setSettings(saved);
-            }}
+            onClick={handleSaveProviderSettings}
             className="focus-ring inline-flex h-10 items-center justify-center rounded-md bg-accent px-3 text-sm font-semibold text-accent-foreground"
           >
             Save provider
@@ -519,10 +583,7 @@ export function Settings() {
           </button>
           <button
             type="button"
-            onClick={async () => {
-              const recovery = await recoverProviderConfig();
-              setRecoveryMessage(recovery.message);
-            }}
+            onClick={handleProviderRecovery}
             className="focus-ring inline-flex h-10 items-center justify-center rounded-md border border-border px-3 text-sm font-semibold"
           >
             Check recovery

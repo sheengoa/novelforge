@@ -167,6 +167,70 @@ describe("Settings", () => {
     });
   });
 
+  it("shows action errors when provider save fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((url: string) => {
+        if (url === "/api/diagnostics") {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                total_llm_calls: 0,
+                total_tokens: 0,
+                average_latency_ms: 0,
+                error_count: 0,
+                blocked_call_count: 0,
+                human_intervention_count: 0,
+                blocker_rate_percent: 0,
+                human_intervention_rate_percent: 0,
+                trace_id_count: 0,
+                latency_buckets: [],
+                failure_classes: [],
+                cost_by_novel: [],
+                cost_by_agent: [],
+              }),
+          });
+        }
+
+        if (url === "/api/operations") {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ operations: [] }),
+          });
+        }
+
+        if (url === "/api/settings/provider") {
+          return Promise.resolve({
+            ok: false,
+            status: 400,
+            statusText: "Bad Request",
+            text: () => Promise.resolve("invalid_provider_settings"),
+          });
+        }
+
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              provider_kind: "openai_compatible",
+              base_url: "http://127.0.0.1:11434/v1",
+              model: "writer",
+              api_key_env: "NOVELFORGE_REAL_PROVIDER_API_KEY",
+              api_key_configured: true,
+              allow_local_base_url: false,
+            }),
+        });
+      }),
+    );
+
+    render(<Settings />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Save provider" }));
+
+    expect((await screen.findByRole("alert")).textContent).toContain("Provider save failed");
+  });
+
   it("shows provider model and can run a health check", async () => {
     const createObjectURL = vi.fn().mockReturnValue("blob:novelforge-export");
     const revokeObjectURL = vi.fn();
