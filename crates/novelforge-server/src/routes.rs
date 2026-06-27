@@ -6,7 +6,8 @@ use axum::{
 };
 use novelforge_core::api::{
     CreateNovelRequest, CurrentReadModel, ListNovelsResponse, ProviderHealthResponse,
-    ProviderSettingsRequest, SaveSceneDraftRequest, StartWriteChapterRequest,
+    ProviderSettingsRequest, RecoveryActionResponse, SaveSceneDraftRequest,
+    StartWriteChapterRequest,
 };
 use novelforge_core::ids::{JobId, NovelId, SceneId};
 use novelforge_core::models::{AuditSeverity, FinalVerdict, RiskAction};
@@ -658,6 +659,68 @@ pub async fn diagnostics(State(state): State<AppState>) -> Response {
                 .into_response()
         }
     }
+}
+
+pub async fn recover_provider_config(State(state): State<AppState>) -> Response {
+    let settings = match novelforge_store::settings::load_provider_settings(&state.pool).await {
+        Ok(Some(settings)) => settings,
+        Ok(None) => default_provider_settings(),
+        Err(error) => {
+            tracing::error!(error = %error, "failed to load provider recovery settings");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    error: "recovery_unavailable",
+                }),
+            )
+                .into_response();
+        }
+    };
+
+    let response = match settings
+        .api_key_env
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+    {
+        Some(env_name) if std::env::var(env_name).is_err() => RecoveryActionResponse {
+            action: "provider-config".to_owned(),
+            status: "needs_user_action".to_owned(),
+            message: format!(
+                "Set environment variable {env_name} and retry provider health check."
+            ),
+        },
+        _ => RecoveryActionResponse {
+            action: "provider-config".to_owned(),
+            status: "ok".to_owned(),
+            message: "Provider configuration is ready.".to_owned(),
+        },
+    };
+
+    (StatusCode::OK, Json(response)).into_response()
+}
+
+pub async fn recover_draft_conflict() -> Response {
+    (
+        StatusCode::OK,
+        Json(RecoveryActionResponse {
+            action: "draft-conflict".to_owned(),
+            status: "needs_user_action".to_owned(),
+            message: "Reload scene or keep local copy before saving again.".to_owned(),
+        }),
+    )
+        .into_response()
+}
+
+pub async fn recover_backup_restore() -> Response {
+    (
+        StatusCode::OK,
+        Json(RecoveryActionResponse {
+            action: "backup-restore".to_owned(),
+            status: "not_available".to_owned(),
+            message: "Operation history is not available yet.".to_owned(),
+        }),
+    )
+        .into_response()
 }
 
 fn default_provider_settings() -> ProviderSettingsRequest {

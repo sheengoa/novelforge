@@ -60,6 +60,19 @@ describe("Settings", () => {
         });
       }
 
+      if (url === "/api/recovery/provider-config") {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              action: "provider-config",
+              status: "needs_user_action",
+              message:
+                "Set environment variable NOVELFORGE_TEST_KEY and retry provider health check.",
+            }),
+        });
+      }
+
       if (url === "/api/diagnostics") {
         return Promise.resolve({
           ok: true,
@@ -118,6 +131,14 @@ describe("Settings", () => {
     fireEvent.click(screen.getByRole("button", { name: "Check provider" }));
 
     expect(await screen.findByText("Health: ok")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Check recovery" }));
+
+    expect(
+      await screen.findByText(
+        "Set environment variable NOVELFORGE_TEST_KEY and retry provider health check.",
+      ),
+    ).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Export novel" }));
 

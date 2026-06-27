@@ -68,6 +68,18 @@ fn app_with_pool_and_token(pool: SqlitePool, session_token: String) -> Router {
             get(routes::current_quality_report),
         )
         .route("/api/diagnostics", get(routes::diagnostics))
+        .route(
+            "/api/recovery/provider-config",
+            post(routes::recover_provider_config),
+        )
+        .route(
+            "/api/recovery/draft-conflict",
+            post(routes::recover_draft_conflict),
+        )
+        .route(
+            "/api/recovery/backup-restore",
+            post(routes::recover_backup_restore),
+        )
         .route("/api/settings", get(routes::settings))
         .route(
             "/api/settings/provider",
@@ -224,6 +236,74 @@ mod tests {
             .expect("health request should succeed");
 
         assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn recovery_provider_config_reports_missing_api_key_env() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        novelforge_store::settings::save_provider_settings(
+            &pool,
+            &novelforge_core::api::ProviderSettingsRequest {
+                provider_kind: "openai_compatible".to_owned(),
+                base_url: Some("https://api.example.com/v1".to_owned()),
+                model: "writer-model".to_owned(),
+                api_key_env: Some("NOVELFORGE_MISSING_TEST_KEY".to_owned()),
+                allow_local_base_url: false,
+            },
+        )
+        .await
+        .unwrap();
+        let app = super::app_with_pool(pool);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/recovery/provider-config")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["action"], "provider-config");
+        assert_eq!(json["status"], "needs_user_action");
+        assert_eq!(
+            json["message"],
+            "Set environment variable NOVELFORGE_MISSING_TEST_KEY and retry provider health check."
+        );
+    }
+
+    #[tokio::test]
+    async fn recovery_draft_conflict_returns_editor_actions() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/recovery/draft-conflict")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["action"], "draft-conflict");
+        assert_eq!(json["status"], "needs_user_action");
+        assert_eq!(
+            json["message"],
+            "Reload scene or keep local copy before saving again."
+        );
     }
 
     #[tokio::test]

@@ -13,6 +13,7 @@ import {
   exportNovel,
   getDiagnostics,
   getSettings,
+  recoverProviderConfig,
   saveProviderSettings,
   type DiagnosticsResponse,
   type SettingsResponse,
@@ -35,6 +36,7 @@ export function Settings() {
   const [error, setError] = useState<string | null>(null);
   const [diagnosticsError, setDiagnosticsError] = useState<string | null>(null);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
+  const [recoveryMessage, setRecoveryMessage] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -351,7 +353,20 @@ export function Settings() {
           >
             Check provider
           </button>
+          <button
+            type="button"
+            onClick={async () => {
+              const recovery = await recoverProviderConfig();
+              setRecoveryMessage(recovery.message);
+            }}
+            className="focus-ring inline-flex h-10 items-center justify-center rounded-md border border-border px-3 text-sm font-semibold"
+          >
+            Check recovery
+          </button>
         </div>
+        {recoveryMessage ? (
+          <p className="mt-3 text-sm font-semibold text-risk">{recoveryMessage}</p>
+        ) : null}
       </section>
     </div>
   );

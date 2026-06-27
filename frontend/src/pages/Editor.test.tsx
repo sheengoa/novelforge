@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { editorScenes, useEditorStore } from "../stores/editorStore";
@@ -11,14 +11,21 @@ vi.mock("../api/client", async () => {
   return {
     ...actual,
     getSceneDraft: vi.fn(),
+    recoverDraftConflict: vi.fn(),
     saveSceneDraft: vi.fn(),
     startWriteChapter: vi.fn(),
   };
 });
 
-import { getSceneDraft, saveSceneDraft, startWriteChapter } from "../api/client";
+import {
+  getSceneDraft,
+  recoverDraftConflict,
+  saveSceneDraft,
+  startWriteChapter,
+} from "../api/client";
 
 const mockedGetSceneDraft = vi.mocked(getSceneDraft);
+const mockedRecoverDraftConflict = vi.mocked(recoverDraftConflict);
 const mockedSaveSceneDraft = vi.mocked(saveSceneDraft);
 const mockedStartWriteChapter = vi.mocked(startWriteChapter);
 
@@ -43,6 +50,7 @@ describe("Editor", () => {
   afterEach(() => {
     vi.useRealTimers();
     mockedGetSceneDraft.mockReset();
+    mockedRecoverDraftConflict.mockReset();
     mockedSaveSceneDraft.mockReset();
     mockedStartWriteChapter.mockReset();
     resetEditorStore();
@@ -139,5 +147,46 @@ describe("Editor", () => {
         draft_text: "revised scene",
       },
     );
+  });
+
+  it("shows draft conflict recovery actions", async () => {
+    vi.useFakeTimers();
+    useSessionStore.setState({
+      currentNovelId: "00000000-0000-0000-0000-000000000201",
+      currentNovelName: "Ash Crown",
+    });
+    mockedGetSceneDraft.mockResolvedValue({
+      scene_id: "00000000-0000-0000-0000-000000000113",
+      revision: 1,
+      draft_text: "loaded draft",
+    });
+    mockedSaveSceneDraft.mockRejectedValue(new Error("409 Conflict"));
+    mockedRecoverDraftConflict.mockResolvedValue({
+      action: "draft-conflict",
+      status: "needs_user_action",
+      message: "Reload scene or keep local copy before saving again.",
+    });
+
+    render(<Editor />);
+
+    await act(async () => {
+      await Promise.resolve();
+      fireEvent.change(screen.getByLabelText("Scene draft"), {
+        target: { value: "conflicting scene" },
+      });
+      await vi.advanceTimersByTimeAsync(900);
+      await Promise.resolve();
+    });
+    vi.useRealTimers();
+
+    expect(await screen.findByRole("button", { name: "Reload scene" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Keep local copy" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Keep local copy" }));
+
+    await waitFor(() => {
+      expect(mockedRecoverDraftConflict).toHaveBeenCalled();
+    });
+    expect(await screen.findByText("Reload scene or keep local copy before saving again.")).toBeTruthy();
   });
 });

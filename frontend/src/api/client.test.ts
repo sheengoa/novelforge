@@ -4,9 +4,11 @@ import {
   createNovel,
   exportNovel,
   getCurrentReview,
-  getQualityReport,
   getDiagnostics,
+  getQualityReport,
   listNovels,
+  recoverDraftConflict,
+  recoverProviderConfig,
   startWriteChapter,
 } from "./client";
 
@@ -79,6 +81,56 @@ describe("api client", () => {
     });
 
     expect(fetchMock).toHaveBeenCalledWith("/api/quality-report/current", {
+      headers: expect.objectContaining({
+        Accept: "application/json",
+        "x-novelforge-session": "local-dev-token",
+      }),
+    });
+  });
+
+  it("posts provider recovery checks", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({
+        action: "provider-config",
+        status: "needs_user_action",
+        message: "Set environment variable NOVELFORGE_TEST_KEY and retry provider health check.",
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(recoverProviderConfig()).resolves.toMatchObject({
+      action: "provider-config",
+      status: "needs_user_action",
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith("/api/recovery/provider-config", {
+      method: "POST",
+      headers: expect.objectContaining({
+        Accept: "application/json",
+        "x-novelforge-session": "local-dev-token",
+      }),
+    });
+  });
+
+  it("posts draft conflict recovery checks", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({
+        action: "draft-conflict",
+        status: "needs_user_action",
+        message: "Reload scene or keep local copy before saving again.",
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(recoverDraftConflict()).resolves.toMatchObject({
+      action: "draft-conflict",
+      status: "needs_user_action",
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith("/api/recovery/draft-conflict", {
+      method: "POST",
       headers: expect.objectContaining({
         Accept: "application/json",
         "x-novelforge-session": "local-dev-token",

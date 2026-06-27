@@ -105,6 +105,12 @@ export type QualityExplanation = {
   suggested_action: string;
 };
 
+export type RecoveryActionResponse = {
+  action: string;
+  status: string;
+  message: string;
+};
+
 export type NovelExportResponse = {
   novel_id: string;
   title: string;
@@ -358,6 +364,43 @@ export async function getDiagnostics(): Promise<DiagnosticsResponse> {
   }
 
   return response.json() as Promise<DiagnosticsResponse>;
+}
+
+async function postRecoveryAction(
+  path: string,
+  action: string,
+): Promise<RecoveryActionResponse> {
+  const response = await fetch(path, {
+    method: "POST",
+    headers: apiHeaders(),
+  });
+
+  if (!response.ok) {
+    throw await readError(response, action);
+  }
+
+  return response.json() as Promise<RecoveryActionResponse>;
+}
+
+export async function recoverProviderConfig(): Promise<RecoveryActionResponse> {
+  return postRecoveryAction(
+    "/api/recovery/provider-config",
+    "Failed to check provider recovery",
+  );
+}
+
+export async function recoverDraftConflict(): Promise<RecoveryActionResponse> {
+  return postRecoveryAction(
+    "/api/recovery/draft-conflict",
+    "Failed to check draft recovery",
+  );
+}
+
+export async function recoverBackupRestore(): Promise<RecoveryActionResponse> {
+  return postRecoveryAction(
+    "/api/recovery/backup-restore",
+    "Failed to check backup recovery",
+  );
 }
 
 export async function exportNovel(novelId: string): Promise<NovelExportResponse> {

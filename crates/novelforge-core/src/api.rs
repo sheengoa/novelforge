@@ -127,6 +127,13 @@ pub struct QualityExplanation {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RecoveryActionResponse {
+    pub action: String,
+    pub status: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct NovelExportResponse {
     pub novel_id: NovelId,
     pub title: String,

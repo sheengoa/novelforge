@@ -4,7 +4,12 @@ import { ArrowRight, FilePenLine, Save, SendHorizonal } from "lucide-react";
 import { ChapterPromisePanel } from "../components/ChapterPromisePanel";
 import { SceneBoard } from "../components/SceneBoard";
 import { TaskStatusBar } from "../components/TaskStatusBar";
-import { getSceneDraft, saveSceneDraft, startWriteChapter } from "../api/client";
+import {
+  getSceneDraft,
+  recoverDraftConflict,
+  saveSceneDraft,
+  startWriteChapter,
+} from "../api/client";
 import { editorScenes, useEditorStore } from "../stores/editorStore";
 import { useSessionStore } from "../stores/sessionStore";
 
@@ -25,6 +30,7 @@ export function Editor() {
   const setRiskState = useSessionStore((state) => state.setRiskState);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [draftConflict, setDraftConflict] = useState<string | null>(null);
+  const [draftRecoveryMessage, setDraftRecoveryMessage] = useState<string | null>(null);
   const [draftRevision, setDraftRevision] = useState<number | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -117,6 +123,24 @@ export function Editor() {
     }
   }
 
+  async function handleReloadScene() {
+    if (!currentNovelId) {
+      return;
+    }
+
+    const loaded = await getSceneDraft(currentNovelId, currentSceneId);
+    setDraft(loaded.draft_text);
+    setDraftRevision(loaded.revision);
+    setDraftConflict(null);
+    setDraftRecoveryMessage(null);
+    markSaved();
+  }
+
+  async function handleKeepLocalCopy() {
+    const recovery = await recoverDraftConflict();
+    setDraftRecoveryMessage(recovery.message);
+  }
+
   return (
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
       <TaskStatusBar />
@@ -175,7 +199,24 @@ export function Editor() {
           role="alert"
           className="rounded-md border border-blocker/30 bg-blocker/10 p-4 text-sm font-semibold text-blocker"
         >
-          {draftConflict}
+          <p>{draftConflict}</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={handleReloadScene}
+              className="focus-ring inline-flex h-9 items-center justify-center rounded-md border border-blocker/30 bg-surface px-3 text-sm font-semibold text-foreground"
+            >
+              Reload scene
+            </button>
+            <button
+              type="button"
+              onClick={handleKeepLocalCopy}
+              className="focus-ring inline-flex h-9 items-center justify-center rounded-md border border-blocker/30 bg-surface px-3 text-sm font-semibold text-foreground"
+            >
+              Keep local copy
+            </button>
+          </div>
+          {draftRecoveryMessage ? <p className="mt-3">{draftRecoveryMessage}</p> : null}
         </div>
       ) : null}
 
