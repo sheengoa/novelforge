@@ -293,6 +293,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn settings_route_returns_api_key_env_name_without_secret_value() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        novelforge_store::settings::save_provider_settings(
+            &pool,
+            &novelforge_core::api::ProviderSettingsRequest {
+                provider_kind: "openai_compatible".to_owned(),
+                base_url: Some("https://api.example.test/v1".to_owned()),
+                model: "writer".to_owned(),
+                api_key_env: Some("NOVELFORGE_REAL_PROVIDER_API_KEY".to_owned()),
+                allow_local_base_url: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        let response = super::app_with_pool(pool)
+            .oneshot(
+                Request::builder()
+                    .uri("/api/settings")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("settings request should succeed");
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let json: Value = serde_json::from_slice(&body).unwrap();
+
+        assert_eq!(json["api_key_env"], "NOVELFORGE_REAL_PROVIDER_API_KEY");
+        assert_eq!(json["api_key_configured"], true);
+    }
+
+    #[tokio::test]
     async fn recovery_provider_config_reports_missing_api_key_env() {
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         novelforge_store::settings::save_provider_settings(

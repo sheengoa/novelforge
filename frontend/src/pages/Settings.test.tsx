@@ -88,6 +88,85 @@ describe("Settings", () => {
     expect(screen.getByRole("button", { name: "Run real provider check" })).toBeTruthy();
   });
 
+  it("preserves the configured API key env when saving provider settings", async () => {
+    const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (url === "/api/diagnostics") {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              total_llm_calls: 0,
+              total_tokens: 0,
+              average_latency_ms: 0,
+              error_count: 0,
+              blocked_call_count: 0,
+              human_intervention_count: 0,
+              blocker_rate_percent: 0,
+              human_intervention_rate_percent: 0,
+              trace_id_count: 0,
+              latency_buckets: [],
+              failure_classes: [],
+              cost_by_novel: [],
+              cost_by_agent: [],
+            }),
+        });
+      }
+
+      if (url === "/api/operations") {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ operations: [] }),
+        });
+      }
+
+      if (url === "/api/settings/provider") {
+        expect(JSON.parse(String(init?.body))).toMatchObject({
+          api_key_env: "NOVELFORGE_REAL_PROVIDER_API_KEY",
+        });
+
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              provider_kind: "openai_compatible",
+              base_url: "https://api.example.test/v1",
+              model: "writer-v2",
+              api_key_env: "NOVELFORGE_REAL_PROVIDER_API_KEY",
+              api_key_configured: true,
+              allow_local_base_url: false,
+            }),
+        });
+      }
+
+      return Promise.resolve({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            provider_kind: "openai_compatible",
+            base_url: "https://api.example.test/v1",
+            model: "writer-v1",
+            api_key_env: "NOVELFORGE_REAL_PROVIDER_API_KEY",
+            api_key_configured: true,
+            allow_local_base_url: false,
+          }),
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<Settings />);
+
+    const model = await screen.findByDisplayValue("writer-v1");
+    fireEvent.change(model, { target: { value: "writer-v2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save provider" }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/settings/provider",
+        expect.objectContaining({ method: "PUT" }),
+      );
+    });
+  });
+
   it("shows provider model and can run a health check", async () => {
     const createObjectURL = vi.fn().mockReturnValue("blob:novelforge-export");
     const revokeObjectURL = vi.fn();

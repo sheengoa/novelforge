@@ -8,7 +8,7 @@ use novelforge_core::api::{
     CreateNovelRequest, CurrentReadModel, JobRequest, JobResponse, JobStatusResponse,
     ListNovelsResponse, ProviderHealthResponse, ProviderSettingsRequest,
     QualityConfirmationRequest, QualityConfirmationResponse, RecoveryActionResponse,
-    SaveSceneDraftRequest, StartWriteChapterRequest,
+    SaveSceneDraftRequest, SettingsResponse, StartWriteChapterRequest,
 };
 use novelforge_core::ids::{JobId, NovelId, SceneId};
 use novelforge_core::models::{AuditSeverity, FinalVerdict, RiskAction};
@@ -52,15 +52,6 @@ pub struct ReviewResponse {
     fatal_findings: usize,
     risk_score: Option<u8>,
     risk_action: Option<&'static str>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct SettingsResponse {
-    provider_kind: String,
-    base_url: Option<String>,
-    model: String,
-    api_key_configured: bool,
-    allow_local_base_url: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -970,14 +961,17 @@ fn default_provider_settings() -> ProviderSettingsRequest {
 }
 
 fn settings_response(settings: ProviderSettingsRequest) -> SettingsResponse {
+    let api_key_configured = settings
+        .api_key_env
+        .as_ref()
+        .is_some_and(|value| !value.trim().is_empty());
+
     SettingsResponse {
         provider_kind: settings.provider_kind,
         base_url: settings.base_url,
         model: settings.model,
-        api_key_configured: settings
-            .api_key_env
-            .as_ref()
-            .is_some_and(|value| !value.trim().is_empty()),
+        api_key_env: settings.api_key_env,
+        api_key_configured,
         allow_local_base_url: settings.allow_local_base_url,
     }
 }

@@ -82,6 +82,7 @@ export function Settings() {
           setProviderKind(response.provider_kind);
           setBaseUrl(response.base_url ?? "");
           setModel(response.model);
+          setApiKeyEnv(response.api_key_env ?? "");
           setAllowLocalBaseUrl(response.allow_local_base_url);
           setDiagnostics(diagnosticsResponse);
           setOperations(operationsResponse?.operations ?? []);

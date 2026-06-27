@@ -60,6 +60,7 @@ export type SettingsResponse = {
   provider_kind: string;
   base_url?: string | null;
   model: string;
+  api_key_env?: string | null;
   api_key_configured: boolean;
   allow_local_base_url: boolean;
 };

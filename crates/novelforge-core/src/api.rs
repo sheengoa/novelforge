@@ -83,6 +83,16 @@ pub struct ProviderSettingsRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SettingsResponse {
+    pub provider_kind: String,
+    pub base_url: Option<String>,
+    pub model: String,
+    pub api_key_env: Option<String>,
+    pub api_key_configured: bool,
+    pub allow_local_base_url: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ProviderHealthResponse {
     pub status: String,
     pub provider_kind: String,
