@@ -10,5 +10,6 @@ cargo test -p novelforge-cli restore_
 pushd frontend >/dev/null
 npm run build
 npm run test
-npm run e2e
+npm audit --audit-level=moderate
+CI=1 npm run e2e
 popd >/dev/null

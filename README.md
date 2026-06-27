@@ -21,13 +21,7 @@ Phase 3 生产 Beta 能力已实现：
 - 生产级 Settings、Editor、Export、Backup、Diagnostics、Operation History 界面。
 - 本地 docs 中记录了 Phase 3 发布检查清单和验收报告。
 
-Phase 4 生产强化待办已在本地 docs 中跟踪：
-
-- UI 保存 Provider 设置时保留已有 `api_key_env`。
-- 质量报告的误报与人工确认状态跨刷新持久化。
-- 将直接复制 SQLite 数据库的备份方式替换为一致性快照机制。
-- 统一 CLI 对 `sqlite:` 和 `sqlite://` URL 的处理。
-- 为 Settings 中更多操作增加用户可见错误提示。
+Phase 4 代码审查修复已完成。当前进入生产就绪硬化阶段，重点是让验证门禁可重复、补齐依赖审计入口、校准本地生产 Beta 与完整生产标准之间的差异。
 
 ## 仓库结构
 

@@ -27,16 +27,18 @@ pub async fn save_provider_settings(
             model,
             api_key_env,
             enabled,
+            allow_local_base_url,
             created_at,
             updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
         ON CONFLICT(provider_id) DO UPDATE SET
             provider_kind = excluded.provider_kind,
             base_url = excluded.base_url,
             model = excluded.model,
             api_key_env = excluded.api_key_env,
             enabled = excluded.enabled,
+            allow_local_base_url = excluded.allow_local_base_url,
             updated_at = excluded.updated_at
         "#,
     )
@@ -46,6 +48,7 @@ pub async fn save_provider_settings(
     .bind(&settings.base_url)
     .bind(&settings.model)
     .bind(&settings.api_key_env)
+    .bind(settings.allow_local_base_url)
     .bind(&now)
     .bind(&now)
     .execute(pool)
@@ -55,9 +58,9 @@ pub async fn save_provider_settings(
 }
 
 pub async fn load_provider_settings(pool: &SqlitePool) -> Result<Option<ProviderSettingsRequest>> {
-    let row = sqlx::query_as::<_, (String, Option<String>, String, Option<String>)>(
+    let row = sqlx::query_as::<_, (String, Option<String>, String, Option<String>, bool)>(
         r#"
-        SELECT provider_kind, base_url, model, api_key_env
+        SELECT provider_kind, base_url, model, api_key_env, allow_local_base_url
         FROM provider_configs
         WHERE provider_id = ?
         "#,
@@ -67,12 +70,14 @@ pub async fn load_provider_settings(pool: &SqlitePool) -> Result<Option<Provider
     .await?;
 
     Ok(row.map(
-        |(provider_kind, base_url, model, api_key_env)| ProviderSettingsRequest {
-            provider_kind,
-            base_url,
-            model,
-            api_key_env,
-            allow_local_base_url: false,
+        |(provider_kind, base_url, model, api_key_env, allow_local_base_url)| {
+            ProviderSettingsRequest {
+                provider_kind,
+                base_url,
+                model,
+                api_key_env,
+                allow_local_base_url,
+            }
         },
     ))
 }
@@ -163,6 +168,23 @@ pub async fn list_provider_routes(pool: &SqlitePool) -> Result<Vec<ProviderRoute
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn provider_settings_preserve_local_base_url_override() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let settings = ProviderSettingsRequest {
+            provider_kind: "openai_compatible".to_owned(),
+            base_url: Some("http://127.0.0.1:11434/v1".to_owned()),
+            model: "local-model".to_owned(),
+            api_key_env: None,
+            allow_local_base_url: true,
+        };
+
+        save_provider_settings(&pool, &settings).await.unwrap();
+
+        let loaded = load_provider_settings(&pool).await.unwrap().unwrap();
+        assert!(loaded.allow_local_base_url);
+    }
 
     #[tokio::test]
     async fn saves_and_loads_provider_routes_by_agent() {

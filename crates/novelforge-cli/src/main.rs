@@ -177,9 +177,9 @@ fn write_manifest(output_dir: &Path, database_url: &str) -> anyhow::Result<()> {
 
 async fn write_redacted_config(database_url: &str, output_dir: &Path) -> anyhow::Result<()> {
     let pool = novelforge_store::db::connect(database_url).await?;
-    let rows = sqlx::query_as::<_, (String, Option<String>, String, Option<String>)>(
+    let rows = sqlx::query_as::<_, (String, Option<String>, String, Option<String>, bool)>(
         r#"
-        SELECT provider_kind, base_url, model, api_key_env
+        SELECT provider_kind, base_url, model, api_key_env, allow_local_base_url
         FROM provider_configs
         WHERE enabled = 1
         ORDER BY updated_at DESC
@@ -189,7 +189,9 @@ async fn write_redacted_config(database_url: &str, output_dir: &Path) -> anyhow:
     .await?;
 
     let mut config = String::new();
-    for (index, (provider_kind, base_url, model, api_key_env)) in rows.into_iter().enumerate() {
+    for (index, (provider_kind, base_url, model, api_key_env, allow_local_base_url)) in
+        rows.into_iter().enumerate()
+    {
         if index > 0 {
             config.push('\n');
         }
@@ -208,10 +210,20 @@ async fn write_redacted_config(database_url: &str, output_dir: &Path) -> anyhow:
                 toml_escape(&api_key_env)
             ));
         }
+        config.push_str(&format!(
+            "allow_local_base_url = {}\n",
+            if allow_local_base_url {
+                "true"
+            } else {
+                "false"
+            }
+        ));
     }
 
     if config.is_empty() {
-        config.push_str("[[providers]]\nprovider_kind = \"mock\"\napi_key_env = \"\"\n");
+        config.push_str(
+            "[[providers]]\nprovider_kind = \"mock\"\napi_key_env = \"\"\nallow_local_base_url = false\n",
+        );
     }
 
     std::fs::write(output_dir.join("config.redacted.toml"), config)?;
@@ -498,6 +510,7 @@ mod tests {
                 model,
                 api_key_env,
                 enabled,
+                allow_local_base_url,
                 created_at,
                 updated_at
             )
@@ -508,6 +521,7 @@ mod tests {
                 'https://api.example.test/v1',
                 'writer',
                 'NOVELFORGE_TEST_SECRET_VALUE',
+                1,
                 1,
                 '0',
                 '0'
@@ -530,6 +544,7 @@ mod tests {
         let redacted_config =
             std::fs::read_to_string(output_dir.join("config.redacted.toml")).unwrap();
         assert!(redacted_config.contains("NOVELFORGE_TEST_SECRET_VALUE"));
+        assert!(redacted_config.contains("allow_local_base_url = true"));
         assert!(!redacted_config.contains("should-not-appear"));
 
         std::env::remove_var("NOVELFORGE_TEST_SECRET_VALUE");

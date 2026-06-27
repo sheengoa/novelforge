@@ -11,5 +11,6 @@
 /*.sqlite-shm
 /*.sqlite-wal
 /.novelforge
+/.novelforge-e2e
 /CLAUDE.md
 /AGENTS.md
