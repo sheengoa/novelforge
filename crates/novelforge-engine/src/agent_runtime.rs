@@ -37,33 +37,34 @@ pub async fn build_agent_request(
     })
 }
 
-pub async fn record_agent_call(
-    pool: &SqlitePool,
-    agent_kind: AgentKind,
-    novel_id: Option<NovelId>,
-    provider_kind: &str,
-    model: &str,
-    operation: &str,
-    prompt_tokens: u64,
-    completion_tokens: u64,
-    latency_ms: u64,
-    retry_count: u64,
-    status: &str,
-    error_kind: Option<&str>,
-) -> Result<()> {
+pub struct AgentCallTelemetry<'a> {
+    pub agent_kind: AgentKind,
+    pub novel_id: Option<NovelId>,
+    pub provider_kind: &'a str,
+    pub model: &'a str,
+    pub operation: &'a str,
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub latency_ms: u64,
+    pub retry_count: u64,
+    pub status: &'a str,
+    pub error_kind: Option<&'a str>,
+}
+
+pub async fn record_agent_call(pool: &SqlitePool, call: AgentCallTelemetry<'_>) -> Result<()> {
     novelforge_store::telemetry::record_llm_call(
         pool,
         novelforge_store::telemetry::NewLlmCall {
-            novel_id,
-            provider_kind: provider_kind.to_owned(),
-            model: model.to_owned(),
-            operation: format!("{}:{operation}", agent_kind.as_str()),
-            prompt_tokens,
-            completion_tokens,
-            latency_ms,
-            retry_count,
-            status: status.to_owned(),
-            error_kind: error_kind.map(str::to_owned),
+            novel_id: call.novel_id,
+            provider_kind: call.provider_kind.to_owned(),
+            model: call.model.to_owned(),
+            operation: format!("{}:{}", call.agent_kind.as_str(), call.operation),
+            prompt_tokens: call.prompt_tokens,
+            completion_tokens: call.completion_tokens,
+            latency_ms: call.latency_ms,
+            retry_count: call.retry_count,
+            status: call.status.to_owned(),
+            error_kind: call.error_kind.map(str::to_owned),
         },
     )
     .await
@@ -119,17 +120,19 @@ mod tests {
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         record_agent_call(
             &pool,
-            AgentKind::Writer,
-            None,
-            "mock",
-            "writer-model",
-            "draft_scenes",
-            10,
-            20,
-            123,
-            1,
-            "ok",
-            None,
+            AgentCallTelemetry {
+                agent_kind: AgentKind::Writer,
+                novel_id: None,
+                provider_kind: "mock",
+                model: "writer-model",
+                operation: "draft_scenes",
+                prompt_tokens: 10,
+                completion_tokens: 20,
+                latency_ms: 123,
+                retry_count: 1,
+                status: "ok",
+                error_kind: None,
+            },
         )
         .await
         .unwrap();

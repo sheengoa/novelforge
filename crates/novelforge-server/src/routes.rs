@@ -12,7 +12,7 @@ use novelforge_core::api::{
 use novelforge_core::ids::{JobId, NovelId, SceneId};
 use novelforge_core::models::{AuditSeverity, FinalVerdict, RiskAction};
 use novelforge_engine::{
-    agent_runtime::{build_agent_request, record_agent_call, AgentKind},
+    agent_runtime::{build_agent_request, record_agent_call, AgentCallTelemetry, AgentKind},
     demo_runtime::{
         load_or_rebuild_demo_read_model, persist_submitted_write_chapter_command,
         persist_write_chapter_with_provider_metadata, PersistedWriteChapterResult,
@@ -227,17 +227,19 @@ async fn record_provider_workflow_result(
             let response = &result.provider_response;
             record_agent_call(
                 pool,
-                agent_kind,
-                None,
-                provider_kind,
-                model,
-                operation,
-                response.usage.prompt_tokens as u64,
-                response.usage.completion_tokens as u64,
-                response.latency_ms,
-                response.retry_count as u64,
-                response.status.as_str(),
-                response.provider_error_kind.as_deref(),
+                AgentCallTelemetry {
+                    agent_kind,
+                    novel_id: None,
+                    provider_kind,
+                    model,
+                    operation,
+                    prompt_tokens: response.usage.prompt_tokens as u64,
+                    completion_tokens: response.usage.completion_tokens as u64,
+                    latency_ms: response.latency_ms,
+                    retry_count: response.retry_count as u64,
+                    status: response.status.as_str(),
+                    error_kind: response.provider_error_kind.as_deref(),
+                },
             )
             .await?;
             Ok(result.workflow_result)
@@ -258,17 +260,19 @@ async fn record_provider_error(
 ) -> anyhow::Result<()> {
     record_agent_call(
         pool,
-        agent_kind,
-        None,
-        provider_kind,
-        model,
-        operation,
-        0,
-        0,
-        0,
-        0,
-        "error",
-        Some("provider_error"),
+        AgentCallTelemetry {
+            agent_kind,
+            novel_id: None,
+            provider_kind,
+            model,
+            operation,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            latency_ms: 0,
+            retry_count: 0,
+            status: "error",
+            error_kind: Some("provider_error"),
+        },
     )
     .await
 }
