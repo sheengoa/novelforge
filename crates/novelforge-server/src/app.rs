@@ -1342,6 +1342,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn quality_confirmation_persists_into_novel_quality_report() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let created = novelforge_engine::product_runtime::create_novel(
+            &pool,
+            novelforge_core::api::CreateNovelRequest {
+                title: "Ash Crown".to_owned(),
+                target_reader: "Progression readers".to_owned(),
+                long_term_promise: "A fallen heir rebuilds a flame empire.".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+
+        let app = super::app_with_pool(pool);
+        let confirm_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/novels/{}/quality-report/confirmation",
+                        created.novel_id.0
+                    ))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"action":"mark_false_positive"}"#))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("confirmation request should succeed");
+        assert_eq!(confirm_response.status(), StatusCode::OK);
+
+        let report_response = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/novels/{}/quality-report/current",
+                        created.novel_id.0
+                    ))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("quality report request should succeed");
+
+        let body = to_bytes(report_response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["false_positive_state"], "marked_false_positive");
+        assert_eq!(json["human_confirmation_state"], "confirmed");
+    }
+
+    #[tokio::test]
     async fn quality_confirmation_route_rejects_unknown_action() {
         let pool = novelforge_store::db::connect_memory().await.unwrap();
 

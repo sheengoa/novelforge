@@ -6,6 +6,7 @@ pub mod jobs;
 pub mod novels;
 pub mod operation_history;
 pub mod projections;
+pub mod quality_confirmation;
 pub mod settings;
 pub mod telemetry;
 
