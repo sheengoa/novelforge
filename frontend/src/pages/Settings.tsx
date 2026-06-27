@@ -42,6 +42,7 @@ export function Settings() {
   const [operationsError, setOperationsError] = useState<string | null>(null);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
   const [recoveryMessage, setRecoveryMessage] = useState<string | null>(null);
+  const [realProviderCheckMessage, setRealProviderCheckMessage] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -149,6 +150,14 @@ export function Settings() {
   async function handleProviderHealthCheck() {
     const health = await checkProviderHealth();
     setHealthStatus(health.status);
+  }
+
+  async function handleRealProviderCheck() {
+    const health = await checkProviderHealth();
+    setHealthStatus(health.status);
+    setRealProviderCheckMessage(
+      health.status === "ok" ? "Real provider check passed" : "Real provider check failed",
+    );
   }
 
   return (
@@ -403,7 +412,7 @@ export function Settings() {
           </button>
           <button
             type="button"
-            onClick={handleProviderHealthCheck}
+            onClick={handleRealProviderCheck}
             className="focus-ring inline-flex h-10 items-center justify-center rounded-md border border-border px-3 text-sm font-semibold"
           >
             Run real provider check
@@ -421,6 +430,9 @@ export function Settings() {
         </div>
         {recoveryMessage ? (
           <p className="mt-3 text-sm font-semibold text-risk">{recoveryMessage}</p>
+        ) : null}
+        {realProviderCheckMessage ? (
+          <p className="mt-3 text-sm font-semibold text-pass">{realProviderCheckMessage}</p>
         ) : null}
       </section>
     </div>
