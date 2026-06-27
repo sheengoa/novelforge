@@ -219,6 +219,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn write_chapter_uses_configured_openai_provider() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        novelforge_store::settings::save_provider_settings(
+            &pool,
+            &novelforge_core::api::ProviderSettingsRequest {
+                provider_kind: "openai_compatible".to_owned(),
+                base_url: Some("https://api.example.com/v1".to_owned()),
+                model: "writer-model".to_owned(),
+                api_key_env: Some("NOVELFORGE_MISSING_TEST_KEY".to_owned()),
+                allow_local_base_url: false,
+            },
+        )
+        .await
+        .unwrap();
+        let app = super::app_with_pool(pool);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/jobs/write-chapter")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("write chapter request should succeed");
+
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[tokio::test]
     async fn diagnostics_route_returns_llm_telemetry_summary() {
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         novelforge_store::telemetry::record_llm_call(

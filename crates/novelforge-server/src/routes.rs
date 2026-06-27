@@ -12,10 +12,14 @@ use novelforge_core::ids::{JobId, NovelId, SceneId};
 use novelforge_core::models::{AuditSeverity, FinalVerdict, RiskAction};
 use novelforge_engine::{
     demo_runtime::{
-        load_or_rebuild_demo_read_model, persist_mock_write_chapter,
-        persist_submitted_write_chapter_command, SubmittedWriteChapterCommand,
+        load_or_rebuild_demo_read_model, persist_submitted_write_chapter_command,
+        persist_write_chapter_with_provider, SubmittedWriteChapterCommand,
     },
     workflow::{SubmittedSceneDraft, WorkflowResult},
+};
+use novelforge_llm::{
+    config::ProviderConfig, mock::MockProvider, openai_compatible::OpenAiCompatibleProvider,
+    provider::LlmRequest,
 };
 use serde::Serialize;
 use sqlx::SqlitePool;
@@ -136,9 +140,46 @@ pub async fn write_chapter(
             }
         }
         Err(JsonRejection::MissingJsonContentType(_)) => {
-            write_chapter_response(persist_mock_write_chapter(&state.pool).await)
+            write_chapter_response(persist_configured_write_chapter(&state.pool).await)
         }
         Err(rejection) => rejection.into_response(),
+    }
+}
+
+async fn persist_configured_write_chapter(pool: &SqlitePool) -> anyhow::Result<WorkflowResult> {
+    let settings = novelforge_store::settings::load_provider_settings(pool)
+        .await?
+        .unwrap_or_else(default_provider_settings);
+    let route = novelforge_store::settings::load_provider_route(pool, "writer").await?;
+    let request = writer_request(route.as_ref().map(|route| route.model.as_str()));
+
+    match settings.provider_kind.as_str() {
+        "mock" => {
+            let provider = MockProvider;
+            persist_write_chapter_with_provider(pool, &provider, request).await
+        }
+        "openai_compatible" => {
+            let provider = OpenAiCompatibleProvider::new(ProviderConfig {
+                provider_kind: settings.provider_kind,
+                base_url: settings.base_url,
+                model: settings.model,
+                api_key_env: settings.api_key_env,
+                allow_local_base_url: settings.allow_local_base_url,
+            })?;
+            persist_write_chapter_with_provider(pool, &provider, request).await
+        }
+        provider_kind => anyhow::bail!("unsupported provider kind: {provider_kind}"),
+    }
+}
+
+fn writer_request(model_override: Option<&str>) -> LlmRequest {
+    let request = LlmRequest::new("draft_scenes", "Draft three xuanhuan progression scenes.")
+        .with_timeout_ms(30_000)
+        .with_max_retries(2);
+
+    match model_override {
+        Some(model) if !model.trim().is_empty() => request.with_model(model),
+        _ => request,
     }
 }
 

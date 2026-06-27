@@ -9,6 +9,7 @@ use novelforge_core::{
     models::{PlotLine, Scene},
 };
 use novelforge_llm::mock::MockProvider;
+use novelforge_llm::provider::{LlmProvider, LlmRequest};
 use novelforge_store::{
     event_store::EventStore,
     jobs::{
@@ -28,7 +29,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::workflow::{
-    build_demo_read_model, run_mock_write_chapter, run_submitted_write_chapter,
+    build_demo_read_model, run_submitted_write_chapter, run_write_chapter_with_request,
     SubmittedSceneDraft, SubmittedWorkflowResult, WorkflowResult,
 };
 
@@ -65,7 +66,20 @@ pub async fn reset_demo(pool: &SqlitePool) -> Result<()> {
 }
 
 pub async fn persist_mock_write_chapter(pool: &SqlitePool) -> Result<WorkflowResult> {
-    let result = run_mock_write_chapter(&MockProvider).await?;
+    persist_write_chapter_with_provider(
+        pool,
+        &MockProvider,
+        LlmRequest::new("draft_scenes", "Draft three xuanhuan progression scenes."),
+    )
+    .await
+}
+
+pub async fn persist_write_chapter_with_provider(
+    pool: &SqlitePool,
+    provider: &dyn LlmProvider,
+    request: LlmRequest,
+) -> Result<WorkflowResult> {
+    let result = run_write_chapter_with_request(provider, request).await?;
     let read_model = build_demo_read_model();
     let novel_id = read_model.novel.id;
     let job_id = demo_job_id();

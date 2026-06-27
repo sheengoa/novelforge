@@ -345,12 +345,18 @@ fn fixed_demo_audit_verdict_id() -> AuditVerdictId {
 }
 
 pub async fn run_mock_write_chapter(provider: &dyn LlmProvider) -> anyhow::Result<WorkflowResult> {
-    let response = provider
-        .complete(LlmRequest::new(
-            "draft_scenes",
-            "Draft three xuanhuan progression scenes.",
-        ))
-        .await?;
+    run_write_chapter_with_request(
+        provider,
+        LlmRequest::new("draft_scenes", "Draft three xuanhuan progression scenes."),
+    )
+    .await
+}
+
+pub async fn run_write_chapter_with_request(
+    provider: &dyn LlmProvider,
+    request: LlmRequest,
+) -> anyhow::Result<WorkflowResult> {
+    let response = provider.complete(request).await?;
 
     let payload: serde_json::Value =
         serde_json::from_str(&response.text).context("provider returned malformed scene JSON")?;
