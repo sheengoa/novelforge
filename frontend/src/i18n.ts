@@ -59,10 +59,20 @@ const translations = {
     "status.checking": "Checking",
     "status.ok": "OK",
     "status.error": "Error",
+    "status.pass": "Pass",
+    "status.revise": "Revise",
+    "status.low": "Low",
+    "status.medium": "Medium",
+    "status.high": "High",
+    "status.mainArc": "Main arc",
+    "status.subplot": "Subplot",
+    "status.auditPressure": "Audit pressure",
     "status.humanReview": "Human review",
     "status.falsePositive": "False positive",
     "status.confirmed": "Confirmed",
     "status.unconfirmed": "Unconfirmed",
+    "status.unreviewed": "Unreviewed",
+    "status.markedFalsePositive": "Marked false positive",
     "status.required": "Required",
     "status.optional": "Optional",
     "status.pauseForHuman": "Pause for human",
@@ -108,6 +118,7 @@ const translations = {
     "dashboard.projectionCurrent": "Projection state is current",
     "dashboard.noProjection": "No projection",
     "dashboard.sceneProgress": "{accepted}/{total}",
+    "dashboard.sceneCount": "{count} scenes",
     "dashboard.elapsedMinutes": "{minutes}m",
     "dashboard.riskScoreUnavailable": "--",
     "dashboard.factDetail":
@@ -195,6 +206,8 @@ const translations = {
     "review.rewriteUnsupportedKnowledge": "Rewrite unsupported knowledge as suspicion",
     "review.rewriteUnsupportedKnowledgeDetail":
       "Replace Mei's direct statement about the sealed ember vein with a grounded inference from accepted furnace debt rumors, then resubmit the chapter for arbitration.",
+    "category.secretLeak": "Secret leak",
+    "category.hiddenKnowledge": "Hidden knowledge",
     "settings.kicker": "Workbench controls",
     "settings.title": "Settings",
     "settings.description":
@@ -384,10 +397,20 @@ const translations = {
     "status.checking": "检查中",
     "status.ok": "正常",
     "status.error": "错误",
+    "status.pass": "通过",
+    "status.revise": "需修订",
+    "status.low": "低",
+    "status.medium": "中",
+    "status.high": "高",
+    "status.mainArc": "主线",
+    "status.subplot": "支线",
+    "status.auditPressure": "审计压力",
     "status.humanReview": "人工复核",
     "status.falsePositive": "误报",
     "status.confirmed": "已确认",
     "status.unconfirmed": "未确认",
+    "status.unreviewed": "未审核",
+    "status.markedFalsePositive": "已标记误报",
     "status.required": "必需",
     "status.optional": "可选",
     "status.pauseForHuman": "暂停等待人工",
@@ -431,6 +454,7 @@ const translations = {
     "dashboard.projectionCurrent": "投影状态已更新",
     "dashboard.noProjection": "无投影",
     "dashboard.sceneProgress": "{accepted}/{total}",
+    "dashboard.sceneCount": "{count} 个场景",
     "dashboard.elapsedMinutes": "{minutes} 分钟",
     "dashboard.riskScoreUnavailable": "--",
     "dashboard.factDetail": "已写入章节投影，可供后续起草使用。",
@@ -481,7 +505,7 @@ const translations = {
     "plot.storyLineList": "故事线列表",
     "plot.acceptanceRules": "接受规则",
     "plot.unavailable": "情节线不可用",
-    "plot.lineSummary": "{kind} 线，遗忘风险 {risk}。",
+    "plot.lineSummary": "{kind}，遗忘风险 {risk}。",
     "plot.ruleProjectionFacts": "事实必须存在于投影中",
     "plot.ruleVisibleMovement": "承诺需要可见推进",
     "plot.ruleBlockedScenes": "被阻断场景会停止后续情节",
@@ -514,6 +538,8 @@ const translations = {
     "review.rewriteUnsupportedKnowledge": "将无依据知识改写为推断",
     "review.rewriteUnsupportedKnowledgeDetail":
       "将 Mei 对封印烬脉的直接表述，替换为基于已接受炉债传闻的合理推断，然后重新提交章节仲裁。",
+    "category.secretLeak": "秘密泄漏",
+    "category.hiddenKnowledge": "隐藏知识",
     "settings.kicker": "工作台控制",
     "settings.title": "设置",
     "settings.description": "Provider 健康状态和自动化闸门保持可见，同时不暴露密钥材料。",
@@ -675,10 +701,20 @@ const statusTranslationKeys: Record<string, TranslationKey> = {
   checking: "status.checking",
   ok: "status.ok",
   error: "status.error",
+  pass: "status.pass",
+  revise: "status.revise",
+  low: "status.low",
+  medium: "status.medium",
+  high: "status.high",
+  main_arc: "status.mainArc",
+  subplot: "status.subplot",
+  audit_pressure: "status.auditPressure",
   human_review: "status.humanReview",
   false_positive: "status.falsePositive",
   confirmed: "status.confirmed",
   unconfirmed: "status.unconfirmed",
+  unreviewed: "status.unreviewed",
+  marked_false_positive: "status.markedFalsePositive",
   required: "status.required",
   optional: "status.optional",
   pause_for_human: "status.pauseForHuman",
@@ -692,6 +728,11 @@ const saveStateTranslationKeys: Record<string, TranslationKey> = {
   saved: "saveState.saved",
   saving: "saveState.saving",
   dirty: "saveState.dirty",
+};
+
+const categoryTranslationKeys: Record<string, TranslationKey> = {
+  secret_leak: "category.secretLeak",
+  hidden_knowledge: "category.hiddenKnowledge",
 };
 
 function normalizedValue(value: string): string {
@@ -732,6 +773,25 @@ export function formatStatus(language: Language, value: string | undefined): str
   }
 
   const key = statusTranslationKeys[normalized];
+
+  if (key) {
+    return translate(language, key);
+  }
+
+  return humanizeValue(value);
+}
+
+export function formatCategory(language: Language, value: string | undefined): string {
+  if (!value) {
+    return translate(language, "common.unknown");
+  }
+
+  const normalized = normalizedValue(value);
+  if (!normalized) {
+    return translate(language, "common.unknown");
+  }
+
+  const key = categoryTranslationKeys[normalized];
 
   if (key) {
     return translate(language, key);

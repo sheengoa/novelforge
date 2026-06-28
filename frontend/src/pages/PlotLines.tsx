@@ -4,19 +4,19 @@ import { useEffect, useState } from "react";
 import { getCurrentReadModel, type CurrentReadModel } from "../api/client";
 import { SceneBoard } from "../components/SceneBoard";
 import { TaskStatusBar } from "../components/TaskStatusBar";
-import { useI18n } from "../i18n";
-import { useSessionStore } from "../stores/sessionStore";
+import { formatSceneLabel, formatStatus, translate, useI18n, type TranslationKey } from "../i18n";
+import { useSessionStore, type Language } from "../stores/sessionStore";
 
-function formatValue(value: string | undefined): string {
+function formatValue(language: Language, value: string | undefined): string {
   if (!value) {
-    return "Active";
+    return formatStatus(language, "active");
   }
 
-  return value.replace(/_/g, " ");
+  return formatStatus(language, value);
 }
 
 export function PlotLines() {
-  const { t } = useI18n();
+  const { language, t } = useI18n();
   const currentNovelId = useSessionStore((state) => state.currentNovelId);
   const [readModel, setReadModel] = useState<CurrentReadModel | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -33,9 +33,9 @@ export function PlotLines() {
           setReadModel(current);
           setLoadError(null);
         }
-      } catch (error) {
+      } catch {
         if (active) {
-          setLoadError(error instanceof Error ? error.message : "Plot lines unavailable");
+          setLoadError(translate(language, "plot.unavailable"));
         }
       }
     }
@@ -45,16 +45,21 @@ export function PlotLines() {
     return () => {
       active = false;
     };
-  }, [currentNovelId, reloadKey]);
+  }, [currentNovelId, language, reloadKey]);
 
   const plotLines = readModel?.plotlines ?? [];
   const scenes =
     readModel?.scenes.map((scene, index) => ({
       id: scene.id,
-      title: `Scene ${index + 1}`,
+      title: formatSceneLabel(language, index + 1),
       status: scene.status,
       summary: scene.purpose,
     })) ?? [];
+  const acceptanceRules: TranslationKey[] = [
+    "plot.ruleProjectionFacts",
+    "plot.ruleVisibleMovement",
+    "plot.ruleBlockedScenes",
+  ];
 
   return (
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
@@ -96,12 +101,15 @@ export function PlotLines() {
                 <Milestone aria-hidden="true" className="h-5 w-5 text-accent" />
               </div>
               <span className="rounded-full border border-border bg-surface-raised px-3 py-1 text-xs font-semibold text-muted-foreground">
-                {formatValue(line.status)}
+                {formatValue(language, line.status)}
               </span>
             </div>
             <h2 className="mt-5 text-lg font-semibold">{line.name}</h2>
             <p className="mt-3 text-sm leading-6 text-muted-foreground">
-              {formatValue(line.kind)} line, forget risk {formatValue(line.reader_forget_risk)}.
+              {t("plot.lineSummary", {
+                kind: formatValue(language, line.kind),
+                risk: formatValue(language, line.reader_forget_risk),
+              })}
             </p>
           </article>
         ))}
@@ -115,13 +123,11 @@ export function PlotLines() {
           {t("plot.acceptanceRules")}
         </div>
         <div className="mt-5 grid gap-3 md:grid-cols-3">
-          {["Facts must exist in projection", "Promises need visible movement", "Blocked scenes stop later beats"].map(
-            (rule) => (
-              <div key={rule} className="rounded-md border border-border bg-surface-raised p-4">
-                <p className="text-sm font-semibold">{rule}</p>
-              </div>
-            ),
-          )}
+          {acceptanceRules.map((ruleKey) => (
+            <div key={ruleKey} className="rounded-md border border-border bg-surface-raised p-4">
+              <p className="text-sm font-semibold">{t(ruleKey)}</p>
+            </div>
+          ))}
         </div>
       </section>
     </div>

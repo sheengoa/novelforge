@@ -12,7 +12,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 
 import { getCurrentReadModel, type CurrentReadModel } from "../api/client";
-import { useI18n } from "../i18n";
+import { formatCategory, formatSceneLabel, formatStatus, translate, useI18n } from "../i18n";
 import { useSessionStore } from "../stores/sessionStore";
 
 function toneClass(tone: string) {
@@ -39,12 +39,8 @@ function sceneTone(status: string): string {
   return "neutral";
 }
 
-function formatStatus(status: string): string {
-  return status.replace(/_/g, " ");
-}
-
 export function Dashboard() {
-  const { t } = useI18n();
+  const { language, t } = useI18n();
   const currentNovelId = useSessionStore((state) => state.currentNovelId);
   const setCurrentPage = useSessionStore((state) => state.setCurrentPage);
   const [readModel, setReadModel] = useState<CurrentReadModel | null>(null);
@@ -62,9 +58,9 @@ export function Dashboard() {
           setReadModel(current);
           setLoadError(null);
         }
-      } catch (error) {
+      } catch {
         if (active) {
-          setLoadError(error instanceof Error ? error.message : "Read model unavailable");
+          setLoadError(translate(language, "dashboard.readModelUnavailable"));
         }
       }
     }
@@ -74,7 +70,7 @@ export function Dashboard() {
     return () => {
       active = false;
     };
-  }, [currentNovelId, reloadKey]);
+  }, [currentNovelId, language, reloadKey]);
 
   const fatalFinding = readModel?.latest_verdict?.accepted_findings.find(
     (finding) => finding.severity === "fatal",
@@ -89,22 +85,22 @@ export function Dashboard() {
   const sceneSteps = useMemo(
     () =>
       readModel?.scenes.map((scene, index) => ({
-        label: `Scene ${index + 1}`,
-        status: formatStatus(scene.status),
+        label: formatSceneLabel(language, index + 1),
+        status: formatStatus(language, scene.status),
         tone: sceneTone(scene.status),
       })) ?? [
         {
-          label: "Projection",
+          label: t("scene.projection"),
           status: loadError ? t("dashboard.projectionUnavailable") : t("dashboard.loadingProjection"),
           tone: "neutral",
         },
       ],
-    [loadError, readModel, t],
+    [language, loadError, readModel, t],
   );
   const metrics = [
     {
       label: t("dashboard.elapsed"),
-      value: readModel ? "42m" : "--",
+      value: readModel ? t("dashboard.elapsedMinutes", { minutes: 42 }) : "--",
       detail: readModel ? t("dashboard.persistedWorkflow") : t("dashboard.waitingProjection"),
       icon: Clock3,
     },
@@ -124,7 +120,7 @@ export function Dashboard() {
   ];
   const latestFacts = readModel?.plotlines.map((plotline) => plotline.name).slice(0, 3) ?? [];
   const blockerTitle = fatalFinding
-    ? formatStatus(fatalFinding.category)
+    ? formatCategory(language, fatalFinding.category)
     : readModel
       ? t("dashboard.noBlockingIssue")
       : loadError
@@ -312,7 +308,9 @@ export function Dashboard() {
             </div>
             <div className="inline-flex h-10 items-center gap-2 rounded-full border border-pass/30 bg-pass/10 px-3 text-sm font-semibold text-pass">
               <CheckCircle2 aria-hidden="true" className="h-4 w-4" />
-              {readModel && totalScenes !== null ? `${totalScenes} scenes` : t("dashboard.noProjection")}
+              {readModel && totalScenes !== null
+                ? t("dashboard.sceneCount", { count: totalScenes })
+                : t("dashboard.noProjection")}
             </div>
           </div>
           <div className="mt-6 grid gap-3 sm:grid-cols-3">

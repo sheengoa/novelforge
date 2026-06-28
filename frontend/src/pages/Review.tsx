@@ -12,11 +12,12 @@ import {
 import { AuditPanel } from "../components/AuditPanel";
 import { RiskMeter } from "../components/RiskMeter";
 import { TaskStatusBar } from "../components/TaskStatusBar";
-import { useI18n } from "../i18n";
+import { formatStatus, translate, useI18n } from "../i18n";
+import type { Language } from "../stores/sessionStore";
 import { useSessionStore } from "../stores/sessionStore";
 
-function formatVerdict(verdict: string): string {
-  return verdict.replace(/_/g, " ");
+function formatVerdict(language: Language, verdict: string): string {
+  return formatStatus(language, verdict);
 }
 
 function riskScoreForReview(review: CurrentReview): number {
@@ -35,9 +36,9 @@ function riskScoreForReview(review: CurrentReview): number {
   return 0;
 }
 
-function riskDetailForReview(review: CurrentReview): string {
+function riskDetailForReview(language: Language, review: CurrentReview): string {
   if (review.risk_action === "pause_for_human") {
-    return "Pause for human";
+    return formatStatus(language, review.risk_action);
   }
 
   if (
@@ -45,14 +46,14 @@ function riskDetailForReview(review: CurrentReview): string {
     review.final_verdict === "human_review" ||
     review.fatal_findings > 0
   ) {
-    return "Pause for human";
+    return formatStatus(language, "pause_for_human");
   }
 
-  return "Audit pressure";
+  return translate(language, "review.auditPressure");
 }
 
 export function Review() {
-  const { t } = useI18n();
+  const { language, t } = useI18n();
   const currentNovelId = useSessionStore((state) => state.currentNovelId);
   const setCurrentPage = useSessionStore((state) => state.setCurrentPage);
   const [review, setReview] = useState<CurrentReview | null>(null);
@@ -84,13 +85,9 @@ export function Review() {
           setHumanConfirmationState(currentQualityReport.human_confirmation_state);
           setConfirmationError(null);
         }
-      } catch (loadError) {
+      } catch {
         if (active) {
-          setError(
-            loadError instanceof Error
-              ? `Review data unavailable: ${loadError.message}`
-              : "Review data unavailable.",
-          );
+          setError(translate(language, "review.dataUnavailable"));
         }
       } finally {
         if (active) {
@@ -104,12 +101,12 @@ export function Review() {
     return () => {
       active = false;
     };
-  }, [currentNovelId, reloadKey]);
+  }, [currentNovelId, language, reloadKey]);
 
-  const verdict = review ? formatVerdict(review.final_verdict) : "pending";
+  const verdict = review ? formatVerdict(language, review.final_verdict) : formatStatus(language, "pending");
   const fatalFindings = review?.fatal_findings ?? 0;
   const riskScore = review ? riskScoreForReview(review) : 0;
-  const riskDetail = review ? riskDetailForReview(review) : "Audit pressure";
+  const riskDetail = review ? riskDetailForReview(language, review) : t("review.auditPressure");
 
   async function handleQualityConfirmation(action: QualityConfirmationAction) {
     setConfirmationError(null);
@@ -118,12 +115,8 @@ export function Review() {
       const response = await confirmQualityReport(currentNovelId, action);
       setFalsePositiveState(response.false_positive_state);
       setHumanConfirmationState(response.human_confirmation_state);
-    } catch (confirmationFailure) {
-      setConfirmationError(
-        confirmationFailure instanceof Error
-          ? confirmationFailure.message
-          : "Failed to update quality confirmation.",
-      );
+    } catch {
+      setConfirmationError(t("review.confirmationFailed"));
     }
   }
 
@@ -161,14 +154,14 @@ export function Review() {
             <RiskMeter score={riskScore} detail={riskDetail} />
           ) : (
             <section className="workbench-panel rounded-lg p-5 sm:p-6">
-              <p className="text-sm font-medium text-muted-foreground">Risk</p>
+              <p className="text-sm font-medium text-muted-foreground">{t("task.risk")}</p>
               <h2 className="mt-2 text-xl font-semibold">
-                {isLoading ? "Loading risk metric" : "Risk metric unavailable"}
+                {isLoading ? t("review.loadingRiskMetric") : t("review.riskMetricUnavailable")}
               </h2>
               <p className="mt-3 text-sm leading-6 text-muted-foreground">
                 {isLoading
-                  ? "Waiting for review data before scoring fatal risk."
-                  : "Review data could not be loaded, so no safe risk score is shown."}
+                  ? t("review.waitingRiskData")
+                  : t("review.riskDataUnavailable")}
               </p>
             </section>
           )}
@@ -182,11 +175,11 @@ export function Review() {
                   {t("review.arbiterVerdict")}
                 </p>
                 <h2 id="verdict-title" className="mt-2 text-xl font-semibold">
-                  {isLoading ? "Loading verdict" : error ? "Review unavailable" : verdict}
+                  {isLoading ? t("review.loadingVerdict") : error ? t("review.unavailable") : verdict}
                 </h2>
                 {isLoading ? (
                   <p className="mt-3 text-sm leading-6 text-muted-foreground">
-                    Loading current review state.
+                    {t("review.loadingCurrentState")}
                   </p>
                 ) : error ? (
                   <div role="alert" className="mt-3 grid gap-3 text-sm leading-6 text-blocker">
@@ -201,7 +194,7 @@ export function Review() {
                   </div>
                 ) : (
                   <p className="mt-3 text-sm leading-6 text-muted-foreground">
-                    Final verdict: {verdict}. Fatal findings: {fatalFindings}.
+                    {t("review.finalVerdictSummary", { verdict, fatalFindings })}
                   </p>
                 )}
               </div>
@@ -215,7 +208,7 @@ export function Review() {
                     {t("review.qualityReport")}
                   </p>
                   <h2 id="quality-title" className="mt-2 text-xl font-semibold">
-                    {formatVerdict(qualityReport.final_verdict)}
+                    {formatVerdict(language, qualityReport.final_verdict)}
                   </h2>
                 </div>
                 {qualityReport.human_confirmation_required ? (
@@ -225,14 +218,14 @@ export function Review() {
                       onClick={() => void handleQualityConfirmation("confirm_human_review")}
                       className="focus-ring inline-flex h-9 items-center justify-center rounded-md border border-border bg-surface-raised px-3 text-sm font-semibold transition hover:bg-surface"
                     >
-                      Confirm human review
+                      {t("review.confirmHumanReview")}
                     </button>
                     <button
                       type="button"
                       onClick={() => void handleQualityConfirmation("mark_false_positive")}
                       className="focus-ring inline-flex h-9 items-center justify-center rounded-md border border-border bg-surface-raised px-3 text-sm font-semibold transition hover:bg-surface"
                     >
-                      Mark false positive
+                      {t("review.markFalsePositive")}
                     </button>
                   </div>
                 ) : null}
@@ -245,32 +238,32 @@ export function Review() {
               <div className="mt-4 grid gap-2 text-sm sm:grid-cols-2">
                 <div className="rounded-md border border-border bg-surface-raised p-3">
                   <p className="text-xs font-medium uppercase text-muted-foreground">
-                    False positive
+                    {t("review.falsePositive")}
                   </p>
                   <p className="mt-1 font-semibold">
-                    {falsePositiveState ?? qualityReport.false_positive_state}
+                    {formatStatus(language, falsePositiveState ?? qualityReport.false_positive_state)}
                   </p>
                 </div>
                 <div className="rounded-md border border-border bg-surface-raised p-3">
                   <p className="text-xs font-medium uppercase text-muted-foreground">
-                    Human confirmation
+                    {t("review.humanConfirmation")}
                   </p>
                   <p className="mt-1 font-semibold">
-                    {humanConfirmationState ?? qualityReport.human_confirmation_state}
+                    {formatStatus(language, humanConfirmationState ?? qualityReport.human_confirmation_state)}
                   </p>
                 </div>
               </div>
               <div className="mt-4 grid grid-cols-3 gap-2 text-sm">
                 <div className="rounded-md bg-surface-raised p-3">
-                  <p className="text-xs font-medium uppercase text-muted-foreground">Fatal</p>
+                  <p className="text-xs font-medium uppercase text-muted-foreground">{t("review.fatal")}</p>
                   <p className="mt-1 text-lg font-semibold">{qualityReport.fatal_count}</p>
                 </div>
                 <div className="rounded-md bg-surface-raised p-3">
-                  <p className="text-xs font-medium uppercase text-muted-foreground">Important</p>
+                  <p className="text-xs font-medium uppercase text-muted-foreground">{t("review.important")}</p>
                   <p className="mt-1 text-lg font-semibold">{qualityReport.important_count}</p>
                 </div>
                 <div className="rounded-md bg-surface-raised p-3">
-                  <p className="text-xs font-medium uppercase text-muted-foreground">Suggestion</p>
+                  <p className="text-xs font-medium uppercase text-muted-foreground">{t("review.suggestion")}</p>
                   <p className="mt-1 text-lg font-semibold">{qualityReport.suggestion_count}</p>
                 </div>
               </div>
@@ -284,7 +277,7 @@ export function Review() {
                     >
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="rounded-sm bg-blocker/10 px-2 py-1 text-xs font-semibold uppercase text-blocker">
-                          {explanation.severity}
+                          {formatStatus(language, explanation.severity)}
                         </span>
                         <span className="text-sm font-semibold">{explanation.category}</span>
                       </div>
@@ -307,10 +300,9 @@ export function Review() {
         <p className="text-sm font-medium text-muted-foreground">
           {t("review.primaryAction")}
         </p>
-        <h2 className="mt-2 text-xl font-semibold">Rewrite unsupported knowledge as suspicion</h2>
+        <h2 className="mt-2 text-xl font-semibold">{t("review.rewriteUnsupportedKnowledge")}</h2>
         <p className="mt-3 max-w-3xl text-sm leading-6 text-muted-foreground">
-          Replace Mei's direct statement about the sealed ember vein with a grounded inference from
-          accepted furnace debt rumors, then resubmit the chapter for arbitration.
+          {t("review.rewriteUnsupportedKnowledgeDetail")}
         </p>
       </section>
     </div>

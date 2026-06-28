@@ -2,7 +2,7 @@ import { AlertTriangle, ClipboardCheck, FileSearch, ShieldAlert } from "lucide-r
 import { useEffect, useState } from "react";
 
 import { getCurrentReadModel, type CurrentReadModel } from "../api/client";
-import { useI18n } from "../i18n";
+import { formatCategory, useI18n } from "../i18n";
 import { useSessionStore } from "../stores/sessionStore";
 
 type AuditPanelProps = {
@@ -10,7 +10,7 @@ type AuditPanelProps = {
 };
 
 export function AuditPanel({ compact = false }: AuditPanelProps) {
-  const { t } = useI18n();
+  const { language, t } = useI18n();
   const currentNovelId = useSessionStore((state) => state.currentNovelId);
   const [readModel, setReadModel] = useState<CurrentReadModel | null>(null);
 
@@ -44,15 +44,15 @@ export function AuditPanel({ compact = false }: AuditPanelProps) {
   const evidence = fatalFinding?.evidence[0]?.quote;
   const recommendation = fatalFinding?.suggested_action;
   const auditTitle = fatalFinding
-    ? fatalFinding.category.replace(/_/g, " ")
+    ? formatCategory(language, fatalFinding.category)
     : readModel
-      ? "No fatal audit finding"
-      : "Audit evidence loading";
+      ? t("component.noFatalAuditFinding")
+      : t("component.auditEvidenceLoading");
   const auditSummary =
     evidence ??
     (readModel
-      ? "The current persisted read model has no fatal evidence to display."
-      : "Waiting for persisted audit evidence from the local backend.");
+      ? t("component.noFatalEvidence")
+      : t("component.waitingAuditEvidence"));
 
   return (
     <section className="workbench-panel rounded-lg p-5 sm:p-6" aria-labelledby="audit-panel-title">
@@ -90,8 +90,8 @@ export function AuditPanel({ compact = false }: AuditPanelProps) {
             <p className="mt-3 text-sm leading-6 text-muted-foreground">
               {recommendation ??
                 (readModel
-                  ? "No blocking audit recommendation is required for the current projection."
-                  : "Load or seed the persisted demo projection before accepting audit recommendations.")}
+                  ? t("component.noBlockingRecommendation")
+                  : t("component.loadProjectionBeforeRecommendations"))}
             </p>
           </div>
         ) : null}

@@ -1,14 +1,19 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, vi } from "vitest";
+import { afterEach, beforeEach, vi } from "vitest";
 
+import { useSessionStore } from "../stores/sessionStore";
 import { Dashboard } from "./Dashboard";
 
 describe("Dashboard", () => {
+  beforeEach(() => {
+    useSessionStore.setState({ language: "zh" });
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it("renders persisted workbench smoke content", async () => {
+  it("renders persisted workbench chrome in default Chinese", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue({
@@ -41,13 +46,21 @@ describe("Dashboard", () => {
 
     render(<Dashboard />);
 
-    expect(
-      screen.getByRole("heading", { name: "NovelForge Workbench" }),
-    ).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Continue writing" })).toBeTruthy();
-    expect(screen.getByText("Risk")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "NovelForge 工作台" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "继续写作" })).toBeTruthy();
+    expect(screen.getByText("风险")).toBeTruthy();
     expect(await screen.findByText("90")).toBeTruthy();
     expect(screen.getByText("Hidden ember path")).toBeTruthy();
+    expect(screen.getByText("第 1 场")).toBeTruthy();
+    expect(screen.getByText("已起草")).toBeTruthy();
+    expect(screen.getByText("已审计")).toBeTruthy();
+    expect(screen.getByText("已规划")).toBeTruthy();
+    expect(screen.getByText("42 分钟")).toBeTruthy();
+    expect(screen.getByText("3 个场景")).toBeTruthy();
+    expect(screen.queryByText("Scene 1")).toBeNull();
+    expect(screen.queryByText("Projection")).toBeNull();
+    expect(screen.queryByText("42m")).toBeNull();
+    expect(screen.queryByText(/Final verdict/i)).toBeNull();
   });
 
   it("does not render demo blocker evidence when the read model is unavailable", async () => {
@@ -55,7 +68,7 @@ describe("Dashboard", () => {
 
     render(<Dashboard />);
 
-    expect((await screen.findAllByText("Projection unavailable")).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("投影不可用")).length).toBeGreaterThan(0);
     await waitFor(() => {
       expect(screen.queryByText("Character knowledge leak")).toBeNull();
       expect(screen.queryByText(/Mei speaks about the sealed ember vein/)).toBeNull();
@@ -81,8 +94,8 @@ describe("Dashboard", () => {
 
     render(<Dashboard />);
 
-    expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("button", { name: "重试" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
 
     expect(await screen.findByText("Recovered plot")).toBeTruthy();
   });

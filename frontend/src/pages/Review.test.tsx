@@ -1,29 +1,36 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { useSessionStore } from "../stores/sessionStore";
 import { Review } from "./Review";
 
 describe("Review", () => {
+  beforeEach(() => {
+    useSessionStore.setState({ language: "zh" });
+  });
+
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
-  it("renders mocked API verdict data", async () => {
+  it("renders mocked API verdict data in default Chinese", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue({
         ok: true,
-        json: () => Promise.resolve({ final_verdict: "human_review", fatal_findings: 3 }),
+        json: () => Promise.resolve({ final_verdict: "pass", fatal_findings: 0 }),
       }),
     );
 
     render(<Review />);
 
-    expect(screen.getByRole("heading", { name: "Review arbitration" })).toBeTruthy();
-    expect(screen.getByText("Fatal finding evidence")).toBeTruthy();
-    expect(screen.getByText("Primary required action")).toBeTruthy();
-    expect(await screen.findByText("Final verdict: human review. Fatal findings: 3.")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "审稿仲裁" })).toBeTruthy();
+    expect(screen.getByText("正在加载风险指标")).toBeTruthy();
+    expect(screen.getByText("致命发现证据")).toBeTruthy();
+    expect(screen.getByText("首要必需操作")).toBeTruthy();
+    expect(await screen.findByText("最终结论：通过。致命发现：0。")).toBeTruthy();
+    expect(screen.queryByText("Final verdict: pass. Fatal findings: 0.")).toBeNull();
   });
 
   it("renders blocked fatal reviews as pause-level risk", async () => {
@@ -37,9 +44,9 @@ describe("Review", () => {
 
     render(<Review />);
 
-    expect(await screen.findByLabelText("Risk score 90")).toBeTruthy();
-    expect(screen.getByText("Pause for human")).toBeTruthy();
-    expect(screen.queryByLabelText("Risk score 30")).toBeNull();
+    expect(await screen.findByLabelText("风险分数 90")).toBeTruthy();
+    expect(screen.getByText("暂停等待人工")).toBeTruthy();
+    expect(screen.queryByLabelText("Risk score 90")).toBeNull();
   });
 
   it("renders quality report explanations", async () => {
@@ -79,11 +86,21 @@ describe("Review", () => {
 
     render(<Review />);
 
-    expect(await screen.findByText("Quality report")).toBeTruthy();
+    expect(await screen.findByText("质量报告")).toBeTruthy();
+    expect(screen.getAllByText("已阻断").length).toBeGreaterThan(0);
     expect(screen.getByText("hidden_knowledge")).toBeTruthy();
     expect(screen.getByText("Rewrite as suspicion.")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Confirm human review" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Mark false positive" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "确认人工复核" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "标记为误报" })).toBeTruthy();
+    expect(screen.getByText("误报")).toBeTruthy();
+    expect(screen.getByText("人工确认")).toBeTruthy();
+    expect(screen.getByText("未审核")).toBeTruthy();
+    expect(screen.getByText("必需")).toBeTruthy();
+    expect(screen.getByText("致命")).toBeTruthy();
+    expect(screen.getByText("重要")).toBeTruthy();
+    expect(screen.getByText("建议")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Confirm human review" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Mark false positive" })).toBeNull();
   });
 
   it("shows human confirmation for blocked quality report", async () => {
@@ -118,7 +135,7 @@ describe("Review", () => {
 
     render(<Review />);
 
-    expect(await screen.findByRole("button", { name: "Confirm human review" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "确认人工复核" })).toBeTruthy();
   });
 
   it("posts false-positive confirmation and renders returned state", async () => {
@@ -165,11 +182,11 @@ describe("Review", () => {
 
     render(<Review />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Mark false positive" }));
+    fireEvent.click(await screen.findByRole("button", { name: "标记为误报" }));
 
     await waitFor(() => {
-      expect(screen.getByText("marked_false_positive")).toBeTruthy();
-      expect(screen.getByText("confirmed")).toBeTruthy();
+      expect(screen.getByText("已标记误报")).toBeTruthy();
+      expect(screen.getByText("已确认")).toBeTruthy();
     });
   });
 
@@ -186,7 +203,8 @@ describe("Review", () => {
 
     render(<Review />);
 
-    expect((await screen.findByRole("alert")).textContent).toContain("Review data unavailable");
+    expect((await screen.findByRole("alert")).textContent).toContain("审稿数据不可用");
+    expect(screen.getByText("风险指标不可用")).toBeTruthy();
     expect(screen.queryByLabelText("Risk score 0")).toBeNull();
     expect(screen.queryByText("Final verdict: pending. Fatal findings: 0.")).toBeNull();
   });
