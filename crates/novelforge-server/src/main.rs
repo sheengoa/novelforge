@@ -2,8 +2,6 @@ mod app;
 mod routes;
 mod ws;
 
-use std::net::SocketAddr;
-
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -12,11 +10,15 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|_| EnvFilter::new("novelforge_server=info,tower_http=info"));
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
-    let addr = SocketAddr::from(([127, 0, 0, 1], 3000));
-    let listener = tokio::net::TcpListener::bind(addr).await?;
+    let config = app::ServerConfig::from_env()?;
+    let listener = tokio::net::TcpListener::bind(config.bind_addr).await?;
 
-    tracing::info!("listening on {addr}");
-    axum::serve(listener, app::app().await?).await?;
+    tracing::info!(
+        env = config.environment.as_str(),
+        addr = %config.bind_addr,
+        "listening"
+    );
+    axum::serve(listener, app::app_with_config(&config).await?).await?;
 
     Ok(())
 }

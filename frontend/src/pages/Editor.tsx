@@ -12,15 +12,19 @@ import { ChapterPromisePanel } from "../components/ChapterPromisePanel";
 import { SceneBoard } from "../components/SceneBoard";
 import { TaskStatusBar } from "../components/TaskStatusBar";
 import {
+  cancelJob,
   getSceneDraft,
   recoverDraftConflict,
+  retryJob,
   saveSceneDraft,
   startWriteChapter,
 } from "../api/client";
+import { useI18n } from "../i18n";
 import { editorScenes, useEditorStore } from "../stores/editorStore";
 import { useSessionStore } from "../stores/sessionStore";
 
 export function Editor() {
+  const { t } = useI18n();
   const currentChapter = useEditorStore((state) => state.currentChapter);
   const currentSceneId = useEditorStore((state) => state.currentSceneId);
   const currentScene = useEditorStore((state) => state.currentScene);
@@ -30,6 +34,7 @@ export function Editor() {
   const setCurrentScene = useEditorStore((state) => state.setCurrentScene);
   const markSaved = useEditorStore((state) => state.markSaved);
   const currentNovelId = useSessionStore((state) => state.currentNovelId);
+  const currentTaskId = useSessionStore((state) => state.currentTaskId);
   const setCurrentPage = useSessionStore((state) => state.setCurrentPage);
   const setCurrentTaskId = useSessionStore((state) => state.setCurrentTaskId);
   const setJobCounts = useSessionStore((state) => state.setJobCounts);
@@ -153,15 +158,39 @@ export function Editor() {
     setDraftRecoveryMessage(recovery.message);
   }
 
-  function handleCancelJob() {
-    setCurrentTaskId(null);
-    setCurrentJobStep("cancel_requested");
-    setJobRecoveryMessage("Cancel requested");
+  async function handleCancelJob() {
+    if (!currentTaskId) {
+      setJobRecoveryMessage("No active job to cancel");
+      return;
+    }
+
+    try {
+      const job = await cancelJob(currentTaskId);
+      setCurrentJobStep(job.progress_step);
+      setJobRecoveryMessage(`Job ${job.status}`);
+    } catch (error) {
+      setJobRecoveryMessage(
+        error instanceof Error ? `Cancel failed: ${error.message}` : "Cancel failed.",
+      );
+    }
   }
 
-  function handleRetryJob() {
-    setJobRecoveryMessage("Retry requested");
-    void handleSubmit();
+  async function handleRetryJob() {
+    if (!currentTaskId) {
+      setJobRecoveryMessage("No active job to retry");
+      return;
+    }
+
+    try {
+      const job = await retryJob(currentTaskId);
+      setCurrentTaskId(job.queue_job_id);
+      setCurrentJobStep(job.progress_step);
+      setJobRecoveryMessage(`Job ${job.status}`);
+    } catch (error) {
+      setJobRecoveryMessage(
+        error instanceof Error ? `Retry failed: ${error.message}` : "Retry failed.",
+      );
+    }
   }
 
   return (
@@ -172,11 +201,13 @@ export function Editor() {
         <div className="min-w-0">
           <div className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
             <FilePenLine aria-hidden="true" className="h-4 w-4" />
-            Drafting desk
+            {t("editor.kicker")}
           </div>
-          <h1 className="mt-2 text-3xl font-semibold leading-tight sm:text-4xl">Editor</h1>
+          <h1 className="mt-2 text-3xl font-semibold leading-tight sm:text-4xl">
+            {t("editor.title")}
+          </h1>
           <p className="mt-3 max-w-2xl text-base leading-7 text-muted-foreground">
-            {currentChapter} is staged for guarded revision before review arbitration.
+            {currentChapter} {t("editor.description")}
           </p>
         </div>
         <div className="flex flex-wrap gap-3">
@@ -186,7 +217,7 @@ export function Editor() {
             className="focus-ring inline-flex h-11 items-center justify-center gap-2 rounded-md border border-border bg-surface px-4 text-sm font-semibold transition hover:bg-surface-raised"
           >
             <Save aria-hidden="true" className="h-4 w-4" />
-            Mark saved
+            {t("editor.markSaved")}
           </button>
           <button
             type="button"
@@ -195,14 +226,14 @@ export function Editor() {
             className="focus-ring inline-flex h-11 items-center justify-center gap-2 rounded-md bg-accent px-4 text-sm font-semibold text-accent-foreground transition hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-60"
           >
             <SendHorizonal aria-hidden="true" className="h-4 w-4" />
-            {isSubmitting ? "Submitting" : "Submit chapter"}
+            {isSubmitting ? t("editor.submitting") : t("editor.submitChapter")}
           </button>
           <button
             type="button"
             onClick={() => setCurrentPage("review")}
             className="focus-ring inline-flex h-11 items-center justify-center gap-2 rounded-md border border-border bg-surface px-4 text-sm font-semibold transition hover:bg-surface-raised"
           >
-            Review
+            {t("nav.review")}
             <ArrowRight aria-hidden="true" className="h-4 w-4" />
           </button>
         </div>
@@ -231,9 +262,11 @@ export function Editor() {
       <section className="workbench-panel rounded-lg p-5 sm:p-6" aria-labelledby="recovery-controls-title">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <p className="text-sm font-medium text-muted-foreground">Recovery controls</p>
+            <p className="text-sm font-medium text-muted-foreground">
+              {t("editor.recoveryControls")}
+            </p>
             <h2 id="recovery-controls-title" className="mt-2 text-xl font-semibold">
-              Job and draft recovery
+              {t("editor.jobDraftRecovery")}
             </h2>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -243,7 +276,7 @@ export function Editor() {
               className="focus-ring inline-flex h-10 items-center justify-center gap-2 rounded-md border border-border px-3 text-sm font-semibold"
             >
               <XCircle aria-hidden="true" className="h-4 w-4" />
-              Cancel job
+              {t("editor.cancelJob")}
             </button>
             <button
               type="button"
@@ -251,7 +284,7 @@ export function Editor() {
               className="focus-ring inline-flex h-10 items-center justify-center gap-2 rounded-md border border-border px-3 text-sm font-semibold"
             >
               <RotateCcw aria-hidden="true" className="h-4 w-4" />
-              Retry job
+              {t("editor.retryJob")}
             </button>
             <button
               type="button"
@@ -260,14 +293,14 @@ export function Editor() {
               className="focus-ring inline-flex h-10 items-center justify-center gap-2 rounded-md border border-border px-3 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50"
             >
               <RotateCcw aria-hidden="true" className="h-4 w-4" />
-              Reload scene
+              {t("editor.reloadScene")}
             </button>
             <button
               type="button"
               onClick={handleKeepLocalCopy}
               className="focus-ring inline-flex h-10 items-center justify-center rounded-md border border-border px-3 text-sm font-semibold"
             >
-              Keep local copy
+              {t("editor.keepLocalCopy")}
             </button>
           </div>
         </div>
@@ -288,7 +321,7 @@ export function Editor() {
             </span>
           </div>
           <label htmlFor="scene-draft" className="mt-5 block text-sm font-semibold">
-            Scene draft
+            {t("editor.sceneDraft")}
           </label>
           <textarea
             id="scene-draft"
@@ -301,7 +334,7 @@ export function Editor() {
         <div className="flex flex-col gap-4">
           <ChapterPromisePanel />
           <div className="workbench-panel rounded-lg p-5">
-            <h2 className="text-lg font-semibold">Scene list</h2>
+            <h2 className="text-lg font-semibold">{t("editor.sceneList")}</h2>
             <div className="mt-4 grid gap-2">
               {editorScenes.map((scene) => (
                 <button

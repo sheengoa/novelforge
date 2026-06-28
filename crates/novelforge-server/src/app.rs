@@ -3,40 +3,156 @@ use axum::{
     http::StatusCode,
     middleware::{self, Next},
     response::Response,
-    routing::{get, post, put},
+    routing::{get, get_service, post, put},
     Router,
 };
+use novelforge_core::ids::JobId;
 use sqlx::SqlitePool;
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Instant,
+};
+use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 
 use crate::{routes, ws};
 
 const DEFAULT_DATABASE_URL: &str = "sqlite:.novelforge/novelforge.sqlite";
+const DEFAULT_BIND_ADDR: &str = "127.0.0.1:3000";
+const DEFAULT_ENV: &str = "development";
 const DEFAULT_SESSION_TOKEN: &str = "local-dev-token";
+const INTERRUPTED_JOB_THRESHOLD_NANOS: i128 = 5 * 60 * 1_000_000_000;
 
 #[derive(Clone)]
 pub struct AppState {
     pub pool: SqlitePool,
-    pub session_token: String,
+    pub ws_tickets: Arc<Mutex<HashMap<String, JobWsTicket>>>,
 }
 
-pub async fn app() -> anyhow::Result<Router> {
-    let database_url = std::env::var("NOVELFORGE_DATABASE_URL")
-        .unwrap_or_else(|_| DEFAULT_DATABASE_URL.to_owned());
-    let pool = novelforge_store::db::connect(&database_url).await?;
+#[derive(Clone, Debug)]
+pub struct JobWsTicket {
+    pub job_id: JobId,
+    pub expires_at: Instant,
+}
 
-    Ok(app_with_pool_and_token(pool, session_token()))
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ServerEnvironment {
+    Development,
+    Production,
+}
+
+#[derive(Clone, Debug)]
+pub struct ServerConfig {
+    pub database_url: String,
+    pub session_token: String,
+    pub bind_addr: SocketAddr,
+    pub environment: ServerEnvironment,
+}
+
+impl ServerConfig {
+    pub fn from_env() -> anyhow::Result<Self> {
+        let database_url = std::env::var("NOVELFORGE_DATABASE_URL")
+            .unwrap_or_else(|_| DEFAULT_DATABASE_URL.to_owned());
+        let session_token = std::env::var("NOVELFORGE_SESSION_TOKEN")
+            .unwrap_or_else(|_| DEFAULT_SESSION_TOKEN.to_owned());
+        let bind_addr =
+            std::env::var("NOVELFORGE_BIND_ADDR").unwrap_or_else(|_| DEFAULT_BIND_ADDR.to_owned());
+        let environment =
+            std::env::var("NOVELFORGE_ENV").unwrap_or_else(|_| DEFAULT_ENV.to_owned());
+
+        Self::from_values(&database_url, &session_token, &bind_addr, &environment)
+    }
+
+    pub fn from_values(
+        database_url: &str,
+        session_token: &str,
+        bind_addr: &str,
+        environment: &str,
+    ) -> anyhow::Result<Self> {
+        let database_url = database_url.trim();
+        if database_url.is_empty() {
+            anyhow::bail!("database URL must not be blank");
+        }
+
+        let session_token = session_token.trim();
+        if session_token.is_empty() {
+            anyhow::bail!("session token must not be blank");
+        }
+
+        let bind_addr = bind_addr.parse::<SocketAddr>()?;
+        let environment = ServerEnvironment::parse(environment)?;
+
+        if environment == ServerEnvironment::Production && session_token == DEFAULT_SESSION_TOKEN {
+            anyhow::bail!("production session token must be changed");
+        }
+
+        Ok(Self {
+            database_url: database_url.to_owned(),
+            session_token: session_token.to_owned(),
+            bind_addr,
+            environment,
+        })
+    }
+}
+
+impl ServerEnvironment {
+    fn parse(value: &str) -> anyhow::Result<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "development" => Ok(Self::Development),
+            "production" => Ok(Self::Production),
+            other => anyhow::bail!("unsupported NOVELFORGE_ENV: {other}"),
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Development => "development",
+            Self::Production => "production",
+        }
+    }
+}
+
+pub async fn app_with_config(config: &ServerConfig) -> anyhow::Result<Router> {
+    let pool = novelforge_store::db::connect(&config.database_url).await?;
+    novelforge_store::job_queue::mark_interrupted_running_jobs(
+        &pool,
+        INTERRUPTED_JOB_THRESHOLD_NANOS,
+    )
+    .await?;
+
+    Ok(app_with_pool_token_and_static(
+        pool,
+        config.session_token.clone(),
+        static_assets_dir(),
+    ))
 }
 
 #[cfg(test)]
 pub fn app_with_pool(pool: SqlitePool) -> Router {
-    app_with_pool_and_token(pool, DEFAULT_SESSION_TOKEN.to_owned())
+    app_with_pool_token_and_static(pool, DEFAULT_SESSION_TOKEN.to_owned(), None)
 }
 
+#[cfg(test)]
+fn app_with_pool_and_static(pool: SqlitePool, static_dir: PathBuf) -> Router {
+    app_with_pool_token_and_static(pool, DEFAULT_SESSION_TOKEN.to_owned(), Some(static_dir))
+}
+
+#[cfg(test)]
 fn app_with_pool_and_token(pool: SqlitePool, session_token: String) -> Router {
+    app_with_pool_token_and_static(pool, session_token, None)
+}
+
+fn app_with_pool_token_and_static(
+    pool: SqlitePool,
+    session_token: String,
+    static_dir: Option<PathBuf>,
+) -> Router {
     let state = AppState {
         pool,
-        session_token: session_token.clone(),
+        ws_tickets: Arc::new(Mutex::new(HashMap::new())),
     };
     let protected = Router::new()
         .route(
@@ -86,6 +202,7 @@ fn app_with_pool_and_token(pool: SqlitePool, session_token: String) -> Router {
             post(routes::confirm_current_quality_report),
         )
         .route("/api/diagnostics", get(routes::diagnostics))
+        .route("/api/diagnostics/export", get(routes::diagnostics_export))
         .route("/api/operations", get(routes::operations))
         .route(
             "/api/recovery/provider-config",
@@ -108,20 +225,36 @@ fn app_with_pool_and_token(pool: SqlitePool, session_token: String) -> Router {
             "/api/settings/provider/health",
             post(routes::provider_health),
         )
+        .route(
+            "/api/ws/jobs/:job_id/ticket",
+            post(ws::create_job_ws_ticket),
+        )
         .route_layer(middleware::from_fn_with_state(
             session_token,
             require_session,
         ))
         .with_state(state.clone());
 
-    Router::new()
+    let router = Router::new()
         .route("/api/health", get(routes::health))
         .route(
             "/api/ws/jobs/:job_id",
             get(ws::job_ws).with_state(state.clone()),
         )
         .merge(protected)
-        .layer(TraceLayer::new_for_http())
+        .layer(TraceLayer::new_for_http());
+
+    if let Some(static_dir) = static_dir {
+        return router
+            .route(
+                "/",
+                get_service(ServeFile::new(static_dir.join("index.html")))
+                    .handle_error(|_| async { StatusCode::NOT_FOUND }),
+            )
+            .nest_service("/assets", ServeDir::new(static_dir.join("assets")));
+    }
+
+    router
 }
 
 async fn require_session(
@@ -142,8 +275,12 @@ async fn require_session(
     }
 }
 
-fn session_token() -> String {
-    std::env::var("NOVELFORGE_SESSION_TOKEN").unwrap_or_else(|_| DEFAULT_SESSION_TOKEN.to_owned())
+fn static_assets_dir() -> Option<PathBuf> {
+    let path = std::env::var("NOVELFORGE_STATIC_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("frontend/dist"));
+
+    path.join("index.html").exists().then_some(path)
 }
 
 #[cfg(test)]
@@ -154,6 +291,34 @@ mod tests {
     };
     use serde_json::Value;
     use tower::ServiceExt;
+
+    #[test]
+    fn production_config_rejects_default_session_token() {
+        let err = super::ServerConfig::from_values(
+            "sqlite:.novelforge/novelforge.sqlite",
+            "local-dev-token",
+            "127.0.0.1:3000",
+            "production",
+        )
+        .unwrap_err();
+
+        assert!(err
+            .to_string()
+            .contains("production session token must be changed"));
+    }
+
+    #[test]
+    fn development_config_allows_local_defaults() {
+        let config = super::ServerConfig::from_values(
+            "sqlite:.novelforge/novelforge.sqlite",
+            "local-dev-token",
+            "127.0.0.1:3000",
+            "development",
+        )
+        .unwrap();
+
+        assert_eq!(config.bind_addr.to_string(), "127.0.0.1:3000");
+    }
 
     #[tokio::test]
     async fn health_route_returns_status_ok() {
@@ -177,6 +342,45 @@ mod tests {
         let json: Value = serde_json::from_slice(&body).expect("body should be JSON");
 
         assert_eq!(json, serde_json::json!({ "status": "ok" }));
+    }
+
+    #[tokio::test]
+    async fn serves_static_index_without_breaking_api_routes() {
+        let root = std::env::temp_dir().join(format!("novelforge-static-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(root.join("assets")).unwrap();
+        std::fs::write(root.join("index.html"), "<html>NovelForge</html>").unwrap();
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool_and_static(pool, root.clone());
+
+        let index_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("static request should succeed");
+        assert_eq!(index_response.status(), StatusCode::OK);
+        let body = to_bytes(index_response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let html = String::from_utf8(body.to_vec()).unwrap();
+        assert!(html.contains("NovelForge"));
+
+        let api_response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/health")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("health request should succeed");
+        assert_eq!(api_response.status(), StatusCode::OK);
+
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[tokio::test]
@@ -231,6 +435,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn job_ws_ticket_route_requires_session_token() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool);
+        let job_id = uuid::Uuid::now_v7();
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/ws/jobs/{job_id}/ticket"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn job_ws_ticket_route_returns_ticket_for_valid_session_token() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool);
+        let job_id = uuid::Uuid::now_v7();
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/ws/jobs/{job_id}/ticket"))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let json: Value = serde_json::from_slice(&body).unwrap();
+
+        assert!(json["ticket"]
+            .as_str()
+            .is_some_and(|value| !value.is_empty()));
+        assert_eq!(json["expires_in_seconds"], 30);
+    }
+
+    #[tokio::test]
     async fn protected_api_route_accepts_custom_session_token() {
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         let app = super::app_with_pool_and_token(pool, "rotated-token".to_owned());
@@ -247,6 +499,160 @@ mod tests {
             .unwrap();
 
         assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn create_novel_rejects_empty_title() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/novels")
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"title":"   ","target_reader":"Progression readers","long_term_promise":"A fallen heir rebuilds a flame empire."}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_error_response(response, StatusCode::BAD_REQUEST, "invalid_novel_title").await;
+    }
+
+    #[tokio::test]
+    async fn create_novel_rejects_overlong_title() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool);
+        let payload = serde_json::json!({
+            "title": "A".repeat(121),
+            "target_reader": "Progression readers",
+            "long_term_promise": "A fallen heir rebuilds a flame empire."
+        });
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/novels")
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_error_response(response, StatusCode::BAD_REQUEST, "invalid_novel_title").await;
+    }
+
+    #[tokio::test]
+    async fn save_scene_draft_route_rejects_empty_draft() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool);
+        let novel_id = uuid::Uuid::now_v7();
+        let scene_id = uuid::Uuid::now_v7();
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/novels/{novel_id}/scenes/{scene_id}/draft"))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(r#"{"base_revision":null,"draft_text":"   "}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_error_response(response, StatusCode::BAD_REQUEST, "empty_draft_text").await;
+    }
+
+    #[tokio::test]
+    async fn save_scene_draft_route_rejects_overlarge_draft() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool);
+        let novel_id = uuid::Uuid::now_v7();
+        let scene_id = uuid::Uuid::now_v7();
+        let payload = serde_json::json!({
+            "base_revision": null,
+            "draft_text": "x".repeat(novelforge_core::api::DRAFT_TEXT_MAX_BYTES + 1)
+        });
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/novels/{novel_id}/scenes/{scene_id}/draft"))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_error_response(response, StatusCode::PAYLOAD_TOO_LARGE, "draft_too_large").await;
+    }
+
+    #[tokio::test]
+    async fn provider_settings_rejects_invalid_api_key_env_name() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/settings/provider")
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"provider_kind":"openai_compatible","base_url":"https://api.example.com/v1","model":"test-model","api_key_env":"bad-key","allow_local_base_url":false}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_error_response(response, StatusCode::BAD_REQUEST, "invalid_api_key_env").await;
+    }
+
+    #[tokio::test]
+    async fn job_queue_route_rejects_overlarge_payload() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool);
+        let payload = serde_json::json!({
+            "job_kind": "write_chapter",
+            "payload_json": {
+                "source": "x".repeat(novelforge_core::api::JOB_PAYLOAD_MAX_BYTES + 1)
+            }
+        });
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/jobs")
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_error_response(
+            response,
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "job_payload_too_large",
+        )
+        .await;
     }
 
     #[tokio::test]
@@ -504,7 +910,7 @@ mod tests {
             .await
             .unwrap();
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(json["status"], "queued");
+        assert_eq!(json["status"], "retry_queued");
     }
 
     #[tokio::test]
@@ -655,6 +1061,116 @@ mod tests {
         assert_eq!(json["operations"][0]["message"], "provider timeout");
         assert!(json["operations"][0]["created_at"].is_string());
         assert_eq!(json["operations"][1]["operation_kind"], "backup");
+    }
+
+    #[tokio::test]
+    async fn diagnostics_export_returns_redacted_incident_payload() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        novelforge_store::settings::save_provider_settings(
+            &pool,
+            &novelforge_core::api::ProviderSettingsRequest {
+                provider_kind: "openai_compatible".to_owned(),
+                base_url: Some("https://api.example.com/v1".to_owned()),
+                model: "writer-model".to_owned(),
+                api_key_env: Some("NOVELFORGE_TEST_SECRET".to_owned()),
+                allow_local_base_url: false,
+            },
+        )
+        .await
+        .unwrap();
+        novelforge_store::operation_history::record_operation(
+            &pool,
+            "backup",
+            "ok",
+            "backup created",
+            serde_json::json!({ "path": "backup-a" }),
+        )
+        .await
+        .unwrap();
+        novelforge_store::telemetry::record_llm_call(
+            &pool,
+            novelforge_store::telemetry::NewLlmCall {
+                novel_id: None,
+                provider_kind: "mock".to_owned(),
+                model: "writer".to_owned(),
+                operation: "writer:draft".to_owned(),
+                prompt_tokens: 10,
+                completion_tokens: 20,
+                latency_ms: 100,
+                retry_count: 0,
+                status: "error".to_owned(),
+                error_kind: Some("timeout".to_owned()),
+            },
+        )
+        .await
+        .unwrap();
+        novelforge_store::job_queue::enqueue_job(
+            &pool,
+            None,
+            "write_chapter",
+            serde_json::json!({ "kind": "diagnostics-test" }),
+        )
+        .await
+        .unwrap();
+
+        let response = super::app_with_pool(pool)
+            .oneshot(
+                Request::builder()
+                    .uri("/api/diagnostics/export")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("diagnostics export request should succeed");
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.headers().get("x-novelforge-trace-id").is_some());
+
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let json: Value = serde_json::from_slice(&body).expect("body should be JSON");
+
+        assert!(json["trace_id"].is_string());
+        assert!(json["settings"]["api_key_configured"].is_boolean());
+        assert_eq!(json["settings"]["api_key_env"], "NOVELFORGE_TEST_SECRET");
+        assert_eq!(
+            json["diagnostics"]["failure_classes"][0]["error_kind"],
+            "provider_timeout"
+        );
+        assert_eq!(json["recent_operations"][0]["operation_kind"], "backup");
+        assert_eq!(json["job_summary"]["total_jobs"], 1);
+        assert!(json["migration_version"].is_number());
+        assert!(!String::from_utf8_lossy(&body).contains("sk-"));
+    }
+
+    #[tokio::test]
+    async fn diagnostics_export_handles_empty_job_queue() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+
+        let response = super::app_with_pool(pool)
+            .oneshot(
+                Request::builder()
+                    .uri("/api/diagnostics/export")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("diagnostics export request should succeed");
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let json: Value = serde_json::from_slice(&body).expect("body should be JSON");
+
+        assert_eq!(json["job_summary"]["total_jobs"], 0);
+        assert_eq!(json["job_summary"]["queued_jobs"], 0);
+        assert_eq!(json["job_summary"]["running_jobs"], 0);
+        assert_eq!(json["job_summary"]["failed_jobs"], 0);
+        assert_eq!(json["job_summary"]["cancelled_jobs"], 0);
     }
 
     #[tokio::test]
@@ -857,6 +1373,20 @@ mod tests {
         assert!(!json["chapters"].as_array().unwrap().is_empty());
         assert!(!json["audit_records"].as_array().unwrap().is_empty());
         assert!(!json["plotlines"].as_array().unwrap().is_empty());
+    }
+
+    async fn assert_error_response(
+        response: axum::response::Response,
+        status: StatusCode,
+        error_code: &str,
+    ) {
+        assert_eq!(response.status(), status);
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let json: Value = serde_json::from_slice(&body).expect("body should be JSON");
+
+        assert_eq!(json["error"], error_code);
     }
 
     #[tokio::test]

@@ -29,12 +29,5 @@ jobs:
       - name: Install cargo-audit
         run: cargo install cargo-audit --locked
 
-      - name: Verify
-        run: ./scripts/verify.sh
-
-      - name: Rust advisory audit
-        run: cargo audit
-
-      - name: Frontend advisory audit
-        working-directory: frontend
-        run: npm audit --audit-level=moderate
+      - name: Release check
+        run: ./scripts/release-check.sh

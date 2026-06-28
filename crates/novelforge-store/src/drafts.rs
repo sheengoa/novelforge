@@ -2,7 +2,7 @@
 
 use anyhow::{bail, Result};
 use novelforge_core::{
-    api::SceneDraftResponse,
+    api::{validate_draft_text, SceneDraftResponse},
     ids::{NovelId, SceneId},
 };
 use sqlx::SqlitePool;
@@ -43,6 +43,10 @@ pub async fn save_scene_draft(
     base_revision: Option<u64>,
     draft_text: String,
 ) -> Result<SceneDraftResponse> {
+    if let Err(error) = validate_draft_text(&draft_text) {
+        bail!(error.code());
+    }
+
     let current_revision: Option<i64> = sqlx::query_scalar(
         r#"
         SELECT MAX(revision)
@@ -134,5 +138,23 @@ mod tests {
             .unwrap_err();
 
         assert!(err.to_string().contains("draft revision conflict"));
+    }
+
+    #[tokio::test]
+    async fn rejects_overlarge_draft_text() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let novel_id = NovelId::new();
+        let scene_id = SceneId::new();
+        let err = save_scene_draft(
+            &pool,
+            novel_id,
+            scene_id,
+            None,
+            "x".repeat(novelforge_core::api::DRAFT_TEXT_MAX_BYTES + 1),
+        )
+        .await
+        .unwrap_err();
+
+        assert!(err.to_string().contains("draft_too_large"));
     }
 }

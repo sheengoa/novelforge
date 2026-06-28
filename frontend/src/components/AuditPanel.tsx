@@ -2,6 +2,7 @@ import { AlertTriangle, ClipboardCheck, FileSearch, ShieldAlert } from "lucide-r
 import { useEffect, useState } from "react";
 
 import { getCurrentReadModel, type CurrentReadModel } from "../api/client";
+import { useI18n } from "../i18n";
 import { useSessionStore } from "../stores/sessionStore";
 
 type AuditPanelProps = {
@@ -9,6 +10,7 @@ type AuditPanelProps = {
 };
 
 export function AuditPanel({ compact = false }: AuditPanelProps) {
+  const { t } = useI18n();
   const currentNovelId = useSessionStore((state) => state.currentNovelId);
   const [readModel, setReadModel] = useState<CurrentReadModel | null>(null);
 
@@ -59,7 +61,7 @@ export function AuditPanel({ compact = false }: AuditPanelProps) {
           <ShieldAlert aria-hidden="true" className="h-5 w-5 text-blocker" />
         </div>
         <div className="min-w-0">
-          <p className="text-sm font-medium text-blocker">Fatal audit</p>
+          <p className="text-sm font-medium text-blocker">{t("component.fatalAudit")}</p>
           <h2 id="audit-panel-title" className="mt-2 text-xl font-semibold">
             {auditTitle}
           </h2>
@@ -73,7 +75,7 @@ export function AuditPanel({ compact = false }: AuditPanelProps) {
         <div className="rounded-md border border-border bg-surface-raised p-4">
           <div className="flex items-center gap-2 text-sm font-semibold">
             <FileSearch aria-hidden="true" className="h-4 w-4 text-muted-foreground" />
-            Fatal finding evidence
+            {t("component.fatalEvidence")}
           </div>
           <p className="mt-3 text-sm leading-6 text-muted-foreground">
             {auditSummary}
@@ -83,7 +85,7 @@ export function AuditPanel({ compact = false }: AuditPanelProps) {
           <div className="rounded-md border border-border bg-surface-raised p-4">
             <div className="flex items-center gap-2 text-sm font-semibold">
               <ClipboardCheck aria-hidden="true" className="h-4 w-4 text-muted-foreground" />
-              Audit recommendation
+              {t("component.auditRecommendation")}
             </div>
             <p className="mt-3 text-sm leading-6 text-muted-foreground">
               {recommendation ??
@@ -100,7 +102,7 @@ export function AuditPanel({ compact = false }: AuditPanelProps) {
         className="focus-ring mt-5 inline-flex h-11 items-center justify-center gap-2 rounded-md border border-border bg-surface px-4 text-sm font-semibold transition hover:bg-surface-raised"
       >
         <AlertTriangle aria-hidden="true" className="h-4 w-4 text-blocker" />
-        Inspect evidence
+        {t("component.inspectEvidence")}
       </button>
     </section>
   );

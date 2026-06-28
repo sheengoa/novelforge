@@ -1,6 +1,7 @@
 use anyhow::Result;
 use novelforge_core::ids::NovelId;
 use novelforge_llm::provider::LlmRequest;
+use serde::de::DeserializeOwned;
 use sqlx::SqlitePool;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +52,28 @@ pub struct AgentCallTelemetry<'a> {
     pub error_kind: Option<&'a str>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClassifiedProviderError {
+    pub error_kind: &'static str,
+    pub message: String,
+}
+
+pub fn parse_structured_provider_json<T: DeserializeOwned>(
+    text: &str,
+) -> std::result::Result<T, ClassifiedProviderError> {
+    let value = serde_json::from_str::<serde_json::Value>(text).map_err(|error| {
+        ClassifiedProviderError {
+            error_kind: "provider_invalid_json",
+            message: error.to_string(),
+        }
+    })?;
+
+    serde_json::from_value(value).map_err(|error| ClassifiedProviderError {
+        error_kind: "provider_schema_mismatch",
+        message: error.to_string(),
+    })
+}
+
 pub async fn record_agent_call(pool: &SqlitePool, call: AgentCallTelemetry<'_>) -> Result<()> {
     novelforge_store::telemetry::record_llm_call(
         pool,
@@ -74,6 +97,7 @@ pub async fn record_agent_call(pool: &SqlitePool, call: AgentCallTelemetry<'_>) 
 mod tests {
     use super::*;
     use novelforge_core::api::{ProviderRouteRequest, ProviderSettingsRequest};
+    use serde::Deserialize;
 
     #[tokio::test]
     async fn writer_agent_uses_writer_route_model_override() {
@@ -185,5 +209,42 @@ mod tests {
         assert_eq!(diagnostics.total_llm_calls, 1);
         assert_eq!(diagnostics.total_tokens, 30);
         assert_eq!(diagnostics.average_latency_ms, 123);
+    }
+
+    #[derive(Debug, Deserialize, PartialEq, Eq)]
+    struct ProviderScenes {
+        scene_1: String,
+        scene_2: String,
+    }
+
+    #[test]
+    fn parse_structured_provider_json_classifies_invalid_json() {
+        let error = parse_structured_provider_json::<ProviderScenes>("not json").unwrap_err();
+
+        assert_eq!(error.error_kind, "provider_invalid_json");
+    }
+
+    #[test]
+    fn parse_structured_provider_json_classifies_schema_mismatch() {
+        let error = parse_structured_provider_json::<ProviderScenes>(r#"{"scene_1":"only one"}"#)
+            .unwrap_err();
+
+        assert_eq!(error.error_kind, "provider_schema_mismatch");
+    }
+
+    #[test]
+    fn parse_structured_provider_json_accepts_expected_shape() {
+        let scenes = parse_structured_provider_json::<ProviderScenes>(
+            r#"{"scene_1":"one","scene_2":"two"}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            scenes,
+            ProviderScenes {
+                scene_1: "one".to_owned(),
+                scene_2: "two".to_owned(),
+            }
+        );
     }
 }

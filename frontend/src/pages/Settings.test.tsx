@@ -32,6 +32,36 @@ describe("Settings", () => {
     expect(screen.queryByText("No API key is configured for this provider.")).toBeNull();
   });
 
+  it("retries loading settings after the backend is unavailable", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 503,
+        statusText: "Service Unavailable",
+        text: () => Promise.resolve("settings unavailable"),
+      })
+      .mockResolvedValue({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            provider_kind: "mock",
+            base_url: null,
+            model: "mock-three-scenes",
+            api_key_configured: false,
+            allow_local_base_url: false,
+          }),
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<Settings />);
+
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    expect(await screen.findByText("Provider setup")).toBeTruthy();
+  });
+
   it("shows provider setup and operation history", async () => {
     vi.stubGlobal(
       "fetch",
@@ -328,6 +358,28 @@ describe("Settings", () => {
                   created_at: "123",
                 },
               ],
+          }),
+        });
+      }
+
+      if (url === "/api/diagnostics/export") {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              trace_id: "trace-1",
+              settings: {
+                provider_kind: "openai_compatible",
+                base_url: "https://api.example.com/v1",
+                model: "nf-test-model",
+                api_key_env: "NOVELFORGE_REAL_PROVIDER_API_KEY",
+                api_key_configured: true,
+                allow_local_base_url: false,
+              },
+              diagnostics: {},
+              recent_operations: [],
+              job_summary: { total_jobs: 1 },
+              migration_version: 0,
             }),
         });
       }
@@ -399,6 +451,15 @@ describe("Settings", () => {
     });
     expect(anchorClick).toHaveBeenCalled();
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:novelforge-export");
+
+    fireEvent.click(screen.getByRole("button", { name: "Export diagnostics" }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/diagnostics/export",
+        expect.objectContaining({ headers: expect.any(Object) }),
+      );
+    });
 
     fireEvent.click(screen.getByRole("button", { name: "Check backup recovery" }));
 

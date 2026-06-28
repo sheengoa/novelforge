@@ -1,5 +1,6 @@
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
+use std::net::{IpAddr, Ipv6Addr};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderConfig {
@@ -44,13 +45,19 @@ pub fn validate_provider_config(config: &ProviderConfig) -> Result<()> {
     }
 
     if let Some(base_url) = config.base_url.as_deref() {
-        let normalized = base_url.trim().to_ascii_lowercase();
+        let normalized = base_url.trim();
 
         if normalized.is_empty() {
             bail!("provider base URL cannot be blank");
         }
 
-        if !config.allow_local_base_url && is_local_or_private_url(&normalized) {
+        let parsed = reqwest::Url::parse(normalized)
+            .map_err(|_| anyhow::anyhow!("provider base URL is invalid"))?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            bail!("provider base URL scheme is not supported");
+        }
+
+        if !config.allow_local_base_url && is_local_or_private_url(&parsed) {
             bail!("local provider URL is not allowed without explicit local override");
         }
     }
@@ -58,25 +65,41 @@ pub fn validate_provider_config(config: &ProviderConfig) -> Result<()> {
     Ok(())
 }
 
-fn is_local_or_private_url(url: &str) -> bool {
-    [
-        "localhost",
-        "127.",
-        "0.0.0.0",
-        "[::1]",
-        "://10.",
-        "://192.168.",
-        "://172.16.",
-        "://172.17.",
-        "://172.18.",
-        "://172.19.",
-        "://172.2",
-        "://172.30.",
-        "://172.31.",
-        "169.254.169.254",
-    ]
-    .iter()
-    .any(|pattern| url.contains(pattern))
+fn is_local_or_private_url(url: &reqwest::Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return true;
+    };
+
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+
+    let host_for_ip = host.trim_start_matches('[').trim_end_matches(']');
+
+    match host_for_ip.parse::<IpAddr>() {
+        Ok(IpAddr::V4(addr)) => {
+            addr.is_loopback()
+                || addr.is_private()
+                || addr.is_link_local()
+                || addr.is_unspecified()
+                || addr.octets() == [169, 254, 169, 254]
+        }
+        Ok(IpAddr::V6(addr)) => {
+            addr.is_loopback()
+                || addr.is_unspecified()
+                || is_unique_local_ipv6(addr)
+                || is_unicast_link_local_ipv6(addr)
+        }
+        Err(_) => false,
+    }
+}
+
+fn is_unique_local_ipv6(addr: Ipv6Addr) -> bool {
+    (addr.segments()[0] & 0xfe00) == 0xfc00
+}
+
+fn is_unicast_link_local_ipv6(addr: Ipv6Addr) -> bool {
+    (addr.segments()[0] & 0xffc0) == 0xfe80
 }
 
 #[cfg(test)]
@@ -133,6 +156,35 @@ mod tests {
             model: "test-model".to_owned(),
             api_key_env: None,
             allow_local_base_url: true,
+        };
+
+        validate_provider_config(&config).unwrap();
+    }
+
+    #[test]
+    fn rejects_unsupported_provider_url_scheme() {
+        let config = ProviderConfig {
+            provider_kind: "openai_compatible".to_owned(),
+            base_url: Some("file:///tmp/provider".to_owned()),
+            model: "test-model".to_owned(),
+            api_key_env: None,
+            allow_local_base_url: true,
+        };
+
+        let err = validate_provider_config(&config).unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("provider base URL scheme is not supported"));
+    }
+
+    #[test]
+    fn ignores_private_address_substrings_outside_host() {
+        let config = ProviderConfig {
+            provider_kind: "openai_compatible".to_owned(),
+            base_url: Some("https://api.example.com/v1?q=127.0.0.1".to_owned()),
+            model: "test-model".to_owned(),
+            api_key_env: None,
+            allow_local_base_url: false,
         };
 
         validate_provider_config(&config).unwrap();

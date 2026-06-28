@@ -12,6 +12,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 
 import { getCurrentReadModel, type CurrentReadModel } from "../api/client";
+import { useI18n } from "../i18n";
 import { useSessionStore } from "../stores/sessionStore";
 
 function toneClass(tone: string) {
@@ -43,10 +44,12 @@ function formatStatus(status: string): string {
 }
 
 export function Dashboard() {
+  const { t } = useI18n();
   const currentNovelId = useSessionStore((state) => state.currentNovelId);
   const setCurrentPage = useSessionStore((state) => state.setCurrentPage);
   const [readModel, setReadModel] = useState<CurrentReadModel | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -71,7 +74,7 @@ export function Dashboard() {
     return () => {
       active = false;
     };
-  }, [currentNovelId]);
+  }, [currentNovelId, reloadKey]);
 
   const fatalFinding = readModel?.latest_verdict?.accepted_findings.find(
     (finding) => finding.severity === "fatal",
@@ -92,30 +95,30 @@ export function Dashboard() {
       })) ?? [
         {
           label: "Projection",
-          status: loadError ? "Unavailable" : "Loading",
+          status: loadError ? t("dashboard.projectionUnavailable") : t("dashboard.loadingProjection"),
           tone: "neutral",
         },
       ],
-    [loadError, readModel],
+    [loadError, readModel, t],
   );
   const metrics = [
     {
-      label: "Elapsed",
+      label: t("dashboard.elapsed"),
       value: readModel ? "42m" : "--",
-      detail: readModel ? "persisted workflow" : "waiting for projection",
+      detail: readModel ? t("dashboard.persistedWorkflow") : t("dashboard.waitingProjection"),
       icon: Clock3,
     },
     {
-      label: "Blockers",
+      label: t("dashboard.blockers"),
       value: blockerCount === null ? "--" : String(blockerCount),
-      detail: blockerCount === 1 ? "fatal issue" : "active issues",
+      detail: blockerCount === 1 ? t("dashboard.fatalIssue") : t("dashboard.activeIssues"),
       icon: ShieldX,
     },
     {
-      label: "Accepted",
+      label: t("dashboard.accepted"),
       value:
         acceptedScenes === null || totalScenes === null ? "--" : `${acceptedScenes}/${totalScenes}`,
-      detail: "scenes cleared",
+      detail: t("dashboard.scenesCleared"),
       icon: FileCheck2,
     },
   ];
@@ -123,17 +126,17 @@ export function Dashboard() {
   const blockerTitle = fatalFinding
     ? formatStatus(fatalFinding.category)
     : readModel
-      ? "No blocking issue"
+      ? t("dashboard.noBlockingIssue")
       : loadError
-        ? "Projection unavailable"
-        : "Loading projection";
+        ? t("dashboard.projectionUnavailable")
+        : t("dashboard.loadingProjection");
   const blockerDetail =
     fatalFinding?.evidence[0]?.quote ??
     (readModel
-      ? "The current persisted projection has no fatal blocker to display."
+      ? t("dashboard.noFatalDetail")
       : loadError
-        ? "Run demo seed or check the local API before opening review evidence."
-        : "Waiting for persisted blocker evidence from the local backend.");
+        ? t("dashboard.offlineDetail")
+        : t("dashboard.waitingEvidence"));
 
   return (
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
@@ -143,11 +146,10 @@ export function Dashboard() {
             {readModel?.novel.title ?? "Ember Ascendant"}
           </p>
           <h1 className="mt-2 text-3xl font-semibold leading-tight sm:text-4xl">
-            NovelForge Workbench
+            {t("dashboard.title")}
           </h1>
           <p className="mt-3 max-w-2xl text-base leading-7 text-muted-foreground">
-            Scene drafting is paused at audit arbitration while the accepted timeline remains
-            protected from unsupported character knowledge.
+            {t("dashboard.subtitle")}
           </p>
         </div>
         <div className="flex flex-wrap gap-3">
@@ -157,12 +159,12 @@ export function Dashboard() {
             className="focus-ring inline-flex h-11 items-center justify-center gap-2 rounded-md bg-accent px-4 text-sm font-semibold text-accent-foreground transition hover:opacity-95"
           >
             <PenLine aria-hidden="true" className="h-4 w-4" />
-            Continue writing
+            {t("dashboard.continueWriting")}
           </button>
           <button
             type="button"
-            aria-label="Pause current task"
-            title="Pause current task"
+            aria-label={t("dashboard.pauseTask")}
+            title={t("dashboard.pauseTask")}
             className="focus-ring inline-flex h-11 w-11 items-center justify-center rounded-md border border-border bg-surface text-muted-foreground transition hover:bg-surface-raised hover:text-foreground"
           >
             <Pause aria-hidden="true" className="h-4 w-4" />
@@ -170,29 +172,45 @@ export function Dashboard() {
         </div>
       </section>
 
+      {loadError ? (
+        <div
+          role="alert"
+          className="flex flex-col gap-3 rounded-md border border-blocker/30 bg-blocker/10 p-4 text-sm font-semibold text-blocker sm:flex-row sm:items-center sm:justify-between"
+        >
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={() => setReloadKey((key) => key + 1)}
+            className="focus-ring inline-flex h-10 items-center justify-center rounded-md border border-blocker/30 px-3 text-sm font-semibold"
+          >
+            {t("common.retry")}
+          </button>
+        </div>
+      ) : null}
+
       <section className="grid gap-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(320px,0.75fr)]">
         <div className="workbench-panel rounded-lg p-5 sm:p-6">
           <div className="flex flex-col gap-5 xl:flex-row xl:items-start xl:justify-between">
             <div className="min-w-0">
               <div className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
                 <Gauge aria-hidden="true" className="h-4 w-4" />
-                Current task
+                {t("dashboard.currentTask")}
               </div>
               <h2 className="mt-3 text-2xl font-semibold leading-tight">
-                Audit and repair scene three
+                {t("dashboard.auditRepair")}
               </h2>
               <p className="mt-3 max-w-2xl text-sm leading-6 text-muted-foreground">
                 {fatalFinding
                   ? fatalFinding.suggested_action
                   : loadError
-                    ? "Seed the local demo to load the persisted arbitration state."
-                    : "The observer flagged a premature revelation about the ember vein. Arbiter is holding acceptance until the scene cites a prior discovery or rewrites the beat."}
+                    ? t("dashboard.seedProjection")
+                    : t("dashboard.defaultAction")}
               </p>
             </div>
 
             <div className="flex min-h-32 w-full max-w-44 shrink-0 flex-col justify-between rounded-lg border border-risk/30 bg-risk/10 p-4 text-risk-foreground">
               <div className="flex items-center justify-between gap-3">
-                <span className="text-sm font-medium">Risk</span>
+                <span className="text-sm font-medium">{t("dashboard.risk")}</span>
                 <AlertTriangle aria-hidden="true" className="h-5 w-5" />
               </div>
               <div className="text-5xl font-semibold tabular-nums leading-none">
@@ -226,8 +244,10 @@ export function Dashboard() {
         <div className="workbench-panel rounded-lg p-5 sm:p-6">
           <div className="flex items-center justify-between gap-3">
             <div>
-              <p className="text-sm font-medium text-muted-foreground">Automation mode</p>
-              <h2 className="mt-2 text-xl font-semibold">Guarded drafting</h2>
+              <p className="text-sm font-medium text-muted-foreground">
+                {t("dashboard.automationMode")}
+              </p>
+              <h2 className="mt-2 text-xl font-semibold">{t("dashboard.guardedDrafting")}</h2>
             </div>
             <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md border border-border bg-surface-raised">
               <Sparkles aria-hidden="true" className="h-5 w-5 text-accent" />
@@ -265,7 +285,7 @@ export function Dashboard() {
               <ShieldX aria-hidden="true" className="h-5 w-5 text-blocker" />
             </div>
             <div className="min-w-0">
-              <p className="text-sm font-medium text-blocker">Blocking issue</p>
+              <p className="text-sm font-medium text-blocker">{t("dashboard.blockingIssue")}</p>
               <h2 className="mt-2 text-xl font-semibold">{blockerTitle}</h2>
               <p className="mt-3 text-sm leading-6 text-muted-foreground">
                 {blockerDetail}
@@ -276,7 +296,7 @@ export function Dashboard() {
                 className="focus-ring mt-5 inline-flex h-11 items-center justify-center gap-2 rounded-md border border-border bg-surface px-4 text-sm font-semibold transition hover:bg-surface-raised"
               >
                 <AlertTriangle aria-hidden="true" className="h-4 w-4 text-blocker" />
-                Open review
+                {t("dashboard.openReview")}
               </button>
             </div>
           </div>
@@ -285,12 +305,14 @@ export function Dashboard() {
         <div className="workbench-panel rounded-lg p-5 sm:p-6">
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <p className="text-sm font-medium text-muted-foreground">Latest accepted facts</p>
-              <h2 className="mt-2 text-xl font-semibold">Projection state is current</h2>
+              <p className="text-sm font-medium text-muted-foreground">
+                {t("dashboard.latestFacts")}
+              </p>
+              <h2 className="mt-2 text-xl font-semibold">{t("dashboard.projectionCurrent")}</h2>
             </div>
             <div className="inline-flex h-10 items-center gap-2 rounded-full border border-pass/30 bg-pass/10 px-3 text-sm font-semibold text-pass">
               <CheckCircle2 aria-hidden="true" className="h-4 w-4" />
-              {readModel && totalScenes !== null ? `${totalScenes} scenes` : "No projection"}
+              {readModel && totalScenes !== null ? `${totalScenes} scenes` : t("dashboard.noProjection")}
             </div>
           </div>
           <div className="mt-6 grid gap-3 sm:grid-cols-3">
@@ -302,19 +324,19 @@ export function Dashboard() {
                 >
                   <p className="text-sm font-semibold">{fact}</p>
                   <p className="mt-3 text-sm leading-6 text-muted-foreground">
-                    Accepted into the chapter projection and available for downstream drafting.
+                    {t("dashboard.factDetail")}
                   </p>
                 </div>
               ))
             ) : (
               <div className="min-h-24 rounded-md border border-border bg-surface-raised p-4 sm:col-span-3">
                 <p className="text-sm font-semibold">
-                  {loadError ? "Projection unavailable" : "Loading projection"}
+                  {loadError ? t("dashboard.projectionUnavailable") : t("dashboard.loadingProjection")}
                 </p>
                 <p className="mt-3 text-sm leading-6 text-muted-foreground">
                   {loadError
-                    ? "Run demo seed or check the local API before accepting downstream facts."
-                    : "Waiting for persisted read-model data from the local backend."}
+                    ? t("dashboard.offlineFacts")
+                    : t("dashboard.waitingReadModel")}
                 </p>
               </div>
             )}

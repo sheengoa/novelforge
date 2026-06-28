@@ -160,7 +160,7 @@ async fn load_failure_classes(pool: &SqlitePool) -> Result<Vec<FailureClassSumma
     Ok(rows
         .into_iter()
         .map(|(error_kind, call_count)| FailureClassSummary {
-            error_kind,
+            error_kind: stable_failure_class(&error_kind).to_owned(),
             call_count: call_count as u64,
         })
         .collect())
@@ -229,6 +229,23 @@ fn percent(count: i64, total: i64) -> u64 {
         0
     } else {
         ((count as f64 / total as f64) * 100.0).round() as u64
+    }
+}
+
+fn stable_failure_class(error_kind: &str) -> &'static str {
+    match error_kind {
+        "provider_timeout" | "timeout" | "timed_out" => "provider_timeout",
+        "provider_http_error" | "http_error" | "http_500" | "provider_status" => {
+            "provider_http_error"
+        }
+        "provider_invalid_json" | "invalid_json" | "malformed_json" => "provider_invalid_json",
+        "validation_error" | "validation_failed" | "invalid_request" => "validation_error",
+        "database_error" | "database" | "sqlite" => "database_error",
+        "backup_integrity_error" | "backup_integrity" | "integrity_check" => {
+            "backup_integrity_error"
+        }
+        "job_interrupted" | "interrupted" | "worker_interrupted" => "job_interrupted",
+        _ => "unknown_error",
     }
 }
 
@@ -323,7 +340,10 @@ mod tests {
         assert_eq!(diagnostics.trace_id_count, 4);
         assert_eq!(diagnostics.latency_buckets[0].bucket, "lt_1s");
         assert_eq!(diagnostics.latency_buckets[0].call_count, 4);
-        assert_eq!(diagnostics.failure_classes[0].error_kind, "timeout");
+        assert_eq!(
+            diagnostics.failure_classes[0].error_kind,
+            "provider_timeout"
+        );
         assert_eq!(diagnostics.failure_classes[0].call_count, 1);
         assert_eq!(diagnostics.cost_by_novel[0].scope, novel_id.0.to_string());
         assert_eq!(diagnostics.cost_by_novel[0].total_tokens, 60);
@@ -331,5 +351,53 @@ mod tests {
         assert_eq!(diagnostics.cost_by_agent[0].total_tokens, 30);
         assert_eq!(diagnostics.cost_by_agent[1].scope, "reviewer");
         assert_eq!(diagnostics.cost_by_agent[1].total_tokens, 20);
+    }
+
+    #[tokio::test]
+    async fn normalizes_failure_classes_to_stable_names() {
+        let pool = crate::db::connect_memory().await.unwrap();
+
+        for error_kind in [
+            "timeout",
+            "http_500",
+            "invalid_json",
+            "validation_failed",
+            "database",
+            "backup_integrity",
+            "interrupted",
+        ] {
+            record_llm_call(
+                &pool,
+                NewLlmCall {
+                    novel_id: None,
+                    provider_kind: "mock".to_owned(),
+                    model: "writer".to_owned(),
+                    operation: "writer:draft".to_owned(),
+                    prompt_tokens: 1,
+                    completion_tokens: 1,
+                    latency_ms: 100,
+                    retry_count: 0,
+                    status: "error".to_owned(),
+                    error_kind: Some(error_kind.to_owned()),
+                },
+            )
+            .await
+            .unwrap();
+        }
+
+        let diagnostics = load_diagnostics(&pool).await.unwrap();
+        let classes = diagnostics
+            .failure_classes
+            .into_iter()
+            .map(|summary| summary.error_kind)
+            .collect::<Vec<_>>();
+
+        assert!(classes.contains(&"provider_timeout".to_owned()));
+        assert!(classes.contains(&"provider_http_error".to_owned()));
+        assert!(classes.contains(&"provider_invalid_json".to_owned()));
+        assert!(classes.contains(&"validation_error".to_owned()));
+        assert!(classes.contains(&"database_error".to_owned()));
+        assert!(classes.contains(&"backup_integrity_error".to_owned()));
+        assert!(classes.contains(&"job_interrupted".to_owned()));
     }
 }

@@ -4,22 +4,58 @@ use axum::{
         Path, Query, State,
     },
     http::StatusCode,
-    response::IntoResponse,
-    response::Response,
+    response::{IntoResponse, Response},
+    Json,
 };
 use novelforge_core::{events::WorkflowEventType, ids::JobId, models::RiskAction};
 use novelforge_engine::demo_runtime::load_or_rebuild_demo_read_model;
 use novelforge_store::jobs::load_workflow_events_for_job;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::SqlitePool;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
-use crate::app::AppState;
+use crate::app::{AppState, JobWsTicket};
+
+const WS_TICKET_TTL: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Deserialize)]
 pub struct JobWsQuery {
-    session: Option<String>,
+    ticket: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct JobWsTicketResponse {
+    ticket: String,
+    expires_in_seconds: u64,
+}
+
+pub async fn create_job_ws_ticket(
+    State(state): State<AppState>,
+    Path(job_id): Path<String>,
+) -> Response {
+    let Ok(job_id) = Uuid::parse_str(&job_id).map(JobId) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+
+    let ticket = Uuid::now_v7().to_string();
+    let expires_at = Instant::now() + WS_TICKET_TTL;
+    if let Ok(mut tickets) = state.ws_tickets.lock() {
+        tickets.retain(|_, ticket_state| ticket_state.expires_at > Instant::now());
+        tickets.insert(ticket.clone(), JobWsTicket { job_id, expires_at });
+    } else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+
+    (
+        StatusCode::CREATED,
+        Json(JobWsTicketResponse {
+            ticket,
+            expires_in_seconds: WS_TICKET_TTL.as_secs(),
+        }),
+    )
+        .into_response()
 }
 
 pub async fn job_ws(
@@ -28,13 +64,17 @@ pub async fn job_ws(
     Query(query): Query<JobWsQuery>,
     ws: WebSocketUpgrade,
 ) -> Response {
-    if query.session.as_deref() != Some(state.session_token.as_str()) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-
     let Ok(job_id) = Uuid::parse_str(&job_id).map(JobId) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
+
+    let Some(ticket) = query.ticket.as_deref() else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+
+    if !consume_ticket(&state, ticket, job_id) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
 
     ws.on_upgrade(move |socket| send_job_events(socket, state.pool, job_id))
         .into_response()
@@ -95,5 +135,83 @@ fn risk_action_label(action: &RiskAction) -> &'static str {
         RiskAction::AutoReview => "auto_review",
         RiskAction::EscalateAudit => "escalate_audit",
         RiskAction::PauseForHuman => "pause_for_human",
+    }
+}
+
+fn consume_ticket(state: &AppState, ticket: &str, job_id: JobId) -> bool {
+    let Ok(mut tickets) = state.ws_tickets.lock() else {
+        return false;
+    };
+    tickets.retain(|_, ticket_state| ticket_state.expires_at > Instant::now());
+
+    let Some(ticket_state) = tickets.remove(ticket) else {
+        return false;
+    };
+
+    ticket_state.job_id == job_id && ticket_state.expires_at > Instant::now()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        collections::HashMap,
+        sync::{Arc, Mutex},
+    };
+
+    use super::*;
+
+    fn test_state() -> AppState {
+        let pool = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(novelforge_store::db::connect_memory())
+            .unwrap();
+
+        AppState {
+            pool,
+            ws_tickets: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    #[test]
+    fn consume_ticket_accepts_matching_single_use_ticket() {
+        let state = test_state();
+        let job_id = JobId(Uuid::now_v7());
+        state.ws_tickets.lock().unwrap().insert(
+            "ticket-1".to_owned(),
+            JobWsTicket {
+                job_id,
+                expires_at: Instant::now() + WS_TICKET_TTL,
+            },
+        );
+
+        assert!(consume_ticket(&state, "ticket-1", job_id));
+        assert!(!consume_ticket(&state, "ticket-1", job_id));
+    }
+
+    #[test]
+    fn consume_ticket_rejects_expired_or_mismatched_ticket() {
+        let state = test_state();
+        let job_id = JobId(Uuid::now_v7());
+        state.ws_tickets.lock().unwrap().insert(
+            "expired-ticket".to_owned(),
+            JobWsTicket {
+                job_id,
+                expires_at: Instant::now() - Duration::from_secs(1),
+            },
+        );
+        state.ws_tickets.lock().unwrap().insert(
+            "other-job-ticket".to_owned(),
+            JobWsTicket {
+                job_id,
+                expires_at: Instant::now() + WS_TICKET_TTL,
+            },
+        );
+
+        assert!(!consume_ticket(&state, "expired-ticket", job_id));
+        assert!(!consume_ticket(
+            &state,
+            "other-job-ticket",
+            JobId(Uuid::now_v7())
+        ));
     }
 }

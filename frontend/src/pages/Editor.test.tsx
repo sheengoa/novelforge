@@ -10,22 +10,28 @@ vi.mock("../api/client", async () => {
 
   return {
     ...actual,
+    cancelJob: vi.fn(),
     getSceneDraft: vi.fn(),
     recoverDraftConflict: vi.fn(),
+    retryJob: vi.fn(),
     saveSceneDraft: vi.fn(),
     startWriteChapter: vi.fn(),
   };
 });
 
 import {
+  cancelJob,
   getSceneDraft,
   recoverDraftConflict,
+  retryJob,
   saveSceneDraft,
   startWriteChapter,
 } from "../api/client";
 
+const mockedCancelJob = vi.mocked(cancelJob);
 const mockedGetSceneDraft = vi.mocked(getSceneDraft);
 const mockedRecoverDraftConflict = vi.mocked(recoverDraftConflict);
+const mockedRetryJob = vi.mocked(retryJob);
 const mockedSaveSceneDraft = vi.mocked(saveSceneDraft);
 const mockedStartWriteChapter = vi.mocked(startWriteChapter);
 
@@ -49,8 +55,10 @@ describe("Editor", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    mockedCancelJob.mockReset();
     mockedGetSceneDraft.mockReset();
     mockedRecoverDraftConflict.mockReset();
+    mockedRetryJob.mockReset();
     mockedSaveSceneDraft.mockReset();
     mockedStartWriteChapter.mockReset();
     resetEditorStore();
@@ -112,6 +120,46 @@ describe("Editor", () => {
     expect(screen.getByRole("button", { name: "Retry job" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Reload scene" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Keep local copy" })).toBeTruthy();
+  });
+
+  it("cancels the current backend job", async () => {
+    useSessionStore.setState({ currentTaskId: "queue-job-1" });
+    mockedCancelJob.mockResolvedValue({
+      queue_job_id: "queue-job-1",
+      status: "cancelled",
+      progress_step: "cancelled",
+      progress_percent: 0,
+    });
+
+    render(<Editor />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel job" }));
+
+    await waitFor(() => {
+      expect(mockedCancelJob).toHaveBeenCalledWith("queue-job-1");
+    });
+    expect(await screen.findByText("Job cancelled")).toBeTruthy();
+    expect(useSessionStore.getState().currentJobStep).toBe("cancelled");
+  });
+
+  it("retries the current backend job", async () => {
+    useSessionStore.setState({ currentTaskId: "queue-job-1" });
+    mockedRetryJob.mockResolvedValue({
+      queue_job_id: "queue-job-1",
+      status: "retry_queued",
+      progress_step: "retry_queued",
+      progress_percent: 0,
+    });
+
+    render(<Editor />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry job" }));
+
+    await waitFor(() => {
+      expect(mockedRetryJob).toHaveBeenCalledWith("queue-job-1");
+    });
+    expect(await screen.findByText("Job retry_queued")).toBeTruthy();
+    expect(useSessionStore.getState().currentJobStep).toBe("retry_queued");
   });
 
   it("submits the current editor draft to the backend", async () => {

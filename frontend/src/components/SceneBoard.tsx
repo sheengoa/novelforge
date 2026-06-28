@@ -1,6 +1,9 @@
 import { CheckCircle2, CircleDot, FileWarning, LockKeyhole } from "lucide-react";
 import { clsx } from "clsx";
 
+import { useI18n } from "../i18n";
+import type { TranslationKey } from "../i18n";
+
 export type SceneStatus = "accepted" | "observed" | "blocked" | "locked" | (string & {});
 
 export type SceneBoardScene = {
@@ -46,25 +49,29 @@ const defaultScenes: SceneBoardScene[] = [
 const statusMeta = {
   accepted: {
     label: "Accepted",
+    translationKey: "component.accepted",
     icon: CheckCircle2,
     className: "border-pass/30 bg-pass/10 text-pass",
   },
   observed: {
     label: "Observed",
+    translationKey: "component.observed",
     icon: CircleDot,
     className: "border-border bg-muted text-muted-foreground",
   },
   blocked: {
     label: "Blocked",
+    translationKey: "component.blocked",
     icon: FileWarning,
     className: "border-blocker/30 bg-blocker/10 text-blocker",
   },
   locked: {
     label: "Locked",
+    translationKey: "component.locked",
     icon: LockKeyhole,
     className: "border-border bg-surface text-muted-foreground",
   },
-};
+} satisfies Record<string, { label: string; translationKey: TranslationKey; icon: typeof CheckCircle2; className: string }>;
 
 function metaForStatus(status: SceneStatus) {
   if (status === "drafted" || status === "accepted" || status === "published") {
@@ -93,16 +100,20 @@ export function SceneBoard({
   selectedScene = "scene-three",
   onSelectScene,
 }: SceneBoardProps) {
+  const { t } = useI18n();
+
   return (
     <section className="workbench-panel rounded-lg p-5 sm:p-6" aria-labelledby="scene-board-title">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <p className="text-sm font-medium text-muted-foreground">Scene board</p>
+          <p className="text-sm font-medium text-muted-foreground">{t("component.sceneBoard")}</p>
           <h2 id="scene-board-title" className="mt-2 text-xl font-semibold">
-            Chapter acceptance pipeline
+            {t("component.acceptancePipeline")}
           </h2>
         </div>
-        <p className="text-sm text-muted-foreground">5 scenes tracked</p>
+        <p className="text-sm text-muted-foreground">
+          {scenes.length} {t("component.scenesTracked")}
+        </p>
       </div>
 
       <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
@@ -126,7 +137,7 @@ export function SceneBoard({
                   )}
                 >
                   <Icon aria-hidden="true" className="h-3.5 w-3.5" />
-                  {meta.label}
+                  {t(meta.translationKey)}
                 </span>
               </div>
               <p className="mt-4 text-sm leading-6 text-muted-foreground">{scene.summary}</p>

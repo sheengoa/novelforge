@@ -11,6 +11,9 @@ use crate::{
 };
 
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
+const PROVIDER_ERROR_BODY_MAX_CHARS: usize = 500;
+const RETRY_BASE_DELAY_MS: u64 = 250;
+const RETRY_MAX_DELAY_MS: u64 = 2_000;
 
 #[derive(Debug, Clone)]
 pub struct OpenAiCompatibleProvider {
@@ -118,7 +121,10 @@ impl LlmProvider for OpenAiCompatibleProvider {
                 Ok(Ok(response)) => {
                     let status = response.status();
                     let body = response.text().await.unwrap_or_default();
-                    last_error = Some(anyhow!("provider HTTP {status}: {body}"));
+                    last_error = Some(anyhow!(
+                        "provider HTTP {status}: {}",
+                        sanitize_provider_error_body(&body)
+                    ));
                 }
                 Ok(Err(error)) => {
                     last_error = Some(error.into());
@@ -127,10 +133,47 @@ impl LlmProvider for OpenAiCompatibleProvider {
                     last_error = Some(anyhow!("provider request timed out"));
                 }
             }
+
+            if attempt < prepared.max_retries {
+                tokio::time::sleep(Duration::from_millis(retry_delay_ms(attempt))).await;
+            }
         }
 
         Err(last_error.unwrap_or_else(|| anyhow!("provider request failed")))
     }
+}
+
+pub fn retry_delay_ms(attempt: u8) -> u64 {
+    let multiplier = 1_u64.checked_shl(attempt as u32).unwrap_or(u64::MAX);
+    RETRY_BASE_DELAY_MS
+        .saturating_mul(multiplier)
+        .min(RETRY_MAX_DELAY_MS)
+}
+
+pub fn sanitize_provider_error_body(body: &str) -> String {
+    let redacted = redact_secret_tokens(body);
+    redacted
+        .chars()
+        .take(PROVIDER_ERROR_BODY_MAX_CHARS)
+        .collect()
+}
+
+fn redact_secret_tokens(body: &str) -> String {
+    let mut output = String::with_capacity(body.len());
+    let mut rest = body;
+
+    while let Some(index) = rest.find("sk-") {
+        output.push_str(&rest[..index]);
+        output.push_str("sk-<redacted>");
+        let secret = &rest[index + 3..];
+        let end = secret
+            .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'))
+            .unwrap_or(secret.len());
+        rest = &secret[end..];
+    }
+
+    output.push_str(rest);
+    output
 }
 
 #[derive(Debug, Deserialize)]
@@ -290,5 +333,24 @@ mod tests {
         assert_eq!(response.latency_ms, 123);
         assert_eq!(response.retry_count, 1);
         assert_eq!(response.status.as_str(), "ok");
+    }
+
+    #[test]
+    fn retry_delays_increase_and_are_bounded() {
+        assert_eq!(retry_delay_ms(0), 250);
+        assert_eq!(retry_delay_ms(1), 500);
+        assert_eq!(retry_delay_ms(2), 1_000);
+        assert_eq!(retry_delay_ms(3), 2_000);
+        assert_eq!(retry_delay_ms(8), 2_000);
+    }
+
+    #[test]
+    fn sanitizes_provider_error_bodies() {
+        let body = format!("failure token sk-secret_123 {}", "x".repeat(1_000));
+        let sanitized = sanitize_provider_error_body(&body);
+
+        assert!(sanitized.contains("sk-<redacted>"));
+        assert!(!sanitized.contains("sk-secret_123"));
+        assert_eq!(sanitized.chars().count(), 500);
     }
 }

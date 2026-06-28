@@ -50,7 +50,9 @@ async fn run_backup(database_url: &str, output_path: &str) -> anyhow::Result<Str
     let output_dir = Path::new(output_path);
     std::fs::create_dir_all(output_dir)?;
 
-    write_database_snapshot(database_url, &output_dir.join("database.sqlite")).await?;
+    let database_snapshot_path = output_dir.join("database.sqlite");
+    write_database_snapshot(database_url, &database_snapshot_path).await?;
+    validate_database_integrity(&database_snapshot_path).await?;
     write_manifest(output_dir, database_url)?;
     write_redacted_config(database_url, output_dir).await?;
     write_events_jsonl(database_url, output_dir).await?;
@@ -70,8 +72,7 @@ async fn run_restore(database_url: &str, backup_path: &str) -> anyhow::Result<St
     if !database_path.exists() {
         anyhow::bail!("restore requires database.sqlite");
     }
-    validate_manifest(&manifest_path)?;
-    validate_backup_database(&database_path).await?;
+    let preflight = run_restore_preflight(&manifest_path, &database_path).await?;
 
     if let Some(parent) = target_path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -81,7 +82,41 @@ async fn run_restore(database_url: &str, backup_path: &str) -> anyhow::Result<St
     let pool = novelforge_store::db::connect(database_url).await?;
     pool.close().await;
 
-    Ok(format!("Restore complete: {}", target_path.display()))
+    Ok(format!(
+        "Restore complete: {}\n{}",
+        target_path.display(),
+        preflight.render()
+    ))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RestorePreflightReport {
+    manifest: &'static str,
+    integrity: &'static str,
+    migrations: &'static str,
+}
+
+impl RestorePreflightReport {
+    fn render(&self) -> String {
+        format!(
+            "Preflight: manifest {}, integrity {}, migrations {}",
+            self.manifest, self.integrity, self.migrations
+        )
+    }
+}
+
+async fn run_restore_preflight(
+    manifest_path: &Path,
+    database_path: &Path,
+) -> anyhow::Result<RestorePreflightReport> {
+    validate_manifest(manifest_path)?;
+    validate_backup_database(database_path).await?;
+
+    Ok(RestorePreflightReport {
+        manifest: "ok",
+        integrity: "ok",
+        migrations: "ok",
+    })
 }
 
 fn validate_manifest(manifest_path: &Path) -> anyhow::Result<()> {
@@ -111,6 +146,7 @@ async fn validate_backup_database(database_path: &Path) -> anyhow::Result<()> {
         let validation_database_url = format!("sqlite:{}", validation_path.display());
         let pool = novelforge_store::db::connect(&validation_database_url).await?;
         pool.close().await;
+        validate_database_integrity(&validation_path).await?;
         anyhow::Ok(())
     }
     .await;
@@ -119,6 +155,21 @@ async fn validate_backup_database(database_path: &Path) -> anyhow::Result<()> {
 
     if validation_result.is_err() {
         anyhow::bail!("restore backup database is invalid");
+    }
+
+    Ok(())
+}
+
+async fn validate_database_integrity(database_path: &Path) -> anyhow::Result<()> {
+    let database_url = format!("sqlite:{}", database_path.display());
+    let pool = novelforge_store::db::connect(&database_url).await?;
+    let result: String = sqlx::query_scalar("PRAGMA integrity_check")
+        .fetch_one(&pool)
+        .await?;
+    pool.close().await;
+
+    if result != "ok" {
+        anyhow::bail!("sqlite integrity_check failed: {result}");
     }
 
     Ok(())
@@ -431,6 +482,9 @@ mod tests {
         assert!(output.contains("Backup complete"));
         assert!(output_dir.join("manifest.json").exists());
         assert!(output_dir.join("database.sqlite").exists());
+        validate_database_integrity(&output_dir.join("database.sqlite"))
+            .await
+            .unwrap();
     }
 
     #[test]
@@ -546,6 +600,10 @@ mod tests {
         assert!(redacted_config.contains("NOVELFORGE_TEST_SECRET_VALUE"));
         assert!(redacted_config.contains("allow_local_base_url = true"));
         assert!(!redacted_config.contains("should-not-appear"));
+        let manifest = std::fs::read_to_string(output_dir.join("manifest.json")).unwrap();
+        let events = std::fs::read_to_string(output_dir.join("events.jsonl")).unwrap();
+        assert!(!manifest.contains("should-not-appear"));
+        assert!(!events.contains("should-not-appear"));
 
         std::env::remove_var("NOVELFORGE_TEST_SECRET_VALUE");
     }
@@ -575,6 +633,7 @@ mod tests {
         .unwrap();
 
         assert!(output.contains("Restore complete"));
+        assert!(output.contains("Preflight: manifest ok, integrity ok, migrations ok"));
         let pool = novelforge_store::db::connect(&restore_database_url)
             .await
             .unwrap();

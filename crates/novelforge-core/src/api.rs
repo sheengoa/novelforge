@@ -3,6 +3,14 @@ use crate::models::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub const NOVEL_TITLE_MAX_CHARS: usize = 120;
+pub const TARGET_READER_MAX_CHARS: usize = 500;
+pub const LONG_TERM_PROMISE_MAX_CHARS: usize = 1000;
+pub const DRAFT_TEXT_MAX_BYTES: usize = 200_000;
+pub const PROVIDER_MODEL_MAX_CHARS: usize = 160;
+pub const PROVIDER_API_KEY_ENV_MAX_CHARS: usize = 128;
+pub const JOB_PAYLOAD_MAX_BYTES: usize = 64 * 1024;
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CreateNovelRequest {
     pub title: String,
@@ -201,6 +209,129 @@ pub struct JobStatusResponse {
     pub status: String,
     pub progress_step: String,
     pub progress_percent: u8,
+}
+
+impl CreateNovelRequest {
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        validate_trimmed_chars(&self.title, NOVEL_TITLE_MAX_CHARS, "invalid_novel_title")?;
+        validate_trimmed_chars(
+            &self.target_reader,
+            TARGET_READER_MAX_CHARS,
+            "invalid_target_reader",
+        )?;
+        validate_trimmed_chars(
+            &self.long_term_promise,
+            LONG_TERM_PROMISE_MAX_CHARS,
+            "invalid_long_term_promise",
+        )?;
+
+        Ok(())
+    }
+}
+
+impl SaveSceneDraftRequest {
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        validate_draft_text(&self.draft_text)
+    }
+}
+
+impl StartWriteChapterRequest {
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        for draft in &self.scene_drafts {
+            if draft.text.len() > DRAFT_TEXT_MAX_BYTES {
+                return Err(ValidationError::PayloadTooLarge("draft_too_large"));
+            }
+        }
+
+        Ok(())
+    }
+}
+
+impl ProviderSettingsRequest {
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        validate_trimmed_chars(
+            &self.model,
+            PROVIDER_MODEL_MAX_CHARS,
+            "invalid_provider_model",
+        )?;
+
+        if let Some(api_key_env) = self.api_key_env.as_deref() {
+            let trimmed = api_key_env.trim();
+            if !trimmed.is_empty() && !valid_api_key_env_name(trimmed) {
+                return Err(ValidationError::BadRequest("invalid_api_key_env"));
+            }
+        }
+
+        Ok(())
+    }
+}
+
+impl JobRequest {
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        let payload_size = serde_json::to_vec(&self.payload_json)
+            .map_err(|_| ValidationError::BadRequest("invalid_job_payload"))?
+            .len();
+
+        if payload_size > JOB_PAYLOAD_MAX_BYTES {
+            return Err(ValidationError::PayloadTooLarge("job_payload_too_large"));
+        }
+
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValidationError {
+    BadRequest(&'static str),
+    PayloadTooLarge(&'static str),
+}
+
+impl ValidationError {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::BadRequest(code) | Self::PayloadTooLarge(code) => code,
+        }
+    }
+}
+
+pub fn validate_draft_text(text: &str) -> Result<(), ValidationError> {
+    if text.trim().is_empty() {
+        return Err(ValidationError::BadRequest("empty_draft_text"));
+    }
+
+    if text.len() > DRAFT_TEXT_MAX_BYTES {
+        return Err(ValidationError::PayloadTooLarge("draft_too_large"));
+    }
+
+    Ok(())
+}
+
+fn validate_trimmed_chars(
+    value: &str,
+    max_chars: usize,
+    error_code: &'static str,
+) -> Result<(), ValidationError> {
+    let trimmed = value.trim();
+
+    if trimmed.is_empty() || trimmed.chars().count() > max_chars {
+        return Err(ValidationError::BadRequest(error_code));
+    }
+
+    Ok(())
+}
+
+fn valid_api_key_env_name(value: &str) -> bool {
+    let mut chars = value.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+
+    if value.chars().count() > PROVIDER_API_KEY_ENV_MAX_CHARS {
+        return false;
+    }
+
+    (first == '_' || first.is_ascii_uppercase())
+        && chars.all(|ch| ch == '_' || ch.is_ascii_uppercase() || ch.is_ascii_digit())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

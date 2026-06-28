@@ -1,3 +1,5 @@
+import { getSessionToken } from "./client";
+
 export type JobStepChangedEvent = {
   kind: "job_step_changed";
   step: string;
@@ -17,12 +19,37 @@ type JobEventConnectionOptions = {
   onError?: () => void;
 };
 
-function getWebsocketUrl(jobId: string): string {
+type JobTicketResponse = {
+  ticket: string;
+};
+
+function getWebsocketUrl(jobId: string, ticket: string): string {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const session = encodeURIComponent(getSessionToken());
-  const path = `/api/ws/jobs/${encodeURIComponent(jobId)}?session=${session}`;
+  const path = `/api/ws/jobs/${encodeURIComponent(jobId)}?ticket=${encodeURIComponent(ticket)}`;
 
   return `${protocol}//${window.location.host}${path}`;
+}
+
+async function requestJobTicket(jobId: string): Promise<string> {
+  const response = await fetch(`/api/ws/jobs/${encodeURIComponent(jobId)}/ticket`, {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "x-novelforge-session": getSessionToken(),
+    },
+  });
+
+  if (!response.ok) {
+    throw new Error(`Ticket request failed: ${response.status} ${response.statusText}`);
+  }
+
+  const body = (await response.json()) as Partial<JobTicketResponse>;
+
+  if (typeof body.ticket !== "string" || body.ticket.trim() === "") {
+    throw new Error("Ticket request returned no ticket");
+  }
+
+  return body.ticket;
 }
 
 export function parseJobEvent(raw: string): JobEvent | null {
@@ -67,27 +94,46 @@ export function connectJobEvents(
   onEvent: (event: JobEvent) => void,
   options: JobEventConnectionOptions = {},
 ): () => void {
-  const socket = new WebSocket(getWebsocketUrl(jobId));
+  let socket: WebSocket | null = null;
+  let closed = false;
 
-  socket.addEventListener("open", () => options.onOpen?.());
-  socket.addEventListener("close", () => options.onClose?.());
-  socket.addEventListener("error", () => options.onError?.());
-  socket.addEventListener("message", (message) => {
-    if (typeof message.data !== "string") {
-      return;
-    }
+  void requestJobTicket(jobId)
+    .then((ticket) => {
+      if (closed) {
+        return;
+      }
 
-    const event = parseJobEvent(message.data);
+      socket = new WebSocket(getWebsocketUrl(jobId, ticket));
 
-    if (event) {
-      onEvent(event);
-    }
-  });
+      socket.addEventListener("open", () => options.onOpen?.());
+      socket.addEventListener("close", () => options.onClose?.());
+      socket.addEventListener("error", () => options.onError?.());
+      socket.addEventListener("message", (message) => {
+        if (typeof message.data !== "string") {
+          return;
+        }
+
+        const event = parseJobEvent(message.data);
+
+        if (event) {
+          onEvent(event);
+        }
+      });
+    })
+    .catch(() => {
+      if (!closed) {
+        options.onError?.();
+      }
+    });
 
   return () => {
-    if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
+    closed = true;
+
+    if (
+      socket &&
+      (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)
+    ) {
       socket.close();
     }
   };
 }
-import { getSessionToken } from "./client";

@@ -18,8 +18,7 @@ pub async fn cancel_background_job(pool: &SqlitePool, queue_job_id: &str) -> Res
 }
 
 pub async fn retry_background_job(pool: &SqlitePool, queue_job_id: &str) -> Result<u64> {
-    job_queue::update_job_progress(pool, queue_job_id, "queued", "retry_queued", 0).await?;
-    job_queue::record_attempt(pool, queue_job_id, "retry_queued", None).await
+    job_queue::retry_job(pool, queue_job_id).await
 }
 
 #[cfg(test)]
@@ -52,6 +51,6 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(retry_attempt, 1);
-        assert_eq!(retried.status, "queued");
+        assert_eq!(retried.status, "retry_queued");
     }
 }

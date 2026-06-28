@@ -1,6 +1,5 @@
 # NovelForge
 
-默认语言：中文。
 
 NovelForge 是一个本地优先的长篇网文创作工作台。项目通过 Rust 后端、SQLite 事件存储、可路由的 LLM Provider、后台任务队列以及 React 工作台，支撑从新建小说、章节生成、审稿、风险拦截、修复到导出和备份的闭环流程。
 
@@ -37,6 +36,8 @@ Phase 4 代码审查修复已完成。当前进入生产就绪硬化阶段，重
 ├── frontend/                # React/Vite/Tailwind 工作台与前端测试
 ├── scripts/
 │   ├── verify.sh            # 本地确定性验证入口
+│   ├── release-check.sh     # 生产发布门禁
+│   ├── package-local-release.sh
 │   └── verify-real-provider.sh
 ├── docs/                    # 本地规划、设计、发布文档，当前有意被 git 忽略
 ├── .env.example             # 本地环境变量模板
@@ -104,6 +105,8 @@ cp .env.example .env
 
 ```bash
 NOVELFORGE_DATABASE_URL=sqlite:.novelforge/novelforge.sqlite
+NOVELFORGE_BIND_ADDR=127.0.0.1:3000
+NOVELFORGE_ENV=development
 NOVELFORGE_SESSION_TOKEN=local-dev-token
 NOVELFORGE_PROVIDER_KIND=mock
 OPENAI_COMPATIBLE_BASE_URL=https://api.openai.com/v1
@@ -111,7 +114,7 @@ OPENAI_COMPATIBLE_API_KEY=
 OPENAI_COMPATIBLE_MODEL=gpt-4.1-mini
 ```
 
-工作台请求使用 `x-novelforge-session` 请求头。本地开发时，前端默认使用 `local-dev-token`。
+工作台请求使用 `x-novelforge-session` 请求头。本地开发时，前端默认使用 `local-dev-token`。生产模式下必须显式设置 `NOVELFORGE_ENV=production`，并把 `NOVELFORGE_SESSION_TOKEN` 改成非默认值。
 
 Provider API key 必须保存在环境变量里。数据库保存的是环境变量名，不保存密钥值。备份产物只写入脱敏配置，不能包含真实 Provider 密钥。
 
@@ -120,6 +123,21 @@ Provider API key 必须保存在环境变量里。数据库保存的是环境变
 启动后端：
 
 ```bash
+cargo run -p novelforge-server
+```
+
+默认监听地址为：
+
+```text
+127.0.0.1:3000
+```
+
+如需切到生产配置边界，至少设置：
+
+```bash
+NOVELFORGE_ENV=production
+NOVELFORGE_BIND_ADDR=127.0.0.1:3000
+NOVELFORGE_SESSION_TOKEN=<replace-with-random-secret>
 cargo run -p novelforge-server
 ```
 
@@ -201,6 +219,28 @@ cargo run -p novelforge-cli -- doctor
 
 默认 Playwright 验证不运行真实 Provider 用例，因为它需要外部凭据。
 
+运行生产发布门禁：
+
+```bash
+./scripts/release-check.sh
+```
+
+发布门禁会执行完整本地验证、Rust advisory audit、前端 npm audit、SQLite 备份/恢复/doctor 兼容烟测，并确认 `NOVELFORGE_ENV=production` 时默认 `local-dev-token` 会被拒绝。该脚本要求本机已安装 `cargo-audit`：
+
+```bash
+cargo install cargo-audit --locked
+```
+
+当前发布门禁对 `RUSTSEC-2023-0071` 做显式 audit 例外：该 advisory 来自 SQLx lockfile 中的可选 MySQL 依赖 `rsa`，而 NovelForge 的 SQLx 配置为 `default-features=false` 且只启用 `sqlite`。可以用 `cargo tree -p novelforge-store` 确认当前构建图只包含 `sqlx-core` 和 `sqlx-sqlite`。
+
+构建本地生产发布包：
+
+```bash
+./scripts/package-local-release.sh
+```
+
+发布包会生成到 `.novelforge-release/<timestamp>/`，包含 `novelforge-server`、`novelforge-cli`、README、`.env.example` 和 `frontend/dist` 静态资源。
+
 ## 真实 Provider 验收
 
 真实 Provider 验收是显式开启的流程，用于验证 OpenAI-Compatible Provider 的完整链路：创建小说、配置 Provider、Provider 生成章节、审稿、回到编辑器修复、导出。
@@ -221,6 +261,84 @@ NOVELFORGE_REAL_PROVIDER_API_KEY=<secret>
 ```
 
 不要提交 Provider API key。不要把真实 key 写入文档、测试、截图或备份产物。
+
+## 生产发布清单
+
+发布前必须确认：
+
+- 必需环境变量已设置：`NOVELFORGE_ENV=production`、`NOVELFORGE_SESSION_TOKEN=<非默认随机值>`、`NOVELFORGE_DATABASE_URL=sqlite:<生产数据库路径>`、`NOVELFORGE_BIND_ADDR=<监听地址>`。
+- 如使用真实 Provider，Provider key 只存在于环境变量中，数据库只保存 key 的环境变量名。
+- 升级前先备份：
+
+```bash
+NOVELFORGE_DATABASE_URL=sqlite:.novelforge/novelforge.sqlite \
+  cargo run -p novelforge-cli -- backup:.novelforge/backups/pre-upgrade
+```
+
+- 在临时数据库上演练恢复和 doctor：
+
+```bash
+NOVELFORGE_DATABASE_URL=sqlite:/tmp/novelforge-restore-check.sqlite \
+  cargo run -p novelforge-cli -- restore:.novelforge/backups/pre-upgrade
+NOVELFORGE_DATABASE_URL=sqlite:/tmp/novelforge-restore-check.sqlite \
+  cargo run -p novelforge-cli -- doctor
+```
+
+- 运行生产发布门禁：
+
+```bash
+./scripts/release-check.sh
+```
+
+- 真实 Provider 发布验收按需运行：
+
+```bash
+./scripts/verify-real-provider.sh
+```
+
+### Production Start Command
+
+启动生产服务：
+
+```bash
+NOVELFORGE_ENV=production \
+NOVELFORGE_SESSION_TOKEN=<replace-with-random-secret> \
+NOVELFORGE_DATABASE_URL=sqlite:.novelforge/novelforge.sqlite \
+NOVELFORGE_BIND_ADDR=127.0.0.1:3000 \
+cargo run -p novelforge-server
+```
+
+### Rollback Procedure
+
+如果升级后发布门禁、`doctor` 或工作台验证失败，按以下流程回滚：
+
+1. 停止当前 NovelForge server。
+2. 恢复上一个二进制或解压上一个本地发布包。
+3. 使用最后一次已验证备份恢复数据库：
+
+```bash
+NOVELFORGE_DATABASE_URL=sqlite:.novelforge/novelforge.sqlite \
+  cargo run -p novelforge-cli -- restore:.novelforge/backups/pre-upgrade
+```
+
+4. 对恢复后的数据库运行 `doctor`：
+
+```bash
+NOVELFORGE_DATABASE_URL=sqlite:.novelforge/novelforge.sqlite \
+  cargo run -p novelforge-cli -- doctor
+```
+
+5. 使用升级前的 `.env` 和原 `NOVELFORGE_SESSION_TOKEN` 启动旧版本 server。
+
+### Known Local-First Limitations
+
+已知本地优先限制：
+
+- 当前是单用户本地生产形态，不是多租户 SaaS。
+- SQLite 适合单机本地使用，不提供跨机器高可用。
+- Session token 是本地边界保护，不替代公网身份系统；不要直接暴露到不可信网络。
+- Provider 调用受外部服务稳定性、模型输出质量和网络状态影响，发布前应运行真实 Provider 验收。
+- `docs/` 是本地忽略目录，不作为发布包内的权威文档来源。
 
 ## CLI 操作
 
@@ -265,7 +383,7 @@ cargo run -p novelforge-cli -- restore:<backup-dir>
 - 运行时数据库默认位于 `.novelforge/`。
 - `.novelforge/`、SQLite 文件、`.env`、前端环境文件、构建产物、测试报告和 docs 都被 git 忽略。
 - `docs/` 在当前项目状态下是有意忽略的本地产物。
-- 接口访问使用 `NOVELFORGE_SESSION_TOKEN` 做本地 session 保护。
+- 接口访问使用 `NOVELFORGE_SESSION_TOKEN` 做本地 session 保护；生产模式拒绝默认的 `local-dev-token`。
 - API key 值只允许存在于环境变量。
 - 备份配置只导出环境变量名。
 - Server 返回给前端的错误信息保持粗粒度，详细错误写入服务端日志。

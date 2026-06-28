@@ -1,5 +1,7 @@
 import { CheckCircle2, CircleDashed, Target } from "lucide-react";
 
+import { useI18n } from "../i18n";
+
 const promises = [
   { label: "Raise ember debt pressure", state: "kept" },
   { label: "Keep Mei's knowledge bounded", state: "at risk" },
@@ -7,6 +9,8 @@ const promises = [
 ];
 
 export function ChapterPromisePanel() {
+  const { t } = useI18n();
+
   return (
     <section
       className="workbench-panel rounded-lg p-5 sm:p-6"
@@ -14,9 +18,11 @@ export function ChapterPromisePanel() {
     >
       <div className="flex items-start justify-between gap-4">
         <div>
-          <p className="text-sm font-medium text-muted-foreground">Chapter promise</p>
+          <p className="text-sm font-medium text-muted-foreground">
+            {t("component.chapterPromise")}
+          </p>
           <h2 id="chapter-promise-title" className="mt-2 text-xl font-semibold">
-            Reader contract
+            {t("component.readerContract")}
           </h2>
         </div>
         <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md border border-border bg-surface-raised">

@@ -1,6 +1,6 @@
 use axum::{
     extract::{rejection::JsonRejection, Json as ExtractJson, Path, State},
-    http::StatusCode,
+    http::{HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -8,7 +8,7 @@ use novelforge_core::api::{
     CreateNovelRequest, CurrentReadModel, JobRequest, JobResponse, JobStatusResponse,
     ListNovelsResponse, ProviderHealthResponse, ProviderSettingsRequest,
     QualityConfirmationRequest, QualityConfirmationResponse, RecoveryActionResponse,
-    SaveSceneDraftRequest, SettingsResponse, StartWriteChapterRequest,
+    SaveSceneDraftRequest, SettingsResponse, StartWriteChapterRequest, ValidationError,
 };
 use novelforge_core::ids::{JobId, NovelId, SceneId};
 use novelforge_core::models::{AuditSeverity, FinalVerdict, RiskAction};
@@ -26,6 +26,7 @@ use novelforge_llm::{
 };
 use serde::Serialize;
 use sqlx::SqlitePool;
+use uuid::Uuid;
 
 use crate::app::AppState;
 
@@ -67,6 +68,25 @@ pub struct OperationHistoryItem {
     created_at: String,
 }
 
+#[derive(Debug, Serialize)]
+pub struct DiagnosticsExportResponse {
+    trace_id: String,
+    settings: SettingsResponse,
+    diagnostics: novelforge_core::api::DiagnosticsResponse,
+    recent_operations: Vec<OperationHistoryItem>,
+    job_summary: JobSummary,
+    migration_version: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct JobSummary {
+    total_jobs: u64,
+    queued_jobs: u64,
+    running_jobs: u64,
+    failed_jobs: u64,
+    cancelled_jobs: u64,
+}
+
 pub async fn health() -> Json<HealthResponse> {
     Json(HealthResponse { status: "ok" })
 }
@@ -75,6 +95,10 @@ pub async fn create_novel(
     State(state): State<AppState>,
     ExtractJson(request): ExtractJson<CreateNovelRequest>,
 ) -> Response {
+    if let Err(error) = request.validate() {
+        return validation_error(error);
+    }
+
     match novelforge_engine::product_runtime::create_novel(&state.pool, request).await {
         Ok(response) => (StatusCode::CREATED, Json(response)).into_response(),
         Err(error) => {
@@ -114,6 +138,9 @@ pub async fn write_chapter(
         Ok(ExtractJson(request)) => {
             if request.scene_drafts.is_empty() {
                 return bad_request("empty_scene_drafts");
+            }
+            if let Err(error) = request.validate() {
+                return validation_error(error);
             }
 
             let submissions = request
@@ -157,6 +184,10 @@ pub async fn create_queue_job(
     State(state): State<AppState>,
     ExtractJson(request): ExtractJson<JobRequest>,
 ) -> Response {
+    if let Err(error) = request.validate() {
+        return validation_error(error);
+    }
+
     match novelforge_engine::job_runner::enqueue_background_job(
         &state.pool,
         request.novel_id,
@@ -425,6 +456,9 @@ pub async fn save_scene_draft(
     let Ok(scene_uuid) = scene_id.parse() else {
         return bad_request("invalid_scene_id");
     };
+    if let Err(error) = request.validate() {
+        return validation_error(error);
+    }
 
     match novelforge_store::drafts::save_scene_draft(
         &state.pool,
@@ -458,6 +492,17 @@ pub async fn save_scene_draft(
 
 fn bad_request(error: &'static str) -> Response {
     (StatusCode::BAD_REQUEST, Json(ErrorResponse { error })).into_response()
+}
+
+fn payload_too_large(error: &'static str) -> Response {
+    (StatusCode::PAYLOAD_TOO_LARGE, Json(ErrorResponse { error })).into_response()
+}
+
+fn validation_error(error: ValidationError) -> Response {
+    match error {
+        ValidationError::BadRequest(_) => bad_request(error.code()),
+        ValidationError::PayloadTooLarge(_) => payload_too_large(error.code()),
+    }
 }
 
 fn write_chapter_response(result: anyhow::Result<WorkflowResult>) -> Response {
@@ -863,6 +908,10 @@ pub async fn save_provider_settings(
     State(state): State<AppState>,
     ExtractJson(request): ExtractJson<ProviderSettingsRequest>,
 ) -> Response {
+    if let Err(error) = request.validate() {
+        return validation_error(error);
+    }
+
     let config = novelforge_llm::config::ProviderConfig {
         provider_kind: request.provider_kind.clone(),
         base_url: request.base_url.clone(),
@@ -919,6 +968,90 @@ pub async fn diagnostics(State(state): State<AppState>) -> Response {
                 .into_response()
         }
     }
+}
+
+pub async fn diagnostics_export(State(state): State<AppState>) -> Response {
+    let trace_id = Uuid::now_v7().to_string();
+
+    match load_diagnostics_export(&state.pool, &trace_id).await {
+        Ok(export) => {
+            let mut response = (StatusCode::OK, Json(export)).into_response();
+            if let Ok(header_value) = HeaderValue::from_str(&trace_id) {
+                response
+                    .headers_mut()
+                    .insert("x-novelforge-trace-id", header_value);
+            }
+            response
+        }
+        Err(error) => {
+            tracing::error!(trace_id = %trace_id, error = %error, "load diagnostics export failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    error: "diagnostics_export_unavailable",
+                }),
+            )
+                .into_response()
+        }
+    }
+}
+
+async fn load_diagnostics_export(
+    pool: &SqlitePool,
+    trace_id: &str,
+) -> anyhow::Result<DiagnosticsExportResponse> {
+    let settings = novelforge_store::settings::load_provider_settings(pool)
+        .await?
+        .unwrap_or_else(default_provider_settings);
+    let diagnostics = novelforge_store::telemetry::load_diagnostics(pool).await?;
+    let recent_operations = novelforge_store::operation_history::list_operations(pool, 50)
+        .await?
+        .into_iter()
+        .map(|operation| OperationHistoryItem {
+            operation_kind: operation.operation_kind,
+            status: operation.status,
+            message: operation.message,
+            created_at: operation.created_at,
+        })
+        .collect();
+    let job_summary = load_job_summary(pool).await?;
+    let migration_version = sqlx::query_scalar::<_, i64>("PRAGMA user_version")
+        .fetch_one(pool)
+        .await?;
+
+    Ok(DiagnosticsExportResponse {
+        trace_id: trace_id.to_owned(),
+        settings: settings_response(settings),
+        diagnostics,
+        recent_operations,
+        job_summary,
+        migration_version,
+    })
+}
+
+async fn load_job_summary(pool: &SqlitePool) -> anyhow::Result<JobSummary> {
+    let (total_jobs, queued_jobs, running_jobs, failed_jobs, cancelled_jobs) =
+        sqlx::query_as::<_, (i64, i64, i64, i64, i64)>(
+            r#"
+            SELECT
+                COUNT(*) AS total_jobs,
+                COALESCE(SUM(CASE WHEN status IN ('queued', 'retry_queued') THEN 1 ELSE 0 END), 0) AS queued_jobs,
+                COALESCE(SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END), 0) AS running_jobs,
+                COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0) AS failed_jobs,
+                COALESCE(SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END), 0) AS cancelled_jobs
+            FROM job_queue
+            "#,
+        )
+        .fetch_one(pool)
+        .await?;
+
+    Ok(JobSummary {
+        total_jobs: total_jobs as u64,
+        queued_jobs: queued_jobs as u64,
+        running_jobs: running_jobs as u64,
+        failed_jobs: failed_jobs as u64,
+        cancelled_jobs: cancelled_jobs as u64,
+    })
 }
 
 pub async fn operations(State(state): State<AppState>) -> Response {

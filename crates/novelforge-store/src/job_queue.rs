@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{bail, Result};
 use novelforge_core::ids::NovelId;
 use serde_json::Value;
 use sqlx::SqlitePool;
@@ -14,6 +14,60 @@ pub struct QueueJob {
     pub progress_step: String,
     pub progress_percent: u8,
     pub payload_json: Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JobStatus {
+    Queued,
+    Running,
+    Succeeded,
+    Failed,
+    CancelRequested,
+    Cancelled,
+    RetryQueued,
+}
+
+impl JobStatus {
+    fn parse(value: &str) -> Result<Self> {
+        match value {
+            "queued" => Ok(Self::Queued),
+            "running" => Ok(Self::Running),
+            "succeeded" => Ok(Self::Succeeded),
+            "failed" => Ok(Self::Failed),
+            "cancel_requested" => Ok(Self::CancelRequested),
+            "cancelled" => Ok(Self::Cancelled),
+            "retry_queued" => Ok(Self::RetryQueued),
+            other => bail!("unknown job status: {other}"),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Running => "running",
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+            Self::CancelRequested => "cancel_requested",
+            Self::Cancelled => "cancelled",
+            Self::RetryQueued => "retry_queued",
+        }
+    }
+
+    fn can_transition_to(self, next: Self) -> bool {
+        matches!(
+            (self, next),
+            (Self::Queued, Self::Running)
+                | (Self::Queued, Self::CancelRequested)
+                | (Self::RetryQueued, Self::Running)
+                | (Self::RetryQueued, Self::CancelRequested)
+                | (Self::Running, Self::Succeeded)
+                | (Self::Running, Self::Failed)
+                | (Self::Running, Self::CancelRequested)
+                | (Self::CancelRequested, Self::Cancelled)
+                | (Self::Failed, Self::RetryQueued)
+                | (Self::Cancelled, Self::RetryQueued)
+        )
+    }
 }
 
 pub async fn enqueue_job(
@@ -72,6 +126,34 @@ pub async fn update_job_progress(
     progress_step: &str,
     progress_percent: u8,
 ) -> Result<()> {
+    let current_status = load_job_status(pool, queue_job_id).await?;
+    let next_status = JobStatus::parse(status)?;
+
+    if !current_status.can_transition_to(next_status) {
+        bail!(
+            "invalid job transition: {} -> {}",
+            current_status.as_str(),
+            next_status.as_str()
+        );
+    }
+
+    update_job_row(
+        pool,
+        queue_job_id,
+        next_status,
+        progress_step,
+        progress_percent,
+    )
+    .await
+}
+
+async fn update_job_row(
+    pool: &SqlitePool,
+    queue_job_id: &str,
+    status: JobStatus,
+    progress_step: &str,
+    progress_percent: u8,
+) -> Result<()> {
     sqlx::query(
         r#"
         UPDATE job_queue
@@ -79,7 +161,7 @@ pub async fn update_job_progress(
         WHERE queue_job_id = ?
         "#,
     )
-    .bind(status)
+    .bind(status.as_str())
     .bind(progress_step)
     .bind(progress_percent as i64)
     .bind(now_nanos())
@@ -91,7 +173,66 @@ pub async fn update_job_progress(
 }
 
 pub async fn cancel_job(pool: &SqlitePool, queue_job_id: &str) -> Result<()> {
+    let current_status = load_job_status(pool, queue_job_id).await?;
+
+    if current_status == JobStatus::Cancelled {
+        return Ok(());
+    }
+
+    if current_status != JobStatus::CancelRequested {
+        update_job_progress(
+            pool,
+            queue_job_id,
+            "cancel_requested",
+            "cancel_requested",
+            0,
+        )
+        .await?;
+    }
+
     update_job_progress(pool, queue_job_id, "cancelled", "cancelled", 0).await
+}
+
+pub async fn retry_job(pool: &SqlitePool, queue_job_id: &str) -> Result<u64> {
+    update_job_progress(pool, queue_job_id, "retry_queued", "retry_queued", 0).await?;
+    record_attempt(pool, queue_job_id, "retry_queued", None).await
+}
+
+pub async fn mark_interrupted_running_jobs(
+    pool: &SqlitePool,
+    older_than_nanos: i128,
+) -> Result<u64> {
+    let cutoff = OffsetDateTime::now_utc().unix_timestamp_nanos() - older_than_nanos;
+    let job_ids = sqlx::query_scalar::<_, String>(
+        r#"
+        SELECT queue_job_id
+        FROM job_queue
+        WHERE status = 'running' AND CAST(updated_at AS INTEGER) < ?
+        "#,
+    )
+    .bind(cutoff.to_string())
+    .fetch_all(pool)
+    .await?;
+
+    for queue_job_id in &job_ids {
+        update_job_progress(pool, queue_job_id, "failed", "interrupted", 0).await?;
+        record_attempt(pool, queue_job_id, "failed", Some("interrupted")).await?;
+    }
+
+    Ok(job_ids.len() as u64)
+}
+
+async fn load_job_status(pool: &SqlitePool, queue_job_id: &str) -> Result<JobStatus> {
+    let Some(status) =
+        sqlx::query_scalar::<_, String>("SELECT status FROM job_queue WHERE queue_job_id = ?")
+            .bind(queue_job_id)
+            .fetch_optional(pool)
+            .await?
+    else {
+        bail!("job not found: {queue_job_id}");
+    };
+
+    JobStatus::parse(&status)
 }
 
 pub async fn load_job(pool: &SqlitePool, queue_job_id: &str) -> Result<Option<QueueJob>> {
@@ -223,5 +364,116 @@ mod tests {
         cancel_job(&pool, &job.queue_job_id).await.unwrap();
         let cancelled = load_job(&pool, &job.queue_job_id).await.unwrap().unwrap();
         assert_eq!(cancelled.status, "cancelled");
+    }
+
+    #[tokio::test]
+    async fn succeeded_job_cannot_return_to_running() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let job = enqueue_job(&pool, None, "write_chapter", serde_json::json!({}))
+            .await
+            .unwrap();
+
+        update_job_progress(&pool, &job.queue_job_id, "running", "drafting", 40)
+            .await
+            .unwrap();
+        update_job_progress(&pool, &job.queue_job_id, "succeeded", "succeeded", 100)
+            .await
+            .unwrap();
+
+        let err = update_job_progress(&pool, &job.queue_job_id, "running", "drafting", 40)
+            .await
+            .unwrap_err();
+
+        assert!(err
+            .to_string()
+            .contains("invalid job transition: succeeded -> running"));
+    }
+
+    #[tokio::test]
+    async fn cancel_requested_job_can_be_cancelled() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let job = enqueue_job(&pool, None, "write_chapter", serde_json::json!({}))
+            .await
+            .unwrap();
+
+        update_job_progress(
+            &pool,
+            &job.queue_job_id,
+            "cancel_requested",
+            "cancel_requested",
+            0,
+        )
+        .await
+        .unwrap();
+        update_job_progress(&pool, &job.queue_job_id, "cancelled", "cancelled", 0)
+            .await
+            .unwrap();
+
+        let cancelled = load_job(&pool, &job.queue_job_id).await.unwrap().unwrap();
+        assert_eq!(cancelled.status, "cancelled");
+    }
+
+    #[tokio::test]
+    async fn retry_from_failed_creates_new_attempt() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let job = enqueue_job(&pool, None, "write_chapter", serde_json::json!({}))
+            .await
+            .unwrap();
+
+        update_job_progress(&pool, &job.queue_job_id, "running", "drafting", 40)
+            .await
+            .unwrap();
+        update_job_progress(&pool, &job.queue_job_id, "failed", "provider_timeout", 40)
+            .await
+            .unwrap();
+
+        let attempt = retry_job(&pool, &job.queue_job_id).await.unwrap();
+        let retried = load_job(&pool, &job.queue_job_id).await.unwrap().unwrap();
+
+        assert_eq!(attempt, 1);
+        assert_eq!(retried.status, "retry_queued");
+    }
+
+    #[tokio::test]
+    async fn retry_from_running_is_rejected() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let job = enqueue_job(&pool, None, "write_chapter", serde_json::json!({}))
+            .await
+            .unwrap();
+
+        update_job_progress(&pool, &job.queue_job_id, "running", "drafting", 40)
+            .await
+            .unwrap();
+        let err = retry_job(&pool, &job.queue_job_id).await.unwrap_err();
+
+        assert!(err
+            .to_string()
+            .contains("invalid job transition: running -> retry_queued"));
+    }
+
+    #[tokio::test]
+    async fn old_running_jobs_are_marked_interrupted() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let job = enqueue_job(&pool, None, "write_chapter", serde_json::json!({}))
+            .await
+            .unwrap();
+        update_job_progress(&pool, &job.queue_job_id, "running", "drafting", 40)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE job_queue SET updated_at = ? WHERE queue_job_id = ?")
+            .bind("1")
+            .bind(&job.queue_job_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let interrupted = mark_interrupted_running_jobs(&pool, 1_000_000_000)
+            .await
+            .unwrap();
+        let failed = load_job(&pool, &job.queue_job_id).await.unwrap().unwrap();
+
+        assert_eq!(interrupted, 1);
+        assert_eq!(failed.status, "failed");
+        assert_eq!(failed.progress_step, "interrupted");
     }
 }

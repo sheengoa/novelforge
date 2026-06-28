@@ -11,6 +11,7 @@ import {
 
 import {
   checkProviderHealth,
+  exportDiagnostics,
   exportNovel,
   getDiagnostics,
   getOperations,
@@ -23,9 +24,11 @@ import {
   type SettingsResponse,
 } from "../api/client";
 import { TaskStatusBar } from "../components/TaskStatusBar";
+import { useI18n } from "../i18n";
 import { useSessionStore } from "../stores/sessionStore";
 
 export function Settings() {
+  const { t } = useI18n();
   const currentNovelId = useSessionStore((state) => state.currentNovelId);
   const currentNovelName = useSessionStore((state) => state.currentNovelName);
   const [settings, setSettings] = useState<SettingsResponse | null>(null);
@@ -47,6 +50,7 @@ export function Settings() {
   const [backupRecoveryMessage, setBackupRecoveryMessage] = useState<string | null>(null);
   const [realProviderCheckMessage, setRealProviderCheckMessage] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -108,7 +112,7 @@ export function Settings() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [reloadKey]);
 
   const keyConfigured = settings?.api_key_configured ?? false;
   const providerText = error
@@ -158,6 +162,33 @@ export function Settings() {
     } catch (error) {
       setExportError(
         error instanceof Error ? `Export unavailable: ${error.message}` : "Export unavailable.",
+      );
+    }
+  }
+
+  async function handleExportDiagnostics() {
+    setExportStatus(null);
+    setExportError(null);
+
+    try {
+      const exported = await exportDiagnostics();
+      const blob = new Blob([JSON.stringify(exported, null, 2)], {
+        type: "application/json",
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `novelforge-diagnostics-${exported.trace_id}.json`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      setExportStatus("Diagnostics export ready");
+    } catch (error) {
+      setExportError(
+        error instanceof Error
+          ? `Diagnostics export unavailable: ${error.message}`
+          : "Diagnostics export unavailable.",
       );
     }
   }
@@ -248,20 +279,29 @@ export function Settings() {
       <section className="border-b border-border pb-6">
         <div className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
           <Settings2 aria-hidden="true" className="h-4 w-4" />
-          Workbench controls
+          {t("settings.kicker")}
         </div>
-        <h1 className="mt-2 text-3xl font-semibold leading-tight sm:text-4xl">Settings</h1>
+        <h1 className="mt-2 text-3xl font-semibold leading-tight sm:text-4xl">
+          {t("settings.title")}
+        </h1>
         <p className="mt-3 max-w-2xl text-base leading-7 text-muted-foreground">
-          Provider health and automation gates stay visible without exposing secret material.
+          {t("settings.description")}
         </p>
       </section>
 
       {error ? (
         <div
           role="alert"
-          className="rounded-md border border-blocker/30 bg-blocker/10 p-4 text-sm font-semibold text-blocker"
+          className="flex flex-col gap-3 rounded-md border border-blocker/30 bg-blocker/10 p-4 text-sm font-semibold text-blocker sm:flex-row sm:items-center sm:justify-between"
         >
-          {error}
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => setReloadKey((key) => key + 1)}
+            className="focus-ring inline-flex h-10 items-center justify-center rounded-md border border-blocker/30 px-3 text-sm font-semibold"
+          >
+            {t("common.retry")}
+          </button>
         </div>
       ) : null}
 
@@ -417,7 +457,7 @@ export function Settings() {
           Operation log
         </div>
         <h2 id="operations-title" className="mt-2 text-xl font-semibold">
-          Operation history
+          {t("settings.operationHistory")}
         </h2>
         {operationsError ? (
           <p className="mt-3 text-sm font-semibold text-blocker">{operationsError}</p>
@@ -450,7 +490,7 @@ export function Settings() {
               Data export
             </div>
             <h2 id="export-title" className="mt-2 text-xl font-semibold">
-              Novel archive
+              {t("settings.novelArchive")}
             </h2>
           </div>
           <button
@@ -459,7 +499,14 @@ export function Settings() {
             onClick={handleExportNovel}
             className="focus-ring inline-flex h-10 items-center justify-center rounded-md border border-border px-3 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50"
           >
-            Export novel
+            {t("settings.exportNovel")}
+          </button>
+          <button
+            type="button"
+            onClick={handleExportDiagnostics}
+            className="focus-ring inline-flex h-10 items-center justify-center rounded-md border border-border px-3 text-sm font-semibold"
+          >
+            {t("settings.exportDiagnostics")}
           </button>
         </div>
         {exportStatus ? (
@@ -482,7 +529,7 @@ export function Settings() {
           <div>
             <p className="text-sm font-medium text-muted-foreground">Backup storage</p>
             <h2 id="backup-title" className="mt-2 text-xl font-semibold">
-              Backup and restore
+              {t("settings.backupRestore")}
             </h2>
           </div>
           <button
@@ -490,7 +537,7 @@ export function Settings() {
             onClick={handleBackupRecovery}
             className="focus-ring inline-flex h-10 items-center justify-center rounded-md border border-border px-3 text-sm font-semibold"
           >
-            Check backup recovery
+            {t("settings.checkBackupRecovery")}
           </button>
         </div>
         <p className="mt-3 text-sm leading-6 text-muted-foreground">
@@ -505,7 +552,7 @@ export function Settings() {
       <section className="workbench-panel rounded-lg p-5 sm:p-6" aria-labelledby="provider-config-title">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
           <div>
-            <p className="text-sm font-medium text-muted-foreground">Provider setup</p>
+            <p className="text-sm font-medium text-muted-foreground">{t("settings.providerSetup")}</p>
             <h2 id="provider-config-title" className="mt-2 text-xl font-semibold">
               Model routing default
             </h2>
@@ -518,32 +565,36 @@ export function Settings() {
         </div>
         <div className="mt-5 grid gap-4 md:grid-cols-2">
           <label className="grid gap-2 text-sm font-medium">
-            Provider kind
+            {t("settings.providerKind")}
             <input
+              aria-label={t("settings.providerKind")}
               value={providerKind}
               onChange={(event) => setProviderKind(event.target.value)}
               className="focus-ring h-11 rounded-md border border-border bg-background px-3 text-sm"
             />
           </label>
           <label className="grid gap-2 text-sm font-medium">
-            Model
+            {t("settings.model")}
             <input
+              aria-label={t("settings.model")}
               value={model}
               onChange={(event) => setModel(event.target.value)}
               className="focus-ring h-11 rounded-md border border-border bg-background px-3 text-sm"
             />
           </label>
           <label className="grid gap-2 text-sm font-medium">
-            Base URL
+            {t("settings.baseUrl")}
             <input
+              aria-label={t("settings.baseUrl")}
               value={baseUrl}
               onChange={(event) => setBaseUrl(event.target.value)}
               className="focus-ring h-11 rounded-md border border-border bg-background px-3 text-sm"
             />
           </label>
           <label className="grid gap-2 text-sm font-medium">
-            API key env
+            {t("settings.apiKeyEnv")}
             <input
+              aria-label={t("settings.apiKeyEnv")}
               value={apiKeyEnv}
               onChange={(event) => setApiKeyEnv(event.target.value)}
               className="focus-ring h-11 rounded-md border border-border bg-background px-3 text-sm"
@@ -556,7 +607,7 @@ export function Settings() {
               onChange={(event) => setAllowLocalBaseUrl(event.target.checked)}
               className="h-4 w-4"
             />
-            Allow local provider URL
+            {t("settings.allowLocalProvider")}
           </label>
         </div>
         <div className="mt-5 flex flex-wrap gap-3">
@@ -565,28 +616,28 @@ export function Settings() {
             onClick={handleSaveProviderSettings}
             className="focus-ring inline-flex h-10 items-center justify-center rounded-md bg-accent px-3 text-sm font-semibold text-accent-foreground"
           >
-            Save provider
+            {t("settings.saveProvider")}
           </button>
           <button
             type="button"
             onClick={handleProviderHealthCheck}
             className="focus-ring inline-flex h-10 items-center justify-center rounded-md border border-border px-3 text-sm font-semibold"
           >
-            Check provider
+            {t("settings.checkProvider")}
           </button>
           <button
             type="button"
             onClick={handleRealProviderCheck}
             className="focus-ring inline-flex h-10 items-center justify-center rounded-md border border-border px-3 text-sm font-semibold"
           >
-            Run real provider check
+            {t("settings.realProviderCheck")}
           </button>
           <button
             type="button"
             onClick={handleProviderRecovery}
             className="focus-ring inline-flex h-10 items-center justify-center rounded-md border border-border px-3 text-sm font-semibold"
           >
-            Check recovery
+            {t("settings.checkRecovery")}
           </button>
         </div>
         {recoveryMessage ? (

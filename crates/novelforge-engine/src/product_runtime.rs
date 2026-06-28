@@ -21,6 +21,10 @@ pub async fn create_novel(
     pool: &SqlitePool,
     request: CreateNovelRequest,
 ) -> Result<CreateNovelResponse> {
+    if let Err(error) = request.validate() {
+        anyhow::bail!(error.code());
+    }
+
     let novel_id = NovelId::new();
     let now = OffsetDateTime::now_utc();
     let genre = GenreId("xuanhuan".to_owned());
@@ -146,6 +150,24 @@ async fn record_export_manifest(
 mod tests {
     use super::*;
     use novelforge_core::api::CreateNovelRequest;
+
+    #[tokio::test]
+    async fn rejects_invalid_novel_metadata() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+
+        let err = create_novel(
+            &pool,
+            CreateNovelRequest {
+                title: " ".to_owned(),
+                target_reader: "Progression readers".to_owned(),
+                long_term_promise: "A fallen heir rebuilds a flame empire.".to_owned(),
+            },
+        )
+        .await
+        .unwrap_err();
+
+        assert!(err.to_string().contains("invalid_novel_title"));
+    }
 
     #[tokio::test]
     async fn creates_novel_and_loads_its_read_model() {

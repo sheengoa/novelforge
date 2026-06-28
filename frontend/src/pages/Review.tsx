@@ -12,6 +12,7 @@ import {
 import { AuditPanel } from "../components/AuditPanel";
 import { RiskMeter } from "../components/RiskMeter";
 import { TaskStatusBar } from "../components/TaskStatusBar";
+import { useI18n } from "../i18n";
 import { useSessionStore } from "../stores/sessionStore";
 
 function formatVerdict(verdict: string): string {
@@ -51,6 +52,7 @@ function riskDetailForReview(review: CurrentReview): string {
 }
 
 export function Review() {
+  const { t } = useI18n();
   const currentNovelId = useSessionStore((state) => state.currentNovelId);
   const setCurrentPage = useSessionStore((state) => state.setCurrentPage);
   const [review, setReview] = useState<CurrentReview | null>(null);
@@ -60,6 +62,7 @@ export function Review() {
   const [confirmationError, setConfirmationError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -101,7 +104,7 @@ export function Review() {
     return () => {
       active = false;
     };
-  }, [currentNovelId]);
+  }, [currentNovelId, reloadKey]);
 
   const verdict = review ? formatVerdict(review.final_verdict) : "pending";
   const fatalFindings = review?.fatal_findings ?? 0;
@@ -132,14 +135,13 @@ export function Review() {
         <div className="min-w-0">
           <div className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
             <ShieldAlert aria-hidden="true" className="h-4 w-4" />
-            Arbiter queue
+            {t("review.kicker")}
           </div>
           <h1 className="mt-2 text-3xl font-semibold leading-tight sm:text-4xl">
-            Review arbitration
+            {t("review.title")}
           </h1>
           <p className="mt-3 max-w-2xl text-base leading-7 text-muted-foreground">
-            Fatal findings block acceptance until the draft either cites accepted evidence or
-            rewrites the unsupported beat.
+            {t("review.description")}
           </p>
         </div>
         <button
@@ -147,7 +149,7 @@ export function Review() {
           onClick={() => setCurrentPage("editor")}
           className="focus-ring inline-flex h-11 items-center justify-center gap-2 rounded-md bg-accent px-4 text-sm font-semibold text-accent-foreground transition hover:opacity-95"
         >
-          Repair in editor
+          {t("review.repairInEditor")}
           <ArrowRight aria-hidden="true" className="h-4 w-4" />
         </button>
       </section>
@@ -176,7 +178,9 @@ export function Review() {
                 <Gavel aria-hidden="true" className="h-5 w-5 text-accent" />
               </div>
               <div className="min-w-0">
-                <p className="text-sm font-medium text-muted-foreground">Arbiter verdict</p>
+                <p className="text-sm font-medium text-muted-foreground">
+                  {t("review.arbiterVerdict")}
+                </p>
                 <h2 id="verdict-title" className="mt-2 text-xl font-semibold">
                   {isLoading ? "Loading verdict" : error ? "Review unavailable" : verdict}
                 </h2>
@@ -185,9 +189,16 @@ export function Review() {
                     Loading current review state.
                   </p>
                 ) : error ? (
-                  <p role="alert" className="mt-3 text-sm leading-6 text-blocker">
-                    {error}
-                  </p>
+                  <div role="alert" className="mt-3 grid gap-3 text-sm leading-6 text-blocker">
+                    <p>{error}</p>
+                    <button
+                      type="button"
+                      onClick={() => setReloadKey((key) => key + 1)}
+                      className="focus-ring inline-flex h-10 w-fit items-center justify-center rounded-md border border-blocker/30 px-3 text-sm font-semibold"
+                    >
+                      {t("common.retry")}
+                    </button>
+                  </div>
                 ) : (
                   <p className="mt-3 text-sm leading-6 text-muted-foreground">
                     Final verdict: {verdict}. Fatal findings: {fatalFindings}.
@@ -200,7 +211,9 @@ export function Review() {
             <section className="workbench-panel rounded-lg p-5 sm:p-6" aria-labelledby="quality-title">
               <div className="flex items-start justify-between gap-4">
                 <div>
-                  <p className="text-sm font-medium text-muted-foreground">Quality report</p>
+                  <p className="text-sm font-medium text-muted-foreground">
+                    {t("review.qualityReport")}
+                  </p>
                   <h2 id="quality-title" className="mt-2 text-xl font-semibold">
                     {formatVerdict(qualityReport.final_verdict)}
                   </h2>
@@ -291,7 +304,9 @@ export function Review() {
       </section>
 
       <section className="workbench-panel rounded-lg p-5 sm:p-6">
-        <p className="text-sm font-medium text-muted-foreground">Primary required action</p>
+        <p className="text-sm font-medium text-muted-foreground">
+          {t("review.primaryAction")}
+        </p>
         <h2 className="mt-2 text-xl font-semibold">Rewrite unsupported knowledge as suspicion</h2>
         <p className="mt-3 max-w-3xl text-sm leading-6 text-muted-foreground">
           Replace Mei's direct statement about the sealed ember vein with a grounded inference from

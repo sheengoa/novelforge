@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
 
 import { Dashboard } from "./Dashboard";
@@ -60,5 +60,30 @@ describe("Dashboard", () => {
       expect(screen.queryByText("Character knowledge leak")).toBeNull();
       expect(screen.queryByText(/Mei speaks about the sealed ember vein/)).toBeNull();
     });
+  });
+
+  it("retries loading the read model after the backend is unavailable", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            novel: { title: "Recovered Crown" },
+            plotlines: [{ name: "Recovered plot" }],
+            scenes: [{ id: "scene-1", purpose: "Recovered scene", status: "planned" }],
+            latest_verdict: null,
+            latest_risk: { score: 10, action: null },
+          }),
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<Dashboard />);
+
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    expect(await screen.findByText("Recovered plot")).toBeTruthy();
   });
 });

@@ -12,6 +12,7 @@ pub async fn connect(database_url: &str) -> Result<SqlitePool> {
         .max_connections(1)
         .connect_with(options)
         .await?;
+    configure_sqlite_runtime(&pool, sqlite_file_path(database_url).is_some()).await?;
     sqlx::migrate!("./migrations").run(&pool).await?;
     Ok(pool)
 }
@@ -55,6 +56,23 @@ fn sqlite_file_path(database_url: &str) -> Option<PathBuf> {
     Some(PathBuf::from(database))
 }
 
+async fn configure_sqlite_runtime(pool: &SqlitePool, file_backed: bool) -> Result<()> {
+    sqlx::query("PRAGMA foreign_keys = ON")
+        .execute(pool)
+        .await?;
+    sqlx::query("PRAGMA busy_timeout = 5000")
+        .execute(pool)
+        .await?;
+
+    if file_backed {
+        sqlx::query("PRAGMA journal_mode = WAL")
+            .execute(pool)
+            .await?;
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -70,6 +88,35 @@ mod tests {
         pool.close().await;
 
         assert!(database_path.exists());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn file_backed_connections_enable_runtime_pragmas() {
+        let root =
+            std::env::temp_dir().join(format!("novelforge-store-pragmas-{}", Uuid::now_v7()));
+        let database_path = root.join("novelforge.sqlite");
+        let database_url = format!("sqlite://{}", database_path.display());
+
+        let pool = connect(&database_url).await.unwrap();
+        let foreign_keys: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let busy_timeout: i64 = sqlx::query_scalar("PRAGMA busy_timeout")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let journal_mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+
+        assert_eq!(foreign_keys, 1);
+        assert!(busy_timeout > 0);
+        assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
 
         let _ = std::fs::remove_dir_all(root);
     }

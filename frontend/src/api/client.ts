@@ -13,6 +13,13 @@ export type StartWriteChapterResponse = {
   blocked_scene_count: number;
 };
 
+export type JobStatusResponse = {
+  queue_job_id: string;
+  status: string;
+  progress_step: string;
+  progress_percent: number;
+};
+
 export type CreateNovelRequest = {
   title: string;
   target_reader: string;
@@ -120,6 +127,21 @@ export type OperationHistoryItem = {
 
 export type OperationHistoryResponse = {
   operations: OperationHistoryItem[];
+};
+
+export type DiagnosticsExportResponse = {
+  trace_id: string;
+  settings: SettingsResponse;
+  diagnostics: DiagnosticsResponse;
+  recent_operations: OperationHistoryItem[];
+  job_summary: {
+    total_jobs: number;
+    queued_jobs?: number;
+    running_jobs?: number;
+    failed_jobs?: number;
+    cancelled_jobs?: number;
+  };
+  migration_version: number;
 };
 
 export type QualityReportResponse = {
@@ -347,6 +369,32 @@ export async function startWriteChapter(
   return response.json() as Promise<StartWriteChapterResponse>;
 }
 
+export async function cancelJob(queueJobId: string): Promise<JobStatusResponse> {
+  const response = await fetch(`/api/jobs/${encodeURIComponent(queueJobId)}/cancel`, {
+    method: "POST",
+    headers: apiHeaders(),
+  });
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to cancel job");
+  }
+
+  return response.json() as Promise<JobStatusResponse>;
+}
+
+export async function retryJob(queueJobId: string): Promise<JobStatusResponse> {
+  const response = await fetch(`/api/jobs/${encodeURIComponent(queueJobId)}/retry`, {
+    method: "POST",
+    headers: apiHeaders(),
+  });
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to retry job");
+  }
+
+  return response.json() as Promise<JobStatusResponse>;
+}
+
 export async function getSceneDraft(
   novelId: string,
   sceneId: string,
@@ -431,6 +479,18 @@ export async function getDiagnostics(): Promise<DiagnosticsResponse> {
   }
 
   return response.json() as Promise<DiagnosticsResponse>;
+}
+
+export async function exportDiagnostics(): Promise<DiagnosticsExportResponse> {
+  const response = await fetch("/api/diagnostics/export", {
+    headers: apiHeaders(),
+  });
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to export diagnostics");
+  }
+
+  return response.json() as Promise<DiagnosticsExportResponse>;
 }
 
 export async function getOperations(): Promise<OperationHistoryResponse> {

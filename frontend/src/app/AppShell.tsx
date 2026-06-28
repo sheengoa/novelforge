@@ -13,20 +13,21 @@ import { useEffect, useState } from "react";
 import { clsx } from "clsx";
 
 import { createNovel, listNovels, type NovelSummary } from "../api/client";
+import { useI18n, type TranslationKey } from "../i18n";
 import { useSessionStore, type WorkbenchPage } from "../stores/sessionStore";
 
 type NavigationItem = {
-  label: string;
+  labelKey: TranslationKey;
   icon: LucideIcon;
   page: WorkbenchPage;
 };
 
 const navigationItems: NavigationItem[] = [
-  { label: "Dashboard", icon: LayoutDashboard, page: "dashboard" },
-  { label: "Plot lines", icon: BarChart3, page: "plot-lines" },
-  { label: "Editor", icon: FilePenLine, page: "editor" },
-  { label: "Review", icon: ShieldAlert, page: "review" },
-  { label: "Settings", icon: Settings, page: "settings" },
+  { labelKey: "nav.dashboard", icon: LayoutDashboard, page: "dashboard" },
+  { labelKey: "nav.plotLines", icon: BarChart3, page: "plot-lines" },
+  { labelKey: "nav.editor", icon: FilePenLine, page: "editor" },
+  { labelKey: "nav.review", icon: ShieldAlert, page: "review" },
+  { labelKey: "nav.settings", icon: Settings, page: "settings" },
 ];
 
 type AppShellProps = {
@@ -36,10 +37,12 @@ type AppShellProps = {
 function NavigationButton({
   item,
   active,
+  label,
   onNavigate,
 }: {
   item: NavigationItem;
   active: boolean;
+  label: string;
   onNavigate: (page: WorkbenchPage) => void;
 }) {
   const Icon = item.icon;
@@ -47,10 +50,10 @@ function NavigationButton({
   return (
     <button
       type="button"
-      aria-label={item.label}
+      aria-label={label}
       aria-current={active ? "page" : undefined}
       onClick={() => onNavigate(item.page)}
-      title={item.label}
+      title={label}
       className={clsx(
         "group relative flex h-11 w-11 shrink-0 items-center justify-center rounded-md border text-muted-foreground transition",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background",
@@ -68,6 +71,7 @@ function NavigationButton({
 }
 
 export function AppShell({ children }: AppShellProps) {
+  const { language, t, toggleLanguage } = useI18n();
   const currentNovelId = useSessionStore((state) => state.currentNovelId);
   const currentNovelName = useSessionStore((state) => state.currentNovelName);
   const currentPage = useSessionStore((state) => state.currentPage);
@@ -79,7 +83,9 @@ export function AppShell({ children }: AppShellProps) {
   const [title, setTitle] = useState("");
   const [targetReader, setTargetReader] = useState("");
   const [longTermPromise, setLongTermPromise] = useState("");
-  const activeLabel = navigationItems.find((item) => item.page === currentPage)?.label ?? "Dashboard";
+  const activeLabel = t(
+    navigationItems.find((item) => item.page === currentPage)?.labelKey ?? "nav.dashboard",
+  );
 
   useEffect(() => {
     let active = true;
@@ -144,7 +150,8 @@ export function AppShell({ children }: AppShellProps) {
   }
 
   const showNewNovelEntry = !isLoadingNovels && novels.length === 0;
-  const currentNovelLabel = currentNovelName || "No novel selected";
+  const currentNovelLabel = currentNovelName || t("app.noNovel");
+  const languageLabel = t("language.next");
 
   return (
     <div className="min-h-dvh bg-background text-foreground">
@@ -152,7 +159,7 @@ export function AppShell({ children }: AppShellProps) {
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:bg-foreground focus:px-4 focus:py-2 focus:text-background"
       >
-        Skip to main content
+        {t("app.skip")}
       </a>
 
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-20 border-r border-border bg-surface md:flex md:flex-col md:items-center">
@@ -164,21 +171,31 @@ export function AppShell({ children }: AppShellProps) {
             <BookOpenText aria-hidden="true" className="h-5 w-5" />
           </div>
         </div>
-        <nav aria-label="Primary" className="flex flex-1 flex-col items-center gap-3 px-4 py-6">
+        <nav aria-label={t("app.primary")} className="flex flex-1 flex-col items-center gap-3 px-4 py-6">
           {navigationItems.map((item) => (
             <NavigationButton
-              key={item.label}
+              key={item.page}
               item={item}
+              label={t(item.labelKey)}
               active={item.page === currentPage}
               onNavigate={setCurrentPage}
             />
           ))}
         </nav>
-        <div className="border-t border-border p-4">
+        <div className="flex flex-col gap-3 border-t border-border p-4">
           <button
             type="button"
-            aria-label="New novel"
-            title="New novel"
+            aria-label={languageLabel}
+            title={languageLabel}
+            onClick={toggleLanguage}
+            className="focus-ring flex h-11 w-11 items-center justify-center rounded-md border border-border bg-surface-raised text-xs font-semibold text-muted-foreground transition hover:border-accent hover:text-foreground"
+          >
+            {language === "en" ? "中" : "En"}
+          </button>
+          <button
+            type="button"
+            aria-label={t("novel.new")}
+            title={t("novel.new")}
             onClick={() => setIsCreatingNovel(true)}
             className="focus-ring flex h-11 w-11 items-center justify-center rounded-md border border-border bg-surface-raised text-muted-foreground transition hover:border-accent hover:text-foreground"
           >
@@ -207,15 +224,16 @@ export function AppShell({ children }: AppShellProps) {
               className="focus-ring inline-flex h-10 items-center justify-center gap-2 rounded-md border border-border bg-surface-raised px-3 text-sm font-semibold"
             >
               <Plus aria-hidden="true" className="h-4 w-4" />
-              New novel
+              {t("novel.new")}
             </button>
           ) : null}
         </div>
-        <nav aria-label="Primary" className="grid grid-cols-5 gap-2 px-4 pb-3">
+        <nav aria-label={t("app.primary")} className="grid grid-cols-5 gap-2 px-4 pb-3">
           {navigationItems.map((item) => (
-            <div key={item.label} className="flex min-w-0 justify-center">
+            <div key={item.page} className="flex min-w-0 justify-center">
               <NavigationButton
                 item={item}
+                label={t(item.labelKey)}
                 active={item.page === currentPage}
                 onNavigate={setCurrentPage}
               />
@@ -233,7 +251,7 @@ export function AppShell({ children }: AppShellProps) {
               className="focus-ring inline-flex h-10 items-center justify-center gap-2 rounded-md border border-border bg-surface-raised px-3 text-sm font-semibold"
             >
               <Plus aria-hidden="true" className="h-4 w-4" />
-              New novel
+              {t("novel.new")}
             </button>
           </div>
         ) : null}
@@ -252,12 +270,13 @@ export function AppShell({ children }: AppShellProps) {
             className="w-full max-w-md rounded-lg border border-border bg-surface p-5 shadow-panel"
           >
             <h2 id="new-novel-title" className="text-xl font-semibold">
-              New novel
+              {t("novel.new")}
             </h2>
             <div className="mt-5 grid gap-4">
               <label className="grid gap-2 text-sm font-medium">
-                Title
+                {t("novel.title")}
                 <input
+                  aria-label={t("novel.title")}
                   value={title}
                   onChange={(event) => setTitle(event.target.value)}
                   className="focus-ring h-11 rounded-md border border-border bg-background px-3 text-sm"
@@ -265,8 +284,9 @@ export function AppShell({ children }: AppShellProps) {
                 />
               </label>
               <label className="grid gap-2 text-sm font-medium">
-                Target reader
+                {t("novel.targetReader")}
                 <input
+                  aria-label={t("novel.targetReader")}
                   value={targetReader}
                   onChange={(event) => setTargetReader(event.target.value)}
                   className="focus-ring h-11 rounded-md border border-border bg-background px-3 text-sm"
@@ -274,8 +294,9 @@ export function AppShell({ children }: AppShellProps) {
                 />
               </label>
               <label className="grid gap-2 text-sm font-medium">
-                Long-term promise
+                {t("novel.longTermPromise")}
                 <textarea
+                  aria-label={t("novel.longTermPromise")}
                   value={longTermPromise}
                   onChange={(event) => setLongTermPromise(event.target.value)}
                   className="focus-ring min-h-24 rounded-md border border-border bg-background px-3 py-2 text-sm"
@@ -289,13 +310,13 @@ export function AppShell({ children }: AppShellProps) {
                 onClick={() => setIsCreatingNovel(false)}
                 className="focus-ring inline-flex h-10 items-center justify-center rounded-md border border-border px-3 text-sm font-semibold"
               >
-                Cancel
+                {t("common.cancel")}
               </button>
               <button
                 type="submit"
                 className="focus-ring inline-flex h-10 items-center justify-center rounded-md bg-accent px-3 text-sm font-semibold text-accent-foreground"
               >
-                Create
+                {t("common.create")}
               </button>
             </div>
           </form>
