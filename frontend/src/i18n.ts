@@ -133,19 +133,12 @@ const translations = {
     "editor.demo.openingPack.summary": "Recap and accepted premise constraints are sealed.",
     "editor.demo.sceneOne.title": "Scene one",
     "editor.demo.sceneOne.summary": "Outer sect pressure and debt terms land cleanly.",
-    "editor.demo.sceneOne.draft":
-      "The council bell sounded once, and every disciple in the lower yard remembered which debts could be spoken aloud.",
     "editor.demo.sceneTwo.title": "Scene two",
     "editor.demo.sceneTwo.summary": "Observer marks a tone drift but no fatal conflict.",
-    "editor.demo.sceneTwo.draft":
-      "Mei kept her answer brief. Rumor could carry a blade farther than proof, and tonight she needed both hands free.",
     "editor.demo.sceneThree.title": "Scene three",
     "editor.demo.sceneThree.summary": "Knowledge leak requires rewrite or accepted evidence.",
-    "editor.demo.sceneThree.draft":
-      "Mei crossed the ash bridge after dusk, counting each lantern as if the city itself had begun keeping score. The ember debt remained unspoken, but every oath in the courtyard bent around it.",
     "editor.demo.sceneFour.title": "Scene four",
     "editor.demo.sceneFour.summary": "Waiting for scene three arbitration.",
-    "editor.demo.sceneFour.draft": "Scene four is locked until the blocked knowledge beat clears review.",
     "editor.noActiveJobCancel": "No active job to cancel",
     "editor.noActiveJobRetry": "No active job to retry",
     "editor.jobStatus": "Job {status}",
@@ -462,18 +455,12 @@ const translations = {
     "editor.demo.openingPack.summary": "回顾内容与已接受的前提约束已封存。",
     "editor.demo.sceneOne.title": "场景一",
     "editor.demo.sceneOne.summary": "外门压力与债务条款落点清楚。",
-    "editor.demo.sceneOne.draft": "议事钟只响了一声，下院所有弟子都想起哪些债可以说出口。",
     "editor.demo.sceneTwo.title": "场景二",
     "editor.demo.sceneTwo.summary": "观察者标记了语气偏移，但没有致命冲突。",
-    "editor.demo.sceneTwo.draft":
-      "梅把回答压得很短。流言能把刀锋送得比证据更远，而今晚她需要空出双手。",
     "editor.demo.sceneThree.title": "场景三",
     "editor.demo.sceneThree.summary": "知识泄漏需要重写或补充已接受证据。",
-    "editor.demo.sceneThree.draft":
-      "梅在黄昏后走过灰桥，数着每一盏灯，仿佛整座城也开始记账。烬债仍无人明说，但院中每一道誓言都绕着它弯折。",
     "editor.demo.sceneFour.title": "场景四",
     "editor.demo.sceneFour.summary": "等待场景三仲裁。",
-    "editor.demo.sceneFour.draft": "场景四会保持锁定，直到被阻断的知识情节通过审稿。",
     "editor.noActiveJobCancel": "没有可取消的活跃任务",
     "editor.noActiveJobRetry": "没有可重试的活跃任务",
     "editor.jobStatus": "任务 {status}",

@@ -23,6 +23,10 @@ import { formatSaveState, formatStatus, useI18n, type TranslationKey } from "../
 import { editorScenes, useEditorStore } from "../stores/editorStore";
 import { useSessionStore } from "../stores/sessionStore";
 
+type LocalizedMessage = {
+  key: TranslationKey;
+};
+
 export function Editor() {
   const { language, t } = useI18n();
   const currentChapterKey = useEditorStore((state) => state.currentChapterKey);
@@ -42,7 +46,7 @@ export function Editor() {
   const setRiskState = useSessionStore((state) => state.setRiskState);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitRecoveryHint, setSubmitRecoveryHint] = useState<string | null>(null);
-  const [draftConflict, setDraftConflict] = useState<string | null>(null);
+  const [draftConflict, setDraftConflict] = useState<LocalizedMessage | null>(null);
   const [draftRecoveryMessage, setDraftRecoveryMessage] = useState<string | null>(null);
   const [jobRecoveryMessage, setJobRecoveryMessage] = useState<string | null>(null);
   const [draftRevision, setDraftRevision] = useState<number | null>(null);
@@ -99,8 +103,8 @@ export function Editor() {
         } catch (error) {
           setDraftConflict(
             error instanceof Error && error.message.includes("409")
-              ? t("editor.draftChangedElsewhere")
-              : t("editor.autosaveUnavailable"),
+              ? { key: "editor.draftChangedElsewhere" }
+              : { key: "editor.autosaveUnavailable" },
           );
         }
       })();
@@ -260,7 +264,7 @@ export function Editor() {
           role="alert"
           className="rounded-md border border-blocker/30 bg-blocker/10 p-4 text-sm font-semibold text-blocker"
         >
-          <p>{draftConflict}</p>
+          <p>{t(draftConflict.key)}</p>
           {draftRecoveryMessage ? <p className="mt-3">{draftRecoveryMessage}</p> : null}
         </div>
       ) : null}

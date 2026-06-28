@@ -97,6 +97,17 @@ describe("Editor", () => {
     expect(screen.queryByText("saved")).toBeNull();
   });
 
+  it("keeps local demo draft content as authored store data", () => {
+    const scene = editorScenes[2] as (typeof editorScenes)[number] & {
+      draft?: string;
+      draftKey?: unknown;
+    };
+
+    expect(scene.draft).toContain("梅在黄昏后走过灰桥");
+    expect(scene.draftKey).toBeUndefined();
+    expect(useEditorStore.getState().draft).toBe(scene.draft);
+  });
+
   it("shows submit failure and does not create a demo job state", async () => {
     useSessionStore.setState({ currentTaskId: null, websocketStatus: "idle" });
     mockedStartWriteChapter.mockRejectedValue(new Error("provider offline"));
@@ -246,6 +257,38 @@ describe("Editor", () => {
         draft_text: "revised scene",
       },
     );
+  });
+
+  it("shows autosave errors in the latest selected language", async () => {
+    vi.useFakeTimers();
+    useSessionStore.setState({
+      currentNovelId: "00000000-0000-0000-0000-000000000201",
+      currentNovelName: "Ash Crown",
+      language: "en",
+    });
+    mockedGetSceneDraft.mockResolvedValue({
+      scene_id: "00000000-0000-0000-0000-000000000113",
+      revision: 1,
+      draft_text: "loaded draft",
+    });
+    mockedSaveSceneDraft.mockRejectedValue(new Error("storage offline"));
+
+    render(<Editor />);
+
+    await Promise.resolve();
+    fireEvent.change(screen.getByLabelText("Scene draft"), {
+      target: { value: "draft with autosave failure" },
+    });
+    useSessionStore.getState().setLanguage("zh");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(900);
+      await Promise.resolve();
+    });
+    vi.useRealTimers();
+
+    expect(await screen.findByText("无法自动保存草稿。")).toBeTruthy();
+    expect(screen.queryByText("Unable to autosave draft.")).toBeNull();
   });
 
   it("shows draft conflict recovery actions", async () => {

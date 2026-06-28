@@ -1,6 +1,6 @@
 import { create } from "zustand";
 
-import { translate, type TranslationKey } from "../i18n";
+import type { TranslationKey } from "../i18n";
 
 export type SaveState = "saved" | "saving" | "dirty";
 
@@ -9,7 +9,7 @@ export type EditorScene = {
   titleKey: TranslationKey;
   status: "accepted" | "observed" | "blocked" | "locked";
   summaryKey: TranslationKey;
-  draftKey: TranslationKey;
+  draft: string;
 };
 
 export const editorScenes: EditorScene[] = [
@@ -18,37 +18,33 @@ export const editorScenes: EditorScene[] = [
     titleKey: "editor.demo.sceneOne.title",
     status: "accepted",
     summaryKey: "editor.demo.sceneOne.summary",
-    draftKey: "editor.demo.sceneOne.draft",
+    draft: "议事钟只响了一声，下院所有弟子都想起哪些债可以说出口。",
   },
   {
     id: "00000000-0000-0000-0000-000000000112",
     titleKey: "editor.demo.sceneTwo.title",
     status: "observed",
     summaryKey: "editor.demo.sceneTwo.summary",
-    draftKey: "editor.demo.sceneTwo.draft",
+    draft: "梅把回答压得很短。流言能把刀锋送得比证据更远，而今晚她需要空出双手。",
   },
   {
     id: "00000000-0000-0000-0000-000000000113",
     titleKey: "editor.demo.sceneThree.title",
     status: "blocked",
     summaryKey: "editor.demo.sceneThree.summary",
-    draftKey: "editor.demo.sceneThree.draft",
+    draft:
+      "梅在黄昏后走过灰桥，数着每一盏灯，仿佛整座城也开始记账。烬债仍无人明说，但院中每一道誓言都绕着它弯折。",
   },
   {
     id: "00000000-0000-0000-0000-000000000114",
     titleKey: "editor.demo.sceneFour.title",
     status: "locked",
     summaryKey: "editor.demo.sceneFour.summary",
-    draftKey: "editor.demo.sceneFour.draft",
+    draft: "场景四会保持锁定，直到被阻断的知识情节通过审稿。",
   },
 ];
 
 const initialScene = editorScenes[2];
-const defaultLanguage = "zh";
-
-function defaultDraftForScene(scene: EditorScene): string {
-  return translate(defaultLanguage, scene.draftKey);
-}
 
 type EditorState = {
   currentChapterKey: TranslationKey;
@@ -66,8 +62,8 @@ export const useEditorStore = create<EditorState>((set) => ({
   currentChapterKey: "editor.demo.chapterSeven.title",
   currentSceneId: initialScene.id,
   currentSceneTitleKey: initialScene.titleKey,
-  draft: defaultDraftForScene(initialScene),
-  sceneDrafts: Object.fromEntries(editorScenes.map((scene) => [scene.id, defaultDraftForScene(scene)])),
+  draft: initialScene.draft,
+  sceneDrafts: Object.fromEntries(editorScenes.map((scene) => [scene.id, scene.draft])),
   saveState: "saved",
   setCurrentScene: (sceneId) =>
     set((state) => {
@@ -80,7 +76,7 @@ export const useEditorStore = create<EditorState>((set) => ({
       return {
         currentSceneId: scene.id,
         currentSceneTitleKey: scene.titleKey,
-        draft: state.sceneDrafts[scene.id] ?? defaultDraftForScene(scene),
+        draft: state.sceneDrafts[scene.id] ?? scene.draft,
         saveState: "saved",
       };
     }),
