@@ -21,11 +21,11 @@ describe("language toggle", () => {
       currentJobStep: null,
       riskScore: 0,
       riskAction: null,
-      language: "en",
+      language: "zh",
     });
   });
 
-  it("switches representative workbench copy between English and Chinese", async () => {
+  it("switches representative workbench copy between Chinese and English", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn().mockImplementation((url: string) => {
@@ -47,11 +47,6 @@ describe("language toggle", () => {
 
     render(<App />);
 
-    expect(screen.getByRole("heading", { name: "NovelForge Workbench" })).toBeTruthy();
-    expect(await screen.findByRole("button", { name: "New novel" })).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: "中文" }));
-
     expect(screen.getByRole("heading", { name: "NovelForge 工作台" })).toBeTruthy();
     expect((await screen.findAllByRole("button", { name: "新建小说" })).length).toBeGreaterThan(0);
 
@@ -68,5 +63,7 @@ describe("language toggle", () => {
       expect(screen.getByRole("heading", { name: "New novel" })).toBeTruthy();
     });
     expect(screen.getByLabelText("Title")).toBeTruthy();
+    expect(screen.getByLabelText("Target reader")).toBeTruthy();
+    expect(screen.getByLabelText("Long-term promise")).toBeTruthy();
   });
 });

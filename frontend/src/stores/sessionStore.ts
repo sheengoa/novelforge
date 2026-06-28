@@ -56,7 +56,7 @@ function loadPersistedSession(): PersistedSessionState {
     currentNovelId: null,
     currentNovelName: "Ember Ascendant",
     currentPage: "dashboard",
-    language: "en",
+    language: "zh",
   };
 
   if (typeof localStorage === "undefined") {
