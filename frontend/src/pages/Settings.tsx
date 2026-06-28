@@ -24,11 +24,11 @@ import {
   type SettingsResponse,
 } from "../api/client";
 import { TaskStatusBar } from "../components/TaskStatusBar";
-import { useI18n } from "../i18n";
+import { formatStatus, useI18n } from "../i18n";
 import { useSessionStore } from "../stores/sessionStore";
 
 export function Settings() {
-  const { t } = useI18n();
+  const { language, t } = useI18n();
   const currentNovelId = useSessionStore((state) => state.currentNovelId);
   const currentNovelName = useSessionStore((state) => state.currentNovelName);
   const [settings, setSettings] = useState<SettingsResponse | null>(null);
@@ -67,16 +67,18 @@ export function Settings() {
           getDiagnostics().catch((loadError) => {
             setDiagnosticsError(
               loadError instanceof Error
-                ? `Diagnostics unavailable: ${loadError.message}`
-                : "Diagnostics unavailable.",
+                ? t("settings.diagnosticsUnavailableWithMessage", { message: loadError.message })
+                : t("settings.diagnosticsUnavailable"),
             );
             return null;
           }),
           getOperations().catch((loadError) => {
             setOperationsError(
               loadError instanceof Error
-                ? `Operation history unavailable: ${loadError.message}`
-                : "Operation history unavailable.",
+                ? t("settings.operationHistoryUnavailableWithMessage", {
+                    message: loadError.message,
+                  })
+                : t("settings.operationHistoryUnavailable"),
             );
             return null;
           }),
@@ -96,8 +98,8 @@ export function Settings() {
         if (active) {
           setError(
             loadError instanceof Error
-              ? `Settings unavailable: ${loadError.message}`
-              : "Settings unavailable.",
+              ? t("settings.settingsUnavailableWithMessage", { message: loadError.message })
+              : t("settings.settingsUnavailable"),
           );
         }
       } finally {
@@ -112,33 +114,37 @@ export function Settings() {
     return () => {
       active = false;
     };
-  }, [reloadKey]);
+  }, [language, reloadKey]);
 
   const keyConfigured = settings?.api_key_configured ?? false;
   const providerText = error
-    ? "Provider state unavailable."
+    ? t("settings.providerUnavailable")
     : isLoading
-      ? "Loading provider state."
-      : `Configured provider: ${providerKind}. Review calls use guarded retries.`;
-  const providerBadge = error ? "Unavailable" : isLoading ? "Checking" : providerKind;
+      ? t("settings.providerLoading")
+      : t("settings.providerConfigured", { provider: providerKind });
+  const providerBadge = error
+    ? t("common.unavailable")
+    : isLoading
+      ? t("common.checking")
+      : providerKind;
   const credentialText = error
-    ? "Credential state unavailable"
+    ? t("settings.credentialUnavailable")
     : isLoading
-      ? "Loading credential state."
+      ? t("settings.credentialLoading")
       : keyConfigured
-        ? "Configured and masked. Full key values are never rendered in the workbench."
-        : "No API key is configured for this provider.";
+        ? t("settings.credentialMasked")
+        : t("settings.credentialMissing");
   const credentialBadge = error
-    ? "Unavailable"
+    ? t("common.unavailable")
     : isLoading
-      ? "Checking credential"
+      ? t("settings.checkingCredential")
       : keyConfigured
-      ? "Masked credential"
-      : "Not configured";
+      ? t("common.maskedCredential")
+      : t("common.notConfigured");
 
   async function handleExportNovel() {
     if (!currentNovelId) {
-      setExportStatus("Select a novel before exporting.");
+      setExportStatus(t("settings.selectNovelBeforeExporting"));
       return;
     }
 
@@ -158,10 +164,12 @@ export function Settings() {
       link.click();
       link.remove();
       URL.revokeObjectURL(url);
-      setExportStatus("Export ready");
+      setExportStatus(t("settings.exportReady"));
     } catch (error) {
       setExportError(
-        error instanceof Error ? `Export unavailable: ${error.message}` : "Export unavailable.",
+        error instanceof Error
+          ? t("settings.exportUnavailableWithMessage", { message: error.message })
+          : t("settings.exportUnavailable"),
       );
     }
   }
@@ -183,12 +191,12 @@ export function Settings() {
       link.click();
       link.remove();
       URL.revokeObjectURL(url);
-      setExportStatus("Diagnostics export ready");
+      setExportStatus(t("settings.diagnosticsExportReady"));
     } catch (error) {
       setExportError(
         error instanceof Error
-          ? `Diagnostics export unavailable: ${error.message}`
-          : "Diagnostics export unavailable.",
+          ? t("settings.diagnosticsExportUnavailableWithMessage", { message: error.message })
+          : t("settings.diagnosticsExportUnavailable"),
       );
     }
   }
@@ -201,8 +209,8 @@ export function Settings() {
     } catch (error) {
       setActionError(
         error instanceof Error
-          ? `Provider health failed: ${error.message}`
-          : "Provider health failed.",
+          ? t("settings.providerHealthFailedWithMessage", { message: error.message })
+          : t("settings.providerHealthFailed"),
       );
     }
   }
@@ -213,13 +221,15 @@ export function Settings() {
       const health = await checkProviderHealth();
       setHealthStatus(health.status);
       setRealProviderCheckMessage(
-        health.status === "ok" ? "Real provider check passed" : "Real provider check failed",
+        health.status === "ok"
+          ? t("settings.realProviderCheckPassed")
+          : t("settings.realProviderCheckFailed"),
       );
     } catch (error) {
       setActionError(
         error instanceof Error
-          ? `Real provider check failed: ${error.message}`
-          : "Real provider check failed.",
+          ? t("settings.realProviderCheckFailedWithMessage", { message: error.message })
+          : t("settings.realProviderCheckFailed"),
       );
     }
   }
@@ -238,8 +248,8 @@ export function Settings() {
     } catch (error) {
       setActionError(
         error instanceof Error
-          ? `Provider save failed: ${error.message}`
-          : "Provider save failed.",
+          ? t("settings.providerSaveFailedWithMessage", { message: error.message })
+          : t("settings.providerSaveFailed"),
       );
     }
   }
@@ -252,8 +262,8 @@ export function Settings() {
     } catch (error) {
       setActionError(
         error instanceof Error
-          ? `Provider recovery failed: ${error.message}`
-          : "Provider recovery failed.",
+          ? t("settings.providerRecoveryFailedWithMessage", { message: error.message })
+          : t("settings.providerRecoveryFailed"),
       );
     }
   }
@@ -266,8 +276,8 @@ export function Settings() {
     } catch (error) {
       setActionError(
         error instanceof Error
-          ? `Backup recovery failed: ${error.message}`
-          : "Backup recovery failed.",
+          ? t("settings.backupRecoveryFailedWithMessage", { message: error.message })
+          : t("settings.backupRecoveryFailed"),
       );
     }
   }
@@ -319,7 +329,7 @@ export function Settings() {
           <div className="flex h-11 w-11 items-center justify-center rounded-md border border-border bg-surface-raised">
             <Radio aria-hidden="true" className="h-5 w-5 text-pass" />
           </div>
-          <h2 className="mt-5 text-lg font-semibold">Provider status</h2>
+          <h2 className="mt-5 text-lg font-semibold">{t("settings.providerStatus")}</h2>
           <p className="mt-3 text-sm leading-6 text-muted-foreground">{providerText}</p>
           <span className="mt-5 inline-flex rounded-full border border-pass/30 bg-pass/10 px-3 py-1 text-xs font-semibold text-pass">
             {providerBadge}
@@ -330,7 +340,7 @@ export function Settings() {
           <div className="flex h-11 w-11 items-center justify-center rounded-md border border-border bg-surface-raised">
             <KeyRound aria-hidden="true" className="h-5 w-5 text-accent" />
           </div>
-          <h2 className="mt-5 text-lg font-semibold">API key</h2>
+          <h2 className="mt-5 text-lg font-semibold">{t("settings.apiKey")}</h2>
           <p className="mt-3 text-sm leading-6 text-muted-foreground">{credentialText}</p>
           <span className="mt-5 inline-flex rounded-full border border-border bg-surface-raised px-3 py-1 text-xs font-semibold text-muted-foreground">
             {credentialBadge}
@@ -341,12 +351,12 @@ export function Settings() {
           <div className="flex h-11 w-11 items-center justify-center rounded-md border border-border bg-surface-raised">
             <SlidersHorizontal aria-hidden="true" className="h-5 w-5 text-risk" />
           </div>
-          <h2 className="mt-5 text-lg font-semibold">Automation mode</h2>
+          <h2 className="mt-5 text-lg font-semibold">{t("settings.automationMode")}</h2>
           <p className="mt-3 text-sm leading-6 text-muted-foreground">
-            Guarded drafting requires review acceptance before downstream scenes unlock.
+            {t("settings.guardedDraftingDetail")}
           </p>
           <div className="mt-5 flex min-h-11 items-center justify-between rounded-md border border-border bg-surface-raised px-3">
-            <span className="text-sm font-semibold">Guarded</span>
+            <span className="text-sm font-semibold">{t("settings.guarded")}</span>
             <span className="h-5 w-9 rounded-full bg-accent p-0.5">
               <span className="block h-4 w-4 translate-x-4 rounded-full bg-accent-foreground" />
             </span>
@@ -357,10 +367,10 @@ export function Settings() {
       <section className="workbench-panel rounded-lg p-5 sm:p-6" aria-labelledby="diagnostics-title">
         <div className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
           <Activity aria-hidden="true" className="h-4 w-4" />
-          Runtime telemetry
+          {t("settings.runtimeTelemetry")}
         </div>
         <h2 id="diagnostics-title" className="mt-2 text-xl font-semibold">
-          Diagnostics
+          {t("settings.diagnostics")}
         </h2>
         {diagnosticsError ? (
           <p className="mt-3 text-sm font-semibold text-blocker">{diagnosticsError}</p>
@@ -368,34 +378,48 @@ export function Settings() {
           <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
             {[
               {
-                label: "LLM calls",
-                value: diagnostics ? `${diagnostics.total_llm_calls} calls` : "Loading",
-              },
-              {
-                label: "Token usage",
-                value: diagnostics ? `${diagnostics.total_tokens} tokens` : "Loading",
-              },
-              {
-                label: "Latency",
-                value: diagnostics ? `${diagnostics.average_latency_ms} ms avg` : "Loading",
-              },
-              {
-                label: "Errors",
-                value: diagnostics ? `${diagnostics.error_count} errors` : "Loading",
-              },
-              {
-                label: "Blocker rate",
-                value: diagnostics ? `${diagnostics.blocker_rate_percent}% blocked` : "Loading",
-              },
-              {
-                label: "Human rate",
+                label: t("settings.llmCalls"),
                 value: diagnostics
-                  ? `${diagnostics.human_intervention_rate_percent}% human`
-                  : "Loading",
+                  ? t("settings.callsValue", { count: diagnostics.total_llm_calls })
+                  : t("common.loading"),
               },
               {
-                label: "Trace IDs",
-                value: diagnostics ? `${diagnostics.trace_id_count ?? 0} traces` : "Loading",
+                label: t("settings.tokenUsage"),
+                value: diagnostics
+                  ? t("settings.tokensValue", { count: diagnostics.total_tokens })
+                  : t("common.loading"),
+              },
+              {
+                label: t("settings.latency"),
+                value: diagnostics
+                  ? t("settings.latencyValue", { ms: diagnostics.average_latency_ms })
+                  : t("common.loading"),
+              },
+              {
+                label: t("settings.errors"),
+                value: diagnostics
+                  ? t("settings.errorsValue", { count: diagnostics.error_count })
+                  : t("common.loading"),
+              },
+              {
+                label: t("settings.blockerRate"),
+                value: diagnostics
+                  ? t("settings.blockerRateValue", { percent: diagnostics.blocker_rate_percent })
+                  : t("common.loading"),
+              },
+              {
+                label: t("settings.humanRate"),
+                value: diagnostics
+                  ? t("settings.humanRateValue", {
+                      percent: diagnostics.human_intervention_rate_percent,
+                    })
+                  : t("common.loading"),
+              },
+              {
+                label: t("settings.traceIds"),
+                value: diagnostics
+                  ? t("settings.tracesValue", { count: diagnostics.trace_id_count ?? 0 })
+                  : t("common.loading"),
               },
             ].map((item) => (
               <div key={item.label} className="rounded-md border border-border bg-surface-raised p-4">
@@ -409,42 +433,52 @@ export function Settings() {
           <div className="mt-5 grid gap-3 lg:grid-cols-3">
             <div className="rounded-md border border-border bg-surface-raised p-4">
               <p className="text-xs font-medium uppercase text-muted-foreground">
-                Latency buckets
+                {t("settings.latencyBuckets")}
               </p>
               <p className="mt-2 text-sm leading-6">
                 {(diagnostics.latency_buckets ?? [])
                   .map((bucket) => `${bucket.bucket}: ${bucket.call_count}`)
-                  .join(", ") || "No latency samples"}
+                  .join(", ") || t("settings.noLatencySamples")}
               </p>
             </div>
             <div className="rounded-md border border-border bg-surface-raised p-4">
               <p className="text-xs font-medium uppercase text-muted-foreground">
-                Failure classes
+                {t("settings.failureClasses")}
               </p>
               <p className="mt-2 text-sm leading-6">
                 {(diagnostics.failure_classes ?? [])
                   .map((failure) => `${failure.error_kind}: ${failure.call_count}`)
-                  .join(", ") || "No failures"}
+                  .join(", ") || t("settings.noFailures")}
               </p>
             </div>
             <div className="rounded-md border border-border bg-surface-raised p-4">
               <p className="text-xs font-medium uppercase text-muted-foreground">
-                Cost by Agent
+                {t("settings.costByAgent")}
               </p>
               <p className="mt-2 text-sm leading-6">
                 {(diagnostics.cost_by_agent ?? [])
-                  .map((cost) => `${cost.scope}: ${cost.total_tokens} tokens`)
-                  .join(", ") || "No Agent cost"}
+                  .map(
+                    (cost) =>
+                      `${cost.scope}: ${t("settings.tokensValue", {
+                        count: cost.total_tokens,
+                      })}`,
+                  )
+                  .join(", ") || t("settings.noAgentCost")}
               </p>
             </div>
             <div className="rounded-md border border-border bg-surface-raised p-4 lg:col-span-3">
               <p className="text-xs font-medium uppercase text-muted-foreground">
-                Cost by novel
+                {t("settings.costByNovel")}
               </p>
               <p className="mt-2 text-sm leading-6">
                 {(diagnostics.cost_by_novel ?? [])
-                  .map((cost) => `${cost.scope}: ${cost.total_tokens} tokens`)
-                  .join(", ") || "No novel cost"}
+                  .map(
+                    (cost) =>
+                      `${cost.scope}: ${t("settings.tokensValue", {
+                        count: cost.total_tokens,
+                      })}`,
+                  )
+                  .join(", ") || t("settings.noNovelCost")}
               </p>
             </div>
           </div>
@@ -454,7 +488,7 @@ export function Settings() {
       <section className="workbench-panel rounded-lg p-5 sm:p-6" aria-labelledby="operations-title">
         <div className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
           <History aria-hidden="true" className="h-4 w-4" />
-          Operation log
+          {t("settings.operationLog")}
         </div>
         <h2 id="operations-title" className="mt-2 text-xl font-semibold">
           {t("settings.operationHistory")}
@@ -463,7 +497,7 @@ export function Settings() {
           <p className="mt-3 text-sm font-semibold text-blocker">{operationsError}</p>
         ) : operations.length === 0 ? (
           <p className="mt-3 text-sm leading-6 text-muted-foreground">
-            No operations have been recorded yet.
+            {t("settings.noOperations")}
           </p>
         ) : (
           <div className="mt-5 divide-y divide-border rounded-md border border-border bg-surface-raised">
@@ -487,7 +521,7 @@ export function Settings() {
           <div>
             <div className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
               <Download aria-hidden="true" className="h-4 w-4" />
-              Data export
+              {t("settings.dataExport")}
             </div>
             <h2 id="export-title" className="mt-2 text-xl font-semibold">
               {t("settings.novelArchive")}
@@ -514,7 +548,7 @@ export function Settings() {
         ) : null}
         {!currentNovelId ? (
           <p className="mt-3 text-sm leading-6 text-muted-foreground">
-            Select a novel before exporting.
+            {t("settings.selectNovelBeforeExporting")}
           </p>
         ) : null}
         {exportError ? (
@@ -527,7 +561,9 @@ export function Settings() {
       <section className="workbench-panel rounded-lg p-5 sm:p-6" aria-labelledby="backup-title">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <p className="text-sm font-medium text-muted-foreground">Backup storage</p>
+            <p className="text-sm font-medium text-muted-foreground">
+              {t("settings.backupStorage")}
+            </p>
             <h2 id="backup-title" className="mt-2 text-xl font-semibold">
               {t("settings.backupRestore")}
             </h2>
@@ -541,8 +577,7 @@ export function Settings() {
           </button>
         </div>
         <p className="mt-3 text-sm leading-6 text-muted-foreground">
-          Backup restore checks preserve the current database until the backup manifest and SQLite
-          copy pass validation.
+          {t("settings.backupRestoreDetail")}
         </p>
         {backupRecoveryMessage ? (
           <p className="mt-3 text-sm font-semibold text-risk">{backupRecoveryMessage}</p>
@@ -552,14 +587,16 @@ export function Settings() {
       <section className="workbench-panel rounded-lg p-5 sm:p-6" aria-labelledby="provider-config-title">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
           <div>
-            <p className="text-sm font-medium text-muted-foreground">{t("settings.providerSetup")}</p>
+            <p className="text-sm font-medium text-muted-foreground">
+              {t("settings.providerSetup")}
+            </p>
             <h2 id="provider-config-title" className="mt-2 text-xl font-semibold">
-              Model routing default
+              {t("settings.modelRoutingDefault")}
             </h2>
           </div>
           {healthStatus ? (
             <span className="rounded-full border border-pass/30 bg-pass/10 px-3 py-1 text-xs font-semibold text-pass">
-              Health: {healthStatus}
+              {t("settings.healthStatus", { status: formatStatus(language, healthStatus) })}
             </span>
           ) : null}
         </div>

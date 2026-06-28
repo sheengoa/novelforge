@@ -1,16 +1,39 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useSessionStore } from "../stores/sessionStore";
 import { Settings } from "./Settings";
 
+const englishUiCopy = [
+  "Provider status",
+  "API key",
+  "Automation mode",
+  "Runtime telemetry",
+  "Diagnostics",
+  "Operation log",
+  "Data export",
+  "Backup storage",
+  "No operations have been recorded yet.",
+];
+
+function expectNoEnglishSettingsCopy() {
+  for (const copy of englishUiCopy) {
+    expect(screen.queryByText(copy)).toBeNull();
+  }
+}
+
 describe("Settings", () => {
+  beforeEach(() => {
+    useSessionStore.setState({ language: "zh" });
+  });
+
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     useSessionStore.setState({
       currentNovelId: null,
       currentNovelName: "Ember Ascendant",
+      language: "zh",
     });
   });
 
@@ -27,9 +50,10 @@ describe("Settings", () => {
 
     render(<Settings />);
 
-    expect((await screen.findByRole("alert")).textContent).toContain("Settings unavailable");
-    expect(screen.getByText("Credential state unavailable")).toBeTruthy();
-    expect(screen.queryByText("No API key is configured for this provider.")).toBeNull();
+    expect((await screen.findByRole("alert")).textContent).toContain("设置不可用");
+    expect(screen.getByText("凭据状态不可用")).toBeTruthy();
+    expect(screen.queryByText("此 Provider 未配置 API 密钥。")).toBeNull();
+    expectNoEnglishSettingsCopy();
   });
 
   it("retries loading settings after the backend is unavailable", async () => {
@@ -56,13 +80,14 @@ describe("Settings", () => {
 
     render(<Settings />);
 
-    expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("button", { name: "重试" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
 
-    expect(await screen.findByText("Provider setup")).toBeTruthy();
+    expect(await screen.findByText("Provider 设置")).toBeTruthy();
+    expectNoEnglishSettingsCopy();
   });
 
-  it("shows provider setup and operation history", async () => {
+  it("shows localized provider setup and empty operation history by default", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn().mockImplementation((url: string) => {
@@ -111,11 +136,21 @@ describe("Settings", () => {
 
     render(<Settings />);
 
-    expect(await screen.findByText("Provider setup")).toBeTruthy();
-    expect(await screen.findByText("Operation history")).toBeTruthy();
-    expect(screen.getByText("Select a novel before exporting.")).toBeTruthy();
-    expect(screen.getByText("Backup and restore")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Run real provider check" })).toBeTruthy();
+    expect(await screen.findByText("Provider 设置")).toBeTruthy();
+    expect(await screen.findByText("操作历史")).toBeTruthy();
+    expect(screen.getByText("Provider 状态")).toBeTruthy();
+    expect(screen.getByText("API 密钥")).toBeTruthy();
+    expect(screen.getByText("自动化模式")).toBeTruthy();
+    expect(screen.getByText("运行时遥测")).toBeTruthy();
+    expect(screen.getByText("诊断")).toBeTruthy();
+    expect(screen.getByText("操作日志")).toBeTruthy();
+    expect(screen.getByText("数据导出")).toBeTruthy();
+    expect(screen.getByText("备份存储")).toBeTruthy();
+    expect(screen.getByText("尚未记录操作。")).toBeTruthy();
+    expect(screen.getByText("导出前请选择小说。")).toBeTruthy();
+    expect(screen.getByText("备份与恢复")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "运行真实 Provider 检查" })).toBeTruthy();
+    expectNoEnglishSettingsCopy();
   });
 
   it("preserves the configured API key env when saving provider settings", async () => {
@@ -187,7 +222,7 @@ describe("Settings", () => {
 
     const model = await screen.findByDisplayValue("writer-v1");
     fireEvent.change(model, { target: { value: "writer-v2" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save provider" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存 Provider" }));
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
@@ -256,9 +291,9 @@ describe("Settings", () => {
 
     render(<Settings />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Save provider" }));
+    fireEvent.click(await screen.findByRole("button", { name: "保存 Provider" }));
 
-    expect((await screen.findByRole("alert")).textContent).toContain("Provider save failed");
+    expect((await screen.findByRole("alert")).textContent).toContain("Provider 保存失败");
   });
 
   it("shows provider model and can run a health check", async () => {
@@ -415,28 +450,29 @@ describe("Settings", () => {
     render(<Settings />);
 
     expect(await screen.findByDisplayValue("nf-test-model")).toBeTruthy();
-    expect(await screen.findByText("2 calls")).toBeTruthy();
-    expect(screen.getByText("40 tokens")).toBeTruthy();
-    expect(screen.getByText("200 ms avg")).toBeTruthy();
-    expect(screen.getByText("1 errors")).toBeTruthy();
-    expect(screen.getByText("25% blocked")).toBeTruthy();
-    expect(screen.getByText("25% human")).toBeTruthy();
-    expect(screen.getByText("2 traces")).toBeTruthy();
+    expect(await screen.findByText("2 次调用")).toBeTruthy();
+    expect(screen.getByText("40 个 Token")).toBeTruthy();
+    expect(screen.getByText("平均 200 ms")).toBeTruthy();
+    expect(screen.getByText("1 个错误")).toBeTruthy();
+    expect(screen.getByText("25% 已阻断")).toBeTruthy();
+    expect(screen.getByText("25% 人工")).toBeTruthy();
+    expect(screen.getByText("2 条 trace")).toBeTruthy();
     expect(screen.getByText("lt_1s: 2")).toBeTruthy();
     expect(screen.getByText("timeout: 1")).toBeTruthy();
-    expect(screen.getByText("writer: 30 tokens, reviewer: 10 tokens")).toBeTruthy();
+    expect(screen.getByText("writer: 30 个 Token, reviewer: 10 个 Token")).toBeTruthy();
     expect(
-      screen.getByText("00000000-0000-0000-0000-000000000201: 40 tokens"),
+      screen.getByText("00000000-0000-0000-0000-000000000201: 40 个 Token"),
     ).toBeTruthy();
-    expect(screen.getByText("Operation history")).toBeTruthy();
+    expect(screen.getByText("操作历史")).toBeTruthy();
     expect(screen.getByText("backup")).toBeTruthy();
     expect(screen.getByText("backup created")).toBeTruthy();
+    expectNoEnglishSettingsCopy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Check provider" }));
+    fireEvent.click(screen.getByRole("button", { name: "检查 Provider" }));
 
-    expect(await screen.findByText("Health: ok")).toBeTruthy();
+    expect(await screen.findByText("健康状态：正常")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Check recovery" }));
+    fireEvent.click(screen.getByRole("button", { name: "检查恢复" }));
 
     expect(
       await screen.findByText(
@@ -444,7 +480,7 @@ describe("Settings", () => {
       ),
     ).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Export novel" }));
+    fireEvent.click(screen.getByRole("button", { name: "导出小说" }));
 
     await waitFor(() => {
       expect(createObjectURL).toHaveBeenCalled();
@@ -452,7 +488,7 @@ describe("Settings", () => {
     expect(anchorClick).toHaveBeenCalled();
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:novelforge-export");
 
-    fireEvent.click(screen.getByRole("button", { name: "Export diagnostics" }));
+    fireEvent.click(screen.getByRole("button", { name: "导出诊断" }));
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
@@ -461,7 +497,7 @@ describe("Settings", () => {
       );
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Check backup recovery" }));
+    fireEvent.click(screen.getByRole("button", { name: "检查备份恢复" }));
 
     expect(
       await screen.findByText(
@@ -532,9 +568,9 @@ describe("Settings", () => {
 
     render(<Settings />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Export novel" }));
+    fireEvent.click(await screen.findByRole("button", { name: "导出小说" }));
 
-    expect((await screen.findByRole("alert")).textContent).toContain("Export unavailable");
-    expect(screen.getByText("Backup and restore")).toBeTruthy();
+    expect((await screen.findByRole("alert")).textContent).toContain("导出不可用");
+    expect(screen.getByText("备份与恢复")).toBeTruthy();
   });
 });
