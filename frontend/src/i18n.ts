@@ -78,6 +78,7 @@ const translations = {
     "status.pauseForHuman": "Pause for human",
     "status.writeChapterAccepted": "Write chapter accepted",
     "status.mockChapterStarted": "Mock chapter started",
+    "status.jobCompleted": "Job completed",
     "status.guarded": "Guarded",
     "saveState.saved": "Saved",
     "saveState.saving": "Saving",
@@ -418,6 +419,7 @@ const translations = {
     "status.pauseForHuman": "暂停等待人工",
     "status.writeChapterAccepted": "章节写入已接受",
     "status.mockChapterStarted": "模拟章节已开始",
+    "status.jobCompleted": "任务已完成",
     "status.guarded": "受控",
     "saveState.saved": "已保存",
     "saveState.saving": "保存中",
@@ -724,6 +726,7 @@ const statusTranslationKeys: Record<string, TranslationKey> = {
   pause_for_human: "status.pauseForHuman",
   write_chapter_accepted: "status.writeChapterAccepted",
   mock_chapter_started: "status.mockChapterStarted",
+  job_completed: "status.jobCompleted",
   guarded: "status.guarded",
   unknown: "common.unknown",
 };

@@ -4,6 +4,23 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useSessionStore } from "../stores/sessionStore";
 import { App } from "./App";
 
+const representativeOldEnglishCopy = [
+  "Provider status",
+  "Automation mode",
+  "Operation log",
+  "Scene one",
+  "Chapter 7",
+  "Final verdict:",
+  "Confirm human review",
+  "Facts must exist in projection",
+];
+
+function expectNoRepresentativeOldEnglishCopy() {
+  for (const copy of representativeOldEnglishCopy) {
+    expect(screen.queryByText(copy, { exact: false })).toBeNull();
+  }
+}
+
 vi.mock("../api/websocket", () => ({
   connectJobEvents: vi.fn(() => vi.fn()),
 }));
@@ -49,6 +66,7 @@ describe("language toggle", () => {
 
     expect(screen.getByRole("heading", { name: "NovelForge 工作台" })).toBeTruthy();
     expect((await screen.findAllByRole("button", { name: "新建小说" })).length).toBeGreaterThan(0);
+    expectNoRepresentativeOldEnglishCopy();
 
     fireEvent.click(screen.getAllByRole("button", { name: "新建小说" })[0]);
 
@@ -56,6 +74,22 @@ describe("language toggle", () => {
     expect(screen.getByLabelText("标题")).toBeTruthy();
     expect(screen.getByLabelText("目标读者")).toBeTruthy();
     expect(screen.getByLabelText("长期承诺")).toBeTruthy();
+    expectNoRepresentativeOldEnglishCopy();
+
+    fireEvent.click(screen.getAllByRole("button", { name: "编辑器" })[0]);
+    expect(screen.getByRole("heading", { name: "编辑器" })).toBeTruthy();
+    expect(screen.getByText("第 7 章：债炉")).toBeTruthy();
+    expect(screen.getAllByText("场景一").length).toBeGreaterThan(0);
+    expectNoRepresentativeOldEnglishCopy();
+
+    fireEvent.click(screen.getAllByRole("button", { name: "设置" })[0]);
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "设置" })).toBeTruthy();
+    });
+    expect(screen.getByText("Provider 状态")).toBeTruthy();
+    expect(screen.getByText("自动化模式")).toBeTruthy();
+    expect(screen.getByText("操作日志")).toBeTruthy();
+    expectNoRepresentativeOldEnglishCopy();
 
     fireEvent.click(screen.getByRole("button", { name: "English" }));
 

@@ -1,5 +1,7 @@
 import { expect, type Page, test } from "@playwright/test";
 
+test.describe.configure({ mode: "serial" });
+
 async function seedBlockedDraft(page: Page) {
   const response = await page.request.post("/api/jobs/write-chapter", {
     headers: {
@@ -22,8 +24,22 @@ async function seedBlockedDraft(page: Page) {
   expect(job.blocked_scene_count).toBe(1);
 }
 
+async function useGlobalWorkbenchScope(page: Page) {
+  await page.route("**/api/novels", async (route) => {
+    if (route.request().method() === "GET") {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({ novels: [] }),
+      });
+      return;
+    }
+
+    await route.fallback();
+  });
+}
+
 async function expectTaskStatusValue(page: Page, label: string, value: string) {
-  const taskStatus = page.getByLabel("Task status");
+  const taskStatus = page.getByLabel("任务状态");
   const tile = taskStatus
     .getByText(label, { exact: true })
     .locator("xpath=ancestor::div[contains(@class, 'grid')][1]");
@@ -47,146 +63,155 @@ async function expectActionUnderBudget(
 
 test("shows the workbench dashboard smoke signals", async ({ page }) => {
   await seedBlockedDraft(page);
+  await useGlobalWorkbenchScope(page);
 
   const startedAt = Date.now();
   await page.goto("/");
 
-  await expect(page.getByRole("heading", { name: "NovelForge Workbench" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "NovelForge 工作台" })).toBeVisible();
   expect(Date.now() - startedAt).toBeLessThan(2_000);
-  await expect(page.getByRole("button", { name: "Continue writing" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "继续写作" })).toBeVisible();
   await expect(page.getByText("Hidden ember path")).toBeVisible();
 
   const riskMetric = page
-    .getByText("Risk", { exact: true })
+    .getByText("风险", { exact: true })
     .locator("xpath=ancestor::div[.//*[normalize-space()='90']][1]");
 
   await expect(riskMetric).toBeVisible();
   await expect(riskMetric).toContainText("90");
 
-  await page.getByRole("button", { name: "Continue writing" }).click();
-  await page.getByRole("button", { name: "Submit chapter" }).click();
+  await page.getByRole("button", { name: "继续写作" }).click();
+  await expect(page.getByRole("heading", { name: "编辑器" })).toBeVisible();
+  const draft = page.getByLabel("场景草稿");
+  await expect(draft).toBeVisible();
+  await draft.fill("Lin Chen hides the ember clue and wins through discipline.");
+  await page.getByRole("button", { name: "提交章节" }).click();
 
-  await expect(page.getByText("Event stream connected")).toBeVisible();
-  await expectTaskStatusValue(page, "Accepted", "1");
-  await expectTaskStatusValue(page, "Step", "job_completed");
+  await expect(page.getByText("事件流 已连接")).toBeVisible();
+  await expectTaskStatusValue(page, "已接受", "1");
+  await expectTaskStatusValue(page, "步骤", "任务已完成");
 
   await expectActionUnderBudget(
     page,
-    () => page.getByText("Review", { exact: true }).click(),
-    () => expect(page.getByText("Final verdict: pass. Fatal findings: 0.")).toBeVisible(),
+    () => page.getByText("审稿", { exact: true }).click(),
+    () => expect(page.getByText("最终结论：通过。致命发现：0。")).toBeVisible(),
     500,
   );
 
   await page.reload();
-  await expect(page.getByRole("heading", { name: "Review arbitration" })).toBeVisible();
-  await expect(page.getByText("Final verdict: pass. Fatal findings: 0.")).toBeVisible();
-  await expect(page.getByText("No fatal audit finding")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "审稿仲裁" })).toBeVisible();
+  await expect(page.getByText("最终结论：通过。致命发现：0。")).toBeVisible();
+  await expect(page.getByText("没有致命审计发现")).toBeVisible();
 });
 
 test("submitted safe draft clears fatal blocker", async ({ page }) => {
   await seedBlockedDraft(page);
+  await useGlobalWorkbenchScope(page);
 
   await page.goto("/");
-  await page.getByRole("button", { name: "Open review" }).click();
-  await expect(page.getByText("Final verdict: blocked. Fatal findings: 1.")).toBeVisible();
+  await page.getByRole("button", { name: "打开审稿" }).click();
+  await expect(page.getByText("最终结论：已阻断。致命发现：1。")).toBeVisible();
 
-  await page.getByRole("button", { name: "Repair in editor" }).click();
+  await page.getByRole("button", { name: "在编辑器修复" }).click();
+  await expect(page.getByRole("heading", { name: "编辑器" })).toBeVisible();
 
-  const draft = page.getByLabel("Scene draft");
+  const draft = page.getByLabel("场景草稿");
+  await expect(draft).toBeVisible();
   await draft.fill("Lin Chen hides the ember clue and wins through discipline.");
-  await page.getByRole("button", { name: "Submit chapter" }).click();
+  await page.getByRole("button", { name: "提交章节" }).click();
 
-  await expect(page.getByText("Event stream connected")).toBeVisible();
-  await expectTaskStatusValue(page, "Accepted", "1");
-  await expectTaskStatusValue(page, "Step", "job_completed");
+  await expect(page.getByText("事件流 已连接")).toBeVisible();
+  await expectTaskStatusValue(page, "已接受", "1");
+  await expectTaskStatusValue(page, "步骤", "任务已完成");
 
-  await page.getByText("Review", { exact: true }).click();
-  await expect(page.getByText("Final verdict: pass. Fatal findings: 0.")).toBeVisible();
+  await page.getByText("审稿", { exact: true }).click();
+  await expect(page.getByText("最终结论：通过。致命发现：0。")).toBeVisible();
 });
 
 test("creates a novel, edits a draft, and keeps state after reload", async ({ page }) => {
   await page.goto("/");
-  await page.getByRole("button", { name: "New novel" }).click();
-  await page.getByLabel("Title").fill("Ash Crown");
-  await page.getByLabel("Target reader").fill("Progression readers");
+  await page.getByRole("button", { name: "新建小说" }).click();
+  await page.getByLabel("标题").fill("Ash Crown");
+  await page.getByLabel("目标读者").fill("Progression readers");
   await page
-    .getByLabel("Long-term promise")
+    .getByLabel("长期承诺")
     .fill("A fallen heir rebuilds a flame empire.");
-  await page.getByRole("button", { name: "Create" }).click();
+  await page.getByRole("button", { name: "创建" }).click();
   await expect(page.getByText("Ash Crown", { exact: true })).toBeVisible();
 
-  await page.getByRole("button", { name: "Editor" }).click();
-  const draft = page.getByLabel("Scene draft");
+  await page.getByRole("button", { name: "编辑器" }).click();
+  const draft = page.getByLabel("场景草稿");
   const savedDraft = page.waitForResponse(
     (response) => response.url().includes("/draft") && response.request().method() === "PUT",
   );
-  await draft.fill("Lin Chen hides the ember clue from the hall.");
+  await draft.fill("Lin Chen hides the ember clue from the archive.");
   await savedDraft;
-  await expect(page.getByText("saved", { exact: true })).toBeVisible();
+  await expect(page.getByText("已保存", { exact: true })).toBeVisible();
 
   await page.reload();
-  await expect(page.getByRole("heading", { name: "Editor" })).toBeVisible();
-  await expect(page.getByLabel("Scene draft")).toContainText("Lin Chen hides the ember clue");
+  await expect(page.getByRole("heading", { name: "编辑器" })).toBeVisible();
+  await expect(page.getByLabel("场景草稿")).toContainText("Lin Chen hides the ember clue from the archive");
 });
 
-test("switches core workbench copy between English and Chinese", async ({ page }) => {
+test("switches core workbench copy between Chinese and English", async ({ page }) => {
   await page.goto("/");
 
-  await expect(page.getByRole("heading", { name: "NovelForge Workbench" })).toBeVisible();
-  await page.getByRole("button", { name: "中文" }).click();
   await expect(page.getByRole("heading", { name: "NovelForge 工作台" })).toBeVisible();
   await expect(page.getByRole("button", { name: "新建小说" }).first()).toBeVisible();
   await page.getByRole("button", { name: "English" }).click();
   await expect(page.getByRole("heading", { name: "NovelForge Workbench" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "New novel" }).first()).toBeVisible();
+  await page.getByRole("button", { name: "中文" }).click();
+  await expect(page.getByRole("heading", { name: "NovelForge 工作台" })).toBeVisible();
 });
 
 test("shows production recovery controls", async ({ page }) => {
   await page.goto("/");
   await expectActionUnderBudget(
     page,
-    () => page.getByRole("button", { name: "Settings" }).click(),
-    () => expect(page.getByText("Provider setup")).toBeVisible(),
+    () => page.getByRole("button", { name: "设置" }).click(),
+    () => expect(page.getByText("Provider 设置")).toBeVisible(),
     500,
   );
-  await expect(page.getByText("Operation history")).toBeVisible();
-  await expect(page.getByText("Novel archive")).toBeVisible();
-  await expect(page.getByText("Backup and restore")).toBeVisible();
+  await expect(page.getByText("操作历史")).toBeVisible();
+  await expect(page.getByText("小说归档")).toBeVisible();
+  await expect(page.getByText("备份与恢复")).toBeVisible();
 
   await expectActionUnderBudget(
     page,
-    () => page.getByRole("button", { name: "Editor" }).click(),
-    () => expect(page.getByText("Job and draft recovery")).toBeVisible(),
+    () => page.getByRole("button", { name: "编辑器" }).click(),
+    () => expect(page.getByText("任务与草稿恢复")).toBeVisible(),
     500,
   );
-  await expect(page.getByRole("button", { name: "Retry job" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "重试任务" })).toBeVisible();
 });
 
 test("route navigation stays under the local performance budget", async ({ page }) => {
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "NovelForge Workbench" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "NovelForge 工作台" })).toBeVisible();
 
   await expectActionUnderBudget(
     page,
-    () => page.getByRole("button", { name: "Editor" }).click(),
-    () => expect(page.getByRole("heading", { name: "Editor" })).toBeVisible(),
+    () => page.getByRole("button", { name: "编辑器" }).click(),
+    () => expect(page.getByRole("heading", { name: "编辑器" })).toBeVisible(),
     500,
   );
   await expectActionUnderBudget(
     page,
-    () => page.getByRole("button", { name: "Review" }).first().click(),
-    () => expect(page.getByRole("heading", { name: "Review arbitration" })).toBeVisible(),
+    () => page.getByRole("button", { name: "审稿" }).first().click(),
+    () => expect(page.getByRole("heading", { name: "审稿仲裁" })).toBeVisible(),
     500,
   );
   await expectActionUnderBudget(
     page,
-    () => page.getByRole("button", { name: "Settings" }).click(),
-    () => expect(page.getByRole("heading", { name: "Settings" })).toBeVisible(),
+    () => page.getByRole("button", { name: "设置" }).click(),
+    () => expect(page.getByRole("heading", { name: "设置" })).toBeVisible(),
     500,
   );
   await expectActionUnderBudget(
     page,
-    () => page.getByRole("button", { name: "Dashboard" }).click(),
-    () => expect(page.getByRole("heading", { name: "NovelForge Workbench" })).toBeVisible(),
+    () => page.getByRole("button", { name: "概览" }).click(),
+    () => expect(page.getByRole("heading", { name: "NovelForge 工作台" })).toBeVisible(),
     500,
   );
 });
