@@ -126,6 +126,7 @@ const translations = {
     "dashboard.offlineFacts": "Run demo seed or check the local API before accepting downstream facts.",
     "dashboard.waitingReadModel": "Waiting for persisted read-model data from the local backend.",
     "dashboard.readModelUnavailable": "Read model unavailable",
+    "dashboard.readModelUnavailableWithMessage": "Read model unavailable: {message}",
     "editor.kicker": "Drafting desk",
     "editor.title": "Editor",
     "editor.description": "is staged for guarded revision before review arbitration.",
@@ -172,6 +173,7 @@ const translations = {
     "plot.storyLineList": "Story line list",
     "plot.acceptanceRules": "Acceptance rules",
     "plot.unavailable": "Plot lines unavailable",
+    "plot.unavailableWithMessage": "Plot lines unavailable: {message}",
     "plot.lineSummary": "{kind} line, forget risk {risk}.",
     "plot.ruleProjectionFacts": "Facts must exist in projection",
     "plot.ruleVisibleMovement": "Promises need visible movement",
@@ -461,6 +463,7 @@ const translations = {
     "dashboard.offlineFacts": "请先运行演示种子或检查本地 API，再接受后续事实。",
     "dashboard.waitingReadModel": "正在等待本地后端返回持久化读模型数据。",
     "dashboard.readModelUnavailable": "读模型不可用",
+    "dashboard.readModelUnavailableWithMessage": "读模型不可用：{message}",
     "editor.kicker": "起草台",
     "editor.title": "编辑器",
     "editor.description": "已进入受控修订，等待审稿仲裁。",
@@ -505,6 +508,7 @@ const translations = {
     "plot.storyLineList": "故事线列表",
     "plot.acceptanceRules": "接受规则",
     "plot.unavailable": "情节线不可用",
+    "plot.unavailableWithMessage": "情节线不可用：{message}",
     "plot.lineSummary": "{kind}，遗忘风险 {risk}。",
     "plot.ruleProjectionFacts": "事实必须存在于投影中",
     "plot.ruleVisibleMovement": "承诺需要可见推进",
@@ -798,6 +802,26 @@ export function formatCategory(language: Language, value: string | undefined): s
   }
 
   return humanizeValue(value);
+}
+
+export function formatErrorDetail(error: unknown): string | null {
+  if (!(error instanceof Error)) {
+    return null;
+  }
+
+  const message = error.message.trim();
+  if (!message) {
+    return null;
+  }
+
+  const detailSeparator = " - ";
+  const detailIndex = message.lastIndexOf(detailSeparator);
+  if (detailIndex >= 0) {
+    const detail = message.slice(detailIndex + detailSeparator.length).trim();
+    return detail || message;
+  }
+
+  return message;
 }
 
 export function formatSaveState(language: Language, value: string): string {

@@ -12,7 +12,7 @@ import {
 import { AuditPanel } from "../components/AuditPanel";
 import { RiskMeter } from "../components/RiskMeter";
 import { TaskStatusBar } from "../components/TaskStatusBar";
-import { formatStatus, translate, useI18n } from "../i18n";
+import { formatCategory, formatErrorDetail, formatStatus, translate, useI18n } from "../i18n";
 import type { Language } from "../stores/sessionStore";
 import { useSessionStore } from "../stores/sessionStore";
 
@@ -85,9 +85,14 @@ export function Review() {
           setHumanConfirmationState(currentQualityReport.human_confirmation_state);
           setConfirmationError(null);
         }
-      } catch {
+      } catch (loadError) {
         if (active) {
-          setError(translate(language, "review.dataUnavailable"));
+          const detail = formatErrorDetail(loadError);
+          setError(
+            detail
+              ? translate(language, "review.dataUnavailableWithMessage", { message: detail })
+              : translate(language, "review.dataUnavailable"),
+          );
         }
       } finally {
         if (active) {
@@ -279,7 +284,9 @@ export function Review() {
                         <span className="rounded-sm bg-blocker/10 px-2 py-1 text-xs font-semibold uppercase text-blocker">
                           {formatStatus(language, explanation.severity)}
                         </span>
-                        <span className="text-sm font-semibold">{explanation.category}</span>
+                        <span className="text-sm font-semibold">
+                          {formatCategory(language, explanation.category)}
+                        </span>
                       </div>
                       {explanation.evidence_quote ? (
                         <p className="mt-3 text-sm leading-6 text-muted-foreground">

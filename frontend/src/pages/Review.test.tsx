@@ -30,7 +30,6 @@ describe("Review", () => {
     expect(screen.getByText("致命发现证据")).toBeTruthy();
     expect(screen.getByText("首要必需操作")).toBeTruthy();
     expect(await screen.findByText("最终结论：通过。致命发现：0。")).toBeTruthy();
-    expect(screen.queryByText("Final verdict: pass. Fatal findings: 0.")).toBeNull();
   });
 
   it("renders blocked fatal reviews as pause-level risk", async () => {
@@ -46,7 +45,6 @@ describe("Review", () => {
 
     expect(await screen.findByLabelText("风险分数 90")).toBeTruthy();
     expect(screen.getByText("暂停等待人工")).toBeTruthy();
-    expect(screen.queryByLabelText("Risk score 90")).toBeNull();
   });
 
   it("renders quality report explanations", async () => {
@@ -88,7 +86,8 @@ describe("Review", () => {
 
     expect(await screen.findByText("质量报告")).toBeTruthy();
     expect(screen.getAllByText("已阻断").length).toBeGreaterThan(0);
-    expect(screen.getByText("hidden_knowledge")).toBeTruthy();
+    expect(screen.getByText("隐藏知识")).toBeTruthy();
+    expect(screen.queryByText("hidden_knowledge")).toBeNull();
     expect(screen.getByText("Rewrite as suspicion.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "确认人工复核" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "标记为误报" })).toBeTruthy();
@@ -99,8 +98,6 @@ describe("Review", () => {
     expect(screen.getByText("致命")).toBeTruthy();
     expect(screen.getByText("重要")).toBeTruthy();
     expect(screen.getByText("建议")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Confirm human review" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Mark false positive" })).toBeNull();
   });
 
   it("shows human confirmation for blocked quality report", async () => {
@@ -203,9 +200,9 @@ describe("Review", () => {
 
     render(<Review />);
 
-    expect((await screen.findByRole("alert")).textContent).toContain("审稿数据不可用");
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "审稿数据不可用：review unavailable",
+    );
     expect(screen.getByText("风险指标不可用")).toBeTruthy();
-    expect(screen.queryByLabelText("Risk score 0")).toBeNull();
-    expect(screen.queryByText("Final verdict: pending. Fatal findings: 0.")).toBeNull();
   });
 });

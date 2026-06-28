@@ -12,7 +12,14 @@ import {
 import { useEffect, useMemo, useState } from "react";
 
 import { getCurrentReadModel, type CurrentReadModel } from "../api/client";
-import { formatCategory, formatSceneLabel, formatStatus, translate, useI18n } from "../i18n";
+import {
+  formatCategory,
+  formatErrorDetail,
+  formatSceneLabel,
+  formatStatus,
+  translate,
+  useI18n,
+} from "../i18n";
 import { useSessionStore } from "../stores/sessionStore";
 
 function toneClass(tone: string) {
@@ -58,9 +65,14 @@ export function Dashboard() {
           setReadModel(current);
           setLoadError(null);
         }
-      } catch {
+      } catch (error) {
         if (active) {
-          setLoadError(translate(language, "dashboard.readModelUnavailable"));
+          const detail = formatErrorDetail(error);
+          setLoadError(
+            detail
+              ? translate(language, "dashboard.readModelUnavailableWithMessage", { message: detail })
+              : translate(language, "dashboard.readModelUnavailable"),
+          );
         }
       }
     }

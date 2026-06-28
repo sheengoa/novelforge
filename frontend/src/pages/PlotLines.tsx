@@ -4,7 +4,14 @@ import { useEffect, useState } from "react";
 import { getCurrentReadModel, type CurrentReadModel } from "../api/client";
 import { SceneBoard } from "../components/SceneBoard";
 import { TaskStatusBar } from "../components/TaskStatusBar";
-import { formatSceneLabel, formatStatus, translate, useI18n, type TranslationKey } from "../i18n";
+import {
+  formatErrorDetail,
+  formatSceneLabel,
+  formatStatus,
+  translate,
+  useI18n,
+  type TranslationKey,
+} from "../i18n";
 import { useSessionStore, type Language } from "../stores/sessionStore";
 
 function formatValue(language: Language, value: string | undefined): string {
@@ -33,9 +40,14 @@ export function PlotLines() {
           setReadModel(current);
           setLoadError(null);
         }
-      } catch {
+      } catch (error) {
         if (active) {
-          setLoadError(translate(language, "plot.unavailable"));
+          const detail = formatErrorDetail(error);
+          setLoadError(
+            detail
+              ? translate(language, "plot.unavailableWithMessage", { message: detail })
+              : translate(language, "plot.unavailable"),
+          );
         }
       }
     }

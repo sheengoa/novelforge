@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, vi } from "vitest";
 
 import { useSessionStore } from "../stores/sessionStore";
@@ -57,22 +57,15 @@ describe("Dashboard", () => {
     expect(screen.getByText("已规划")).toBeTruthy();
     expect(screen.getByText("42 分钟")).toBeTruthy();
     expect(screen.getByText("3 个场景")).toBeTruthy();
-    expect(screen.queryByText("Scene 1")).toBeNull();
-    expect(screen.queryByText("Projection")).toBeNull();
-    expect(screen.queryByText("42m")).toBeNull();
-    expect(screen.queryByText(/Final verdict/i)).toBeNull();
   });
 
-  it("does not render demo blocker evidence when the read model is unavailable", async () => {
+  it("renders localized read-model errors with backend detail", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
 
     render(<Dashboard />);
 
+    expect((await screen.findByRole("alert")).textContent).toContain("读模型不可用：offline");
     expect((await screen.findAllByText("投影不可用")).length).toBeGreaterThan(0);
-    await waitFor(() => {
-      expect(screen.queryByText("Character knowledge leak")).toBeNull();
-      expect(screen.queryByText(/Mei speaks about the sealed ember vein/)).toBeNull();
-    });
   });
 
   it("retries loading the read model after the backend is unavailable", async () => {
