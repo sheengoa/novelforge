@@ -19,15 +19,15 @@ import {
   saveSceneDraft,
   startWriteChapter,
 } from "../api/client";
-import { useI18n } from "../i18n";
+import { formatSaveState, formatStatus, useI18n, type TranslationKey } from "../i18n";
 import { editorScenes, useEditorStore } from "../stores/editorStore";
 import { useSessionStore } from "../stores/sessionStore";
 
 export function Editor() {
-  const { t } = useI18n();
-  const currentChapter = useEditorStore((state) => state.currentChapter);
+  const { language, t } = useI18n();
+  const currentChapterKey = useEditorStore((state) => state.currentChapterKey);
   const currentSceneId = useEditorStore((state) => state.currentSceneId);
-  const currentScene = useEditorStore((state) => state.currentScene);
+  const currentSceneTitleKey = useEditorStore((state) => state.currentSceneTitleKey);
   const draft = useEditorStore((state) => state.draft);
   const saveState = useEditorStore((state) => state.saveState);
   const setDraft = useEditorStore((state) => state.setDraft);
@@ -47,6 +47,8 @@ export function Editor() {
   const [jobRecoveryMessage, setJobRecoveryMessage] = useState<string | null>(null);
   const [draftRevision, setDraftRevision] = useState<number | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const currentChapter = t(currentChapterKey);
+  const currentScene = t(currentSceneTitleKey);
 
   useEffect(() => {
     let active = true;
@@ -97,8 +99,8 @@ export function Editor() {
         } catch (error) {
           setDraftConflict(
             error instanceof Error && error.message.includes("409")
-              ? "Draft changed elsewhere. Reload the scene before saving again."
-              : "Unable to autosave draft.",
+              ? t("editor.draftChangedElsewhere")
+              : t("editor.autosaveUnavailable"),
           );
         }
       })();
@@ -131,10 +133,10 @@ export function Editor() {
       const message = error instanceof Error ? error.message : "";
       setSubmitError(
         message
-          ? `Unable to start chapter writing job: ${message}`
-          : "Unable to start chapter writing job.",
+          ? t("editor.startJobUnavailableWithMessage", { message })
+          : t("editor.startJobUnavailable"),
       );
-      setSubmitRecoveryHint(recoveryHintForSubmitError(message));
+      setSubmitRecoveryHint(t(recoveryHintKeyForSubmitError(message)));
     } finally {
       setIsSubmitting(false);
     }
@@ -160,24 +162,26 @@ export function Editor() {
 
   async function handleCancelJob() {
     if (!currentTaskId) {
-      setJobRecoveryMessage("No active job to cancel");
+      setJobRecoveryMessage(t("editor.noActiveJobCancel"));
       return;
     }
 
     try {
       const job = await cancelJob(currentTaskId);
       setCurrentJobStep(job.progress_step);
-      setJobRecoveryMessage(`Job ${job.status}`);
+      setJobRecoveryMessage(t("editor.jobStatus", { status: formatStatus(language, job.status) }));
     } catch (error) {
       setJobRecoveryMessage(
-        error instanceof Error ? `Cancel failed: ${error.message}` : "Cancel failed.",
+        error instanceof Error
+          ? t("editor.cancelFailedWithMessage", { message: error.message })
+          : t("editor.cancelFailed"),
       );
     }
   }
 
   async function handleRetryJob() {
     if (!currentTaskId) {
-      setJobRecoveryMessage("No active job to retry");
+      setJobRecoveryMessage(t("editor.noActiveJobRetry"));
       return;
     }
 
@@ -185,10 +189,12 @@ export function Editor() {
       const job = await retryJob(currentTaskId);
       setCurrentTaskId(job.queue_job_id);
       setCurrentJobStep(job.progress_step);
-      setJobRecoveryMessage(`Job ${job.status}`);
+      setJobRecoveryMessage(t("editor.jobStatus", { status: formatStatus(language, job.status) }));
     } catch (error) {
       setJobRecoveryMessage(
-        error instanceof Error ? `Retry failed: ${error.message}` : "Retry failed.",
+        error instanceof Error
+          ? t("editor.retryFailedWithMessage", { message: error.message })
+          : t("editor.retryFailed"),
       );
     }
   }
@@ -317,7 +323,7 @@ export function Editor() {
               <h2 className="mt-2 text-xl font-semibold">{currentScene}</h2>
             </div>
             <span className="rounded-full border border-border bg-surface-raised px-3 py-1 text-xs font-semibold text-muted-foreground">
-              {saveState}
+              {formatSaveState(language, saveState)}
             </span>
           </div>
           <label htmlFor="scene-draft" className="mt-5 block text-sm font-semibold">
@@ -343,7 +349,7 @@ export function Editor() {
                   onClick={() => setCurrentScene(scene.id)}
                   className="focus-ring min-h-11 rounded-md border border-border bg-surface-raised px-3 text-left text-sm font-semibold transition hover:border-accent"
                 >
-                  {scene.title}
+                  {t(scene.titleKey)}
                 </button>
               ))}
             </div>
@@ -352,11 +358,11 @@ export function Editor() {
       </section>
 
       <SceneBoard
-        scenes={editorScenes.map(({ id, title, status, summary }) => ({
+        scenes={editorScenes.map(({ id, titleKey, status, summaryKey }) => ({
           id,
-          title,
+          titleKey,
           status,
-          summary,
+          summaryKey,
         }))}
         selectedScene={currentSceneId}
         onSelectScene={setCurrentScene}
@@ -365,11 +371,11 @@ export function Editor() {
   );
 }
 
-function recoveryHintForSubmitError(message: string): string {
+function recoveryHintKeyForSubmitError(message: string): TranslationKey {
   const normalized = message.toLowerCase();
 
   if (normalized.includes("timeout") || normalized.includes("timed out")) {
-    return "Provider timed out. Retry the job, or keep editing while provider health is checked.";
+    return "editor.providerTimedOutHint";
   }
 
   if (
@@ -378,8 +384,8 @@ function recoveryHintForSubmitError(message: string): string {
     normalized.includes("malformed") ||
     normalized.includes("json")
   ) {
-    return "Model returned non-JSON output. Retry the job or switch the provider route in Settings.";
+    return "editor.nonJsonHint";
   }
 
-  return "Retry the job after checking provider health and local draft state.";
+  return "editor.submitRecoveryHint";
 }

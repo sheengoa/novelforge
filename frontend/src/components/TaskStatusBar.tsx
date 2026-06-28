@@ -1,7 +1,7 @@
 import { AlertTriangle, CheckCircle2, Clock3, Radio, ShieldX } from "lucide-react";
 import { clsx } from "clsx";
 
-import { useI18n } from "../i18n";
+import { formatStatus, useI18n } from "../i18n";
 import { useSessionStore } from "../stores/sessionStore";
 
 type TaskStatusBarProps = {
@@ -11,7 +11,7 @@ type TaskStatusBarProps = {
 };
 
 export function TaskStatusBar({ accepted, blocked, step }: TaskStatusBarProps) {
-  const { t } = useI18n();
+  const { language, t } = useI18n();
   const currentTaskId = useSessionStore((state) => state.currentTaskId);
   const websocketStatus = useSessionStore((state) => state.websocketStatus);
   const acceptedSceneCount = useSessionStore((state) => state.acceptedSceneCount);
@@ -22,19 +22,19 @@ export function TaskStatusBar({ accepted, blocked, step }: TaskStatusBarProps) {
 
   const acceptedValue = accepted ?? acceptedSceneCount;
   const blockedValue = blocked ?? blockedSceneCount;
-  const stepValue = step ?? currentJobStep ?? t("task.waiting");
-  const riskValue = riskAction ? `${riskScore} - ${riskAction}` : String(riskScore);
+  const stepValue = step ?? currentJobStep;
+  const riskValue = riskAction ? `${riskScore} - ${formatStatus(language, riskAction)}` : String(riskScore);
 
   const items = [
     { label: t("task.task"), value: currentTaskId ?? t("task.noActiveJob"), icon: Radio },
-    { label: t("task.step"), value: stepValue, icon: Clock3 },
+    { label: t("task.step"), value: stepValue ? formatStatus(language, stepValue) : t("task.waiting"), icon: Clock3 },
     { label: t("task.accepted"), value: String(acceptedValue), icon: CheckCircle2 },
     { label: t("task.blocked"), value: String(blockedValue), icon: ShieldX },
     { label: t("task.risk"), value: riskValue, icon: AlertTriangle },
   ];
 
   return (
-    <section className="workbench-panel rounded-lg p-3" aria-label="Task status">
+    <section className="workbench-panel rounded-lg p-3" aria-label={t("task.statusAria")}>
       <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-5">
         {items.map((item) => {
           const Icon = item.icon;
@@ -62,7 +62,7 @@ export function TaskStatusBar({ accepted, blocked, step }: TaskStatusBarProps) {
             websocketStatus === "connected" ? "bg-pass" : "bg-risk",
           )}
         />
-        {t("task.eventStream")} {websocketStatus}
+        {t("task.eventStream")} {formatStatus(language, websocketStatus)}
       </div>
     </section>
   );

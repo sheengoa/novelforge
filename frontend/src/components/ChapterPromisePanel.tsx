@@ -1,12 +1,25 @@
 import { CheckCircle2, CircleDashed, Target } from "lucide-react";
 
 import { useI18n } from "../i18n";
+import type { TranslationKey } from "../i18n";
 
 const promises = [
-  { label: "Raise ember debt pressure", state: "kept" },
-  { label: "Keep Mei's knowledge bounded", state: "at risk" },
-  { label: "Leave the oath unresolved", state: "kept" },
-];
+  {
+    labelKey: "component.promise.raiseEmberDebtPressure",
+    stateKey: "component.promise.kept",
+    state: "kept",
+  },
+  {
+    labelKey: "component.promise.keepMeiKnowledgeBounded",
+    stateKey: "component.promise.atRisk",
+    state: "at-risk",
+  },
+  {
+    labelKey: "component.promise.leaveOathUnresolved",
+    stateKey: "component.promise.kept",
+    state: "kept",
+  },
+] satisfies Array<{ labelKey: TranslationKey; stateKey: TranslationKey; state: "kept" | "at-risk" }>;
 
 export function ChapterPromisePanel() {
   const { t } = useI18n();
@@ -37,7 +50,7 @@ export function ChapterPromisePanel() {
 
           return (
             <div
-              key={promise.label}
+              key={promise.labelKey}
               className="grid min-h-16 grid-cols-[36px_minmax(0,1fr)] items-center gap-3 rounded-md border border-border bg-surface-raised p-3"
             >
               <div className="flex h-9 w-9 items-center justify-center rounded-md border border-border bg-surface">
@@ -47,8 +60,8 @@ export function ChapterPromisePanel() {
                 />
               </div>
               <div className="min-w-0">
-                <p className="text-sm font-semibold">{promise.label}</p>
-                <p className="mt-1 text-xs capitalize text-muted-foreground">{promise.state}</p>
+                <p className="text-sm font-semibold">{t(promise.labelKey)}</p>
+                <p className="mt-1 text-xs text-muted-foreground">{t(promise.stateKey)}</p>
               </div>
             </div>
           );

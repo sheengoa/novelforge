@@ -8,70 +8,68 @@ export type SceneStatus = "accepted" | "observed" | "blocked" | "locked" | (stri
 
 export type SceneBoardScene = {
   id: string;
-  title: string;
+  title?: string;
+  titleKey?: TranslationKey;
   status: SceneStatus;
-  summary: string;
+  summary?: string;
+  summaryKey?: TranslationKey;
 };
 
 const defaultScenes: SceneBoardScene[] = [
   {
     id: "opening-pack",
-    title: "Opening pack",
+    titleKey: "scene.openingPack",
     status: "accepted",
-    summary: "Recap and accepted premise constraints are sealed.",
+    summaryKey: "editor.demo.openingPack.summary",
   },
   {
     id: "scene-one",
-    title: "Scene one",
+    titleKey: "editor.demo.sceneOne.title",
     status: "accepted",
-    summary: "Outer sect pressure and debt terms land cleanly.",
+    summaryKey: "editor.demo.sceneOne.summary",
   },
   {
     id: "scene-two",
-    title: "Scene two",
+    titleKey: "editor.demo.sceneTwo.title",
     status: "observed",
-    summary: "Observer marks a tone drift but no fatal conflict.",
+    summaryKey: "editor.demo.sceneTwo.summary",
   },
   {
     id: "scene-three",
-    title: "Scene three",
+    titleKey: "editor.demo.sceneThree.title",
     status: "blocked",
-    summary: "Knowledge leak requires rewrite or accepted evidence.",
+    summaryKey: "editor.demo.sceneThree.summary",
   },
   {
     id: "scene-four",
-    title: "Scene four",
+    titleKey: "editor.demo.sceneFour.title",
     status: "locked",
-    summary: "Waiting for scene three arbitration.",
+    summaryKey: "editor.demo.sceneFour.summary",
   },
 ];
 
 const statusMeta = {
   accepted: {
-    label: "Accepted",
     translationKey: "component.accepted",
     icon: CheckCircle2,
     className: "border-pass/30 bg-pass/10 text-pass",
   },
   observed: {
-    label: "Observed",
     translationKey: "component.observed",
     icon: CircleDot,
     className: "border-border bg-muted text-muted-foreground",
   },
   blocked: {
-    label: "Blocked",
     translationKey: "component.blocked",
     icon: FileWarning,
     className: "border-blocker/30 bg-blocker/10 text-blocker",
   },
   locked: {
-    label: "Locked",
     translationKey: "component.locked",
     icon: LockKeyhole,
     className: "border-border bg-surface text-muted-foreground",
   },
-} satisfies Record<string, { label: string; translationKey: TranslationKey; icon: typeof CheckCircle2; className: string }>;
+} satisfies Record<string, { translationKey: TranslationKey; icon: typeof CheckCircle2; className: string }>;
 
 function metaForStatus(status: SceneStatus) {
   if (status === "drafted" || status === "accepted" || status === "published") {
@@ -121,6 +119,8 @@ export function SceneBoard({
           const meta = metaForStatus(scene.status);
           const Icon = meta.icon;
           const selected = scene.id === selectedScene;
+          const title = scene.titleKey ? t(scene.titleKey) : scene.title ?? "";
+          const summary = scene.summaryKey ? t(scene.summaryKey) : scene.summary ?? "";
           const className = clsx(
             "min-h-36 rounded-md border bg-surface-raised p-4 text-left",
             onSelectScene ? "focus-ring transition hover:border-accent" : "",
@@ -129,7 +129,7 @@ export function SceneBoard({
           const content = (
             <>
               <div className="flex items-start justify-between gap-3">
-                <h3 className="text-sm font-semibold">{scene.title}</h3>
+                <h3 className="text-sm font-semibold">{title}</h3>
                 <span
                   className={clsx(
                     "inline-flex min-h-8 items-center gap-1.5 rounded-full border px-2.5 text-xs font-semibold",
@@ -140,7 +140,7 @@ export function SceneBoard({
                   {t(meta.translationKey)}
                 </span>
               </div>
-              <p className="mt-4 text-sm leading-6 text-muted-foreground">{scene.summary}</p>
+              <p className="mt-4 text-sm leading-6 text-muted-foreground">{summary}</p>
             </>
           );
 

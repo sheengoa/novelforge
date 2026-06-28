@@ -36,21 +36,28 @@ const mockedSaveSceneDraft = vi.mocked(saveSceneDraft);
 const mockedStartWriteChapter = vi.mocked(startWriteChapter);
 
 function resetEditorStore() {
-  const initialScene = editorScenes[2];
+  useEditorStore.setState(useEditorStore.getInitialState(), true);
+}
 
-  useEditorStore.setState({
-    currentChapter: "Chapter 7: The Debt Furnace",
-    currentSceneId: initialScene.id,
-    currentScene: initialScene.title,
-    draft: initialScene.draft,
-    sceneDrafts: Object.fromEntries(editorScenes.map((scene) => [scene.id, scene.draft])),
-    saveState: "saved",
+function resetSessionStore() {
+  useSessionStore.setState({
+    currentTaskId: null,
+    websocketStatus: "idle",
+    acceptedSceneCount: 0,
+    blockedSceneCount: 0,
+    currentJobStep: null,
+    riskScore: 0,
+    riskAction: null,
+    currentNovelId: null,
+    currentNovelName: "Ember Ascendant",
+    language: "zh",
   });
 }
 
 describe("Editor", () => {
   beforeEach(() => {
     resetEditorStore();
+    resetSessionStore();
   });
 
   afterEach(() => {
@@ -62,17 +69,32 @@ describe("Editor", () => {
     mockedSaveSceneDraft.mockReset();
     mockedStartWriteChapter.mockReset();
     resetEditorStore();
-    useSessionStore.setState({
-      currentTaskId: null,
-      websocketStatus: "idle",
-      acceptedSceneCount: 0,
-      blockedSceneCount: 0,
-      currentJobStep: null,
-      riskScore: 0,
-      riskAction: null,
-      currentNovelId: null,
-      currentNovelName: "Ember Ascendant",
-    });
+    resetSessionStore();
+  });
+
+  it("shows localized Chinese editor and drafting component demo copy by default", () => {
+    render(<Editor />);
+
+    expect(screen.getByRole("heading", { name: "编辑器" })).toBeTruthy();
+    expect(screen.getAllByText("第 7 章：债炉").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("场景三").length).toBeGreaterThanOrEqual(3);
+    expect(screen.getByText("已保存")).toBeTruthy();
+    expect(screen.getByText("章节承诺")).toBeTruthy();
+    expect(screen.getByText("读者契约")).toBeTruthy();
+    expect(screen.getByText("提高烬债压力")).toBeTruthy();
+    expect(screen.getByText("限制梅的知识边界")).toBeTruthy();
+    expect(screen.getAllByText("已兑现").length).toBeGreaterThan(0);
+    expect(screen.getByText("有风险")).toBeTruthy();
+    expect(screen.getByText("场景板")).toBeTruthy();
+    expect(screen.getByText("章节接受流水线")).toBeTruthy();
+    expect(screen.getByText("4 个场景已跟踪")).toBeTruthy();
+    expect(screen.getByText("知识泄漏需要重写或补充已接受证据。")).toBeTruthy();
+
+    expect(screen.queryByText("Chapter 7: The Debt Furnace")).toBeNull();
+    expect(screen.queryByText("Scene three")).toBeNull();
+    expect(screen.queryByText("Raise ember debt pressure")).toBeNull();
+    expect(screen.queryByText("Waiting for scene three arbitration.")).toBeNull();
+    expect(screen.queryByText("saved")).toBeNull();
   });
 
   it("shows submit failure and does not create a demo job state", async () => {
@@ -81,10 +103,10 @@ describe("Editor", () => {
 
     render(<Editor />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Submit chapter" }));
+    fireEvent.click(screen.getByRole("button", { name: "提交章节" }));
 
     expect((await screen.findByRole("alert")).textContent).toContain(
-      "Unable to start chapter writing job",
+      "无法启动章节写作任务",
     );
     expect(screen.queryByText("demo-write-chapter")).toBeNull();
 
@@ -98,9 +120,9 @@ describe("Editor", () => {
 
     render(<Editor />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Submit chapter" }));
+    fireEvent.click(screen.getByRole("button", { name: "提交章节" }));
 
-    expect(await screen.findByText(/Provider timed out/)).toBeTruthy();
+    expect(await screen.findByText(/Provider 超时/)).toBeTruthy();
   });
 
   it("shows non-JSON provider recovery guidance", async () => {
@@ -108,18 +130,18 @@ describe("Editor", () => {
 
     render(<Editor />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Submit chapter" }));
+    fireEvent.click(screen.getByRole("button", { name: "提交章节" }));
 
-    expect(await screen.findByText(/Model returned non-JSON output/)).toBeTruthy();
+    expect(await screen.findByText(/模型返回了非 JSON 输出/)).toBeTruthy();
   });
 
   it("shows job recovery controls while a job is running", async () => {
     render(<Editor />);
 
-    expect(await screen.findByRole("button", { name: "Cancel job" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Retry job" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Reload scene" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Keep local copy" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "取消任务" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "重试任务" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "重新加载场景" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "保留本地副本" })).toBeTruthy();
   });
 
   it("cancels the current backend job", async () => {
@@ -133,12 +155,12 @@ describe("Editor", () => {
 
     render(<Editor />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Cancel job" }));
+    fireEvent.click(screen.getByRole("button", { name: "取消任务" }));
 
     await waitFor(() => {
       expect(mockedCancelJob).toHaveBeenCalledWith("queue-job-1");
     });
-    expect(await screen.findByText("Job cancelled")).toBeTruthy();
+    expect(await screen.findByText("任务 已取消")).toBeTruthy();
     expect(useSessionStore.getState().currentJobStep).toBe("cancelled");
   });
 
@@ -153,12 +175,12 @@ describe("Editor", () => {
 
     render(<Editor />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Retry job" }));
+    fireEvent.click(screen.getByRole("button", { name: "重试任务" }));
 
     await waitFor(() => {
       expect(mockedRetryJob).toHaveBeenCalledWith("queue-job-1");
     });
-    expect(await screen.findByText("Job retry_queued")).toBeTruthy();
+    expect(await screen.findByText("任务 重试已排队")).toBeTruthy();
     expect(useSessionStore.getState().currentJobStep).toBe("retry_queued");
   });
 
@@ -171,9 +193,9 @@ describe("Editor", () => {
 
     render(<Editor />);
 
-    const draft = screen.getByLabelText("Scene draft");
+    const draft = screen.getByLabelText("场景草稿");
     fireEvent.change(draft, { target: { value: "Lin Chen hides the ember clue." } });
-    fireEvent.click(screen.getByRole("button", { name: "Submit chapter" }));
+    fireEvent.click(screen.getByRole("button", { name: "提交章节" }));
 
     await waitFor(() => {
       expect(mockedStartWriteChapter).toHaveBeenCalledWith({
@@ -210,7 +232,7 @@ describe("Editor", () => {
     await Promise.resolve();
     expect(mockedGetSceneDraft).toHaveBeenCalled();
 
-    fireEvent.change(screen.getByLabelText("Scene draft"), {
+    fireEvent.change(screen.getByLabelText("场景草稿"), {
       target: { value: "revised scene" },
     });
     await vi.advanceTimersByTimeAsync(900);
@@ -248,7 +270,7 @@ describe("Editor", () => {
 
     await act(async () => {
       await Promise.resolve();
-      fireEvent.change(screen.getByLabelText("Scene draft"), {
+      fireEvent.change(screen.getByLabelText("场景草稿"), {
         target: { value: "conflicting scene" },
       });
       await vi.advanceTimersByTimeAsync(900);
@@ -256,10 +278,10 @@ describe("Editor", () => {
     });
     vi.useRealTimers();
 
-    expect(await screen.findByRole("button", { name: "Reload scene" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Keep local copy" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "重新加载场景" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "保留本地副本" })).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Keep local copy" }));
+    fireEvent.click(screen.getByRole("button", { name: "保留本地副本" }));
 
     await waitFor(() => {
       expect(mockedRecoverDraftConflict).toHaveBeenCalled();

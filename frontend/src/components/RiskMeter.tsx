@@ -1,20 +1,25 @@
 import { AlertTriangle, ShieldCheck } from "lucide-react";
 import { clsx } from "clsx";
 
+import { useI18n } from "../i18n";
+
 type RiskMeterProps = {
   score: number;
   label?: string;
   detail?: string;
 };
 
-export function RiskMeter({ score, label = "Risk", detail = "Audit pressure" }: RiskMeterProps) {
+export function RiskMeter({ score, label, detail }: RiskMeterProps) {
+  const { t } = useI18n();
   const clampedScore = Math.max(0, Math.min(100, score));
   const isHighRisk = clampedScore >= 70;
   const Icon = isHighRisk ? AlertTriangle : ShieldCheck;
+  const displayLabel = label ?? t("task.risk");
+  const displayDetail = detail ?? t("review.auditPressure");
 
   return (
     <section
-      aria-label={`${label} score ${clampedScore}`}
+      aria-label={t("component.riskScoreAria", { label: displayLabel, score: clampedScore })}
       className={clsx(
         "flex min-h-36 w-full flex-col justify-between rounded-lg border p-4",
         isHighRisk
@@ -24,8 +29,8 @@ export function RiskMeter({ score, label = "Risk", detail = "Audit pressure" }: 
     >
       <div className="flex items-center justify-between gap-3">
         <div>
-          <p className="text-sm font-semibold">{label}</p>
-          <p className="mt-1 text-xs opacity-85">{detail}</p>
+          <p className="text-sm font-semibold">{displayLabel}</p>
+          <p className="mt-1 text-xs opacity-85">{displayDetail}</p>
         </div>
         <Icon aria-hidden="true" className="h-5 w-5 shrink-0" />
       </div>

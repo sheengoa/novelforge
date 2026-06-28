@@ -1,55 +1,59 @@
 import { create } from "zustand";
 
+import { translate, type TranslationKey } from "../i18n";
+
 export type SaveState = "saved" | "saving" | "dirty";
 
 export type EditorScene = {
   id: string;
-  title: string;
+  titleKey: TranslationKey;
   status: "accepted" | "observed" | "blocked" | "locked";
-  summary: string;
-  draft: string;
+  summaryKey: TranslationKey;
+  draftKey: TranslationKey;
 };
 
 export const editorScenes: EditorScene[] = [
   {
     id: "00000000-0000-0000-0000-000000000111",
-    title: "Scene one",
+    titleKey: "editor.demo.sceneOne.title",
     status: "accepted",
-    summary: "Outer sect pressure and debt terms land cleanly.",
-    draft:
-      "The council bell sounded once, and every disciple in the lower yard remembered which debts could be spoken aloud.",
+    summaryKey: "editor.demo.sceneOne.summary",
+    draftKey: "editor.demo.sceneOne.draft",
   },
   {
     id: "00000000-0000-0000-0000-000000000112",
-    title: "Scene two",
+    titleKey: "editor.demo.sceneTwo.title",
     status: "observed",
-    summary: "Observer marks a tone drift but no fatal conflict.",
-    draft:
-      "Mei kept her answer brief. Rumor could carry a blade farther than proof, and tonight she needed both hands free.",
+    summaryKey: "editor.demo.sceneTwo.summary",
+    draftKey: "editor.demo.sceneTwo.draft",
   },
   {
     id: "00000000-0000-0000-0000-000000000113",
-    title: "Scene three",
+    titleKey: "editor.demo.sceneThree.title",
     status: "blocked",
-    summary: "Knowledge leak requires rewrite or accepted evidence.",
-    draft:
-      "Mei crossed the ash bridge after dusk, counting each lantern as if the city itself had begun keeping score. The ember debt remained unspoken, but every oath in the courtyard bent around it.",
+    summaryKey: "editor.demo.sceneThree.summary",
+    draftKey: "editor.demo.sceneThree.draft",
   },
   {
     id: "00000000-0000-0000-0000-000000000114",
-    title: "Scene four",
+    titleKey: "editor.demo.sceneFour.title",
     status: "locked",
-    summary: "Waiting for scene three arbitration.",
-    draft: "Scene four is locked until the blocked knowledge beat clears review.",
+    summaryKey: "editor.demo.sceneFour.summary",
+    draftKey: "editor.demo.sceneFour.draft",
   },
 ];
 
 const initialScene = editorScenes[2];
+const defaultLanguage = "zh";
+
+function defaultDraftForScene(scene: EditorScene): string {
+  return translate(defaultLanguage, scene.draftKey);
+}
 
 type EditorState = {
-  currentChapter: string;
+  currentChapterKey: TranslationKey;
   currentSceneId: string;
-  currentScene: string;
+  currentSceneTitleKey: TranslationKey;
   draft: string;
   sceneDrafts: Record<string, string>;
   saveState: SaveState;
@@ -59,11 +63,11 @@ type EditorState = {
 };
 
 export const useEditorStore = create<EditorState>((set) => ({
-  currentChapter: "Chapter 7: The Debt Furnace",
+  currentChapterKey: "editor.demo.chapterSeven.title",
   currentSceneId: initialScene.id,
-  currentScene: initialScene.title,
-  draft: initialScene.draft,
-  sceneDrafts: Object.fromEntries(editorScenes.map((scene) => [scene.id, scene.draft])),
+  currentSceneTitleKey: initialScene.titleKey,
+  draft: defaultDraftForScene(initialScene),
+  sceneDrafts: Object.fromEntries(editorScenes.map((scene) => [scene.id, defaultDraftForScene(scene)])),
   saveState: "saved",
   setCurrentScene: (sceneId) =>
     set((state) => {
@@ -75,8 +79,8 @@ export const useEditorStore = create<EditorState>((set) => ({
 
       return {
         currentSceneId: scene.id,
-        currentScene: scene.title,
-        draft: state.sceneDrafts[scene.id] ?? scene.draft,
+        currentSceneTitleKey: scene.titleKey,
+        draft: state.sceneDrafts[scene.id] ?? defaultDraftForScene(scene),
         saveState: "saved",
       };
     }),
