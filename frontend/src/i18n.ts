@@ -632,6 +632,7 @@ const statusTranslationKeys: Record<string, TranslationKey> = {
   write_chapter_accepted: "status.writeChapterAccepted",
   mock_chapter_started: "status.mockChapterStarted",
   guarded: "status.guarded",
+  unknown: "common.unknown",
 };
 
 const saveStateTranslationKeys: Record<string, TranslationKey> = {
@@ -669,10 +670,14 @@ export function translate(
 
 export function formatStatus(language: Language, value: string | undefined): string {
   if (!value) {
-    return translate(language, "status.active");
+    return translate(language, "common.unknown");
   }
 
   const normalized = normalizedValue(value);
+  if (!normalized) {
+    return translate(language, "common.unknown");
+  }
+
   const key = statusTranslationKeys[normalized];
 
   if (key) {
