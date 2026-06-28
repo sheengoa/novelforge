@@ -25,6 +25,7 @@ describe("App job stream", () => {
       currentJobStep: null,
       riskScore: 0,
       riskAction: null,
+      language: "zh",
     });
   });
 
@@ -68,6 +69,6 @@ describe("App job stream", () => {
 
     render(<App />);
 
-    expect(await screen.findByRole("button", { name: /new novel/i })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "新建小说" })).toBeTruthy();
   });
 });
