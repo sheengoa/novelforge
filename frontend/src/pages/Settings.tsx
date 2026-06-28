@@ -65,21 +65,25 @@ export function Settings() {
         const [response, diagnosticsResponse, operationsResponse] = await Promise.all([
           getSettings(),
           getDiagnostics().catch((loadError) => {
-            setDiagnosticsError(
-              loadError instanceof Error
-                ? t("settings.diagnosticsUnavailableWithMessage", { message: loadError.message })
-                : t("settings.diagnosticsUnavailable"),
-            );
+            if (active) {
+              setDiagnosticsError(
+                loadError instanceof Error
+                  ? t("settings.diagnosticsUnavailableWithMessage", { message: loadError.message })
+                  : t("settings.diagnosticsUnavailable"),
+              );
+            }
             return null;
           }),
           getOperations().catch((loadError) => {
-            setOperationsError(
-              loadError instanceof Error
-                ? t("settings.operationHistoryUnavailableWithMessage", {
-                    message: loadError.message,
-                  })
-                : t("settings.operationHistoryUnavailable"),
-            );
+            if (active) {
+              setOperationsError(
+                loadError instanceof Error
+                  ? t("settings.operationHistoryUnavailableWithMessage", {
+                      message: loadError.message,
+                    })
+                  : t("settings.operationHistoryUnavailable"),
+              );
+            }
             return null;
           }),
         ]);
@@ -114,7 +118,7 @@ export function Settings() {
     return () => {
       active = false;
     };
-  }, [language, reloadKey]);
+  }, [reloadKey]);
 
   const keyConfigured = settings?.api_key_configured ?? false;
   const providerText = error
@@ -258,7 +262,11 @@ export function Settings() {
     try {
       setActionError(null);
       const recovery = await recoverProviderConfig();
-      setRecoveryMessage(recovery.message);
+      setRecoveryMessage(
+        recovery.status === "ready"
+          ? t("settings.providerRecoveryReady")
+          : t("settings.providerRecoveryNeedsAction"),
+      );
     } catch (error) {
       setActionError(
         error instanceof Error
@@ -272,7 +280,11 @@ export function Settings() {
     try {
       setActionError(null);
       const recovery = await recoverBackupRestore();
-      setBackupRecoveryMessage(recovery.message);
+      setBackupRecoveryMessage(
+        recovery.status === "ready"
+          ? t("settings.backupRecoveryReady")
+          : t("settings.backupRecoveryNeedsAction"),
+      );
     } catch (error) {
       setActionError(
         error instanceof Error

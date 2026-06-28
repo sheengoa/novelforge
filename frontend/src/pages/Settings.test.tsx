@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useSessionStore } from "../stores/sessionStore";
@@ -474,11 +474,12 @@ describe("Settings", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "检查恢复" }));
 
+    expect(await screen.findByText("Provider 恢复需要人工处理。")).toBeTruthy();
     expect(
-      await screen.findByText(
+      screen.queryByText(
         "Set environment variable NOVELFORGE_TEST_KEY and retry provider health check.",
       ),
-    ).toBeTruthy();
+    ).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "导出小说" }));
 
@@ -499,11 +500,156 @@ describe("Settings", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "检查备份恢复" }));
 
+    expect(await screen.findByText("备份恢复检查已通过。")).toBeTruthy();
     expect(
-      await screen.findByText(
+      screen.queryByText(
         "Latest restore completed; corrupted backups are rejected before overwrite.",
       ),
-    ).toBeTruthy();
+    ).toBeNull();
+  });
+
+  it("does not reload provider form data when the language changes", async () => {
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url === "/api/diagnostics") {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              total_llm_calls: 0,
+              total_tokens: 0,
+              average_latency_ms: 0,
+              error_count: 0,
+              blocked_call_count: 0,
+              human_intervention_count: 0,
+              blocker_rate_percent: 0,
+              human_intervention_rate_percent: 0,
+              trace_id_count: 0,
+              latency_buckets: [],
+              failure_classes: [],
+              cost_by_novel: [],
+              cost_by_agent: [],
+            }),
+        });
+      }
+
+      if (url === "/api/operations") {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ operations: [] }),
+        });
+      }
+
+      return Promise.resolve({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            provider_kind: "openai_compatible",
+            base_url: "https://api.example.com/v1",
+            model: "writer-v1",
+            api_key_env: "NOVELFORGE_REAL_PROVIDER_API_KEY",
+            api_key_configured: true,
+            allow_local_base_url: false,
+          }),
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<Settings />);
+
+    const model = await screen.findByDisplayValue("writer-v1");
+    fireEvent.change(model, { target: { value: "unsaved-model" } });
+
+    await act(async () => {
+      useSessionStore.getState().setLanguage("en");
+      await Promise.resolve();
+    });
+
+    expect(screen.getByText("Settings")).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(screen.getByDisplayValue("unsaved-model")).toBeTruthy();
+  });
+
+  it("ignores diagnostics errors from abandoned loads", async () => {
+    let rejectAbandonedDiagnostics: (error: Error) => void = () => {};
+    const abandonedDiagnostics = new Promise<never>((_resolve, reject) => {
+      rejectAbandonedDiagnostics = reject;
+    });
+    let settingsCalls = 0;
+    let diagnosticsCalls = 0;
+
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url === "/api/diagnostics") {
+        diagnosticsCalls += 1;
+
+        if (diagnosticsCalls === 1) {
+          return abandonedDiagnostics;
+        }
+
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              total_llm_calls: 0,
+              total_tokens: 0,
+              average_latency_ms: 0,
+              error_count: 0,
+              blocked_call_count: 0,
+              human_intervention_count: 0,
+              blocker_rate_percent: 0,
+              human_intervention_rate_percent: 0,
+              trace_id_count: 0,
+              latency_buckets: [],
+              failure_classes: [],
+              cost_by_novel: [],
+              cost_by_agent: [],
+            }),
+        });
+      }
+
+      if (url === "/api/operations") {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ operations: [] }),
+        });
+      }
+
+      settingsCalls += 1;
+
+      if (settingsCalls === 1) {
+        return Promise.resolve({
+          ok: false,
+          status: 503,
+          statusText: "Service Unavailable",
+          text: () => Promise.resolve("settings unavailable"),
+        });
+      }
+
+      return Promise.resolve({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            provider_kind: "mock",
+            base_url: null,
+            model: "mock-three-scenes",
+            api_key_configured: false,
+            allow_local_base_url: false,
+          }),
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<Settings />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "重试" }));
+    expect(await screen.findByText("Provider 设置")).toBeTruthy();
+
+    await act(async () => {
+      rejectAbandonedDiagnostics(new Error("abandoned diagnostics"));
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByText(/abandoned diagnostics/)).toBeNull();
+    expect(screen.queryByText(/诊断不可用/)).toBeNull();
   });
 
   it("shows export errors without hiding recovery controls", async () => {
