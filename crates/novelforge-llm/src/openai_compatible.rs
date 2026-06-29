@@ -1,6 +1,7 @@
 use std::{env, time::Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
+use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::time::{timeout, Duration};
@@ -80,6 +81,42 @@ impl OpenAiCompatibleProvider {
         })
     }
 
+    pub fn prepare_stream_request(&self, request: &LlmRequest) -> Result<PreparedOpenAiRequest> {
+        let base_url = self
+            .config
+            .base_url
+            .as_deref()
+            .context("openai-compatible provider requires base_url")?
+            .trim()
+            .trim_end_matches('/');
+        let model = request
+            .model_override
+            .as_deref()
+            .unwrap_or(self.config.model.as_str());
+
+        let mut body = json!({
+            "model": model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": request.prompt,
+                }
+            ],
+            "temperature": 0.2,
+            "stream": true,
+        });
+        if request.operation == "draft_scenes" {
+            body["response_format"] = json!({ "type": "json_object" });
+        }
+
+        Ok(PreparedOpenAiRequest {
+            url: format!("{base_url}/chat/completions"),
+            body,
+            timeout_ms: request.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS),
+            max_retries: request.max_retries,
+        })
+    }
+
     fn api_key(&self) -> Result<Option<String>> {
         let Some(env_name) = self.config.api_key_env.as_deref() else {
             return Ok(None);
@@ -97,7 +134,13 @@ impl OpenAiCompatibleProvider {
 #[async_trait::async_trait]
 impl LlmProvider for OpenAiCompatibleProvider {
     async fn complete(&self, request: LlmRequest) -> Result<LlmResponse> {
-        let prepared = self.prepare_request(&request)?;
+        self.complete_streaming(request).await
+    }
+}
+
+impl OpenAiCompatibleProvider {
+    pub async fn complete_streaming(&self, request: LlmRequest) -> Result<LlmResponse> {
+        let prepared = self.prepare_stream_request(&request)?;
         let api_key = self.api_key()?;
         let started = Instant::now();
         let mut last_error = None;
@@ -108,19 +151,29 @@ impl LlmProvider for OpenAiCompatibleProvider {
                 builder = builder.bearer_auth(api_key);
             }
 
-            let result = timeout(Duration::from_millis(prepared.timeout_ms), builder.send()).await;
+            let result = timeout(Duration::from_millis(prepared.timeout_ms), async {
+                let response = builder.send().await?;
+                let status = response.status();
+                if !status.is_success() {
+                    let body = response.text().await.unwrap_or_default();
+                    return Ok(Err((status, body)));
+                }
+
+                read_stream_body(response).await.map(Ok)
+            })
+            .await;
             match result {
-                Ok(Ok(response)) if response.status().is_success() => {
-                    let body = response.text().await?;
-                    return parse_chat_completion_response(
+                Ok(Ok(Ok(body))) => {
+                    match parse_chat_completion_stream(
                         &body,
                         started.elapsed().as_millis() as u64,
                         attempt,
-                    );
+                    ) {
+                        Ok(response) => return Ok(response),
+                        Err(error) => last_error = Some(error),
+                    }
                 }
-                Ok(Ok(response)) => {
-                    let status = response.status();
-                    let body = response.text().await.unwrap_or_default();
+                Ok(Ok(Err((status, body)))) => {
                     let is_client_error = status.is_client_error();
                     last_error = Some(anyhow!(
                         "provider HTTP {status}: {}",
@@ -133,10 +186,10 @@ impl LlmProvider for OpenAiCompatibleProvider {
                     }
                 }
                 Ok(Err(error)) => {
-                    last_error = Some(error.into());
+                    last_error = Some(error);
                 }
                 Err(_) => {
-                    last_error = Some(anyhow!("provider request timed out"));
+                    last_error = Some(anyhow!("provider stream timed out"));
                 }
             }
 
@@ -171,6 +224,18 @@ pub fn sanitize_provider_error_body(body: &str) -> String {
         .chars()
         .take(PROVIDER_ERROR_BODY_MAX_CHARS)
         .collect()
+}
+
+async fn read_stream_body(response: reqwest::Response) -> Result<String> {
+    let mut stream = response.bytes_stream();
+    let mut body = Vec::new();
+
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        body.extend_from_slice(&chunk);
+    }
+
+    String::from_utf8(body).context("provider stream returned non-UTF-8 data")
 }
 
 fn redact_secret_tokens(body: &str) -> String {
@@ -215,6 +280,18 @@ struct ChatUsage {
     total_tokens: Option<u32>,
 }
 
+#[derive(Debug, Deserialize)]
+struct ChatCompletionChunk {
+    choices: Option<Vec<ChatChunkChoice>>,
+    usage: Option<ChatUsage>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ChatChunkChoice {
+    delta: Option<Value>,
+    finish_reason: Option<String>,
+}
+
 pub fn parse_chat_completion_response(
     raw: &str,
     latency_ms: u64,
@@ -249,6 +326,117 @@ pub fn parse_chat_completion_response(
         status: LlmCallStatus::Ok,
         provider_error_kind: None,
     })
+}
+
+pub fn parse_chat_completion_stream(
+    raw: &str,
+    latency_ms: u64,
+    retry_count: u8,
+) -> Result<LlmResponse> {
+    let mut text = String::new();
+    let mut finish_reason = None;
+    let mut prompt_tokens = 0;
+    let mut completion_tokens = 0;
+    let mut total_tokens = None;
+
+    for event in raw.split("\n\n") {
+        let mut data_lines = Vec::new();
+        for line in event.lines() {
+            if let Some(data) = line.trim().strip_prefix("data:") {
+                data_lines.push(data.trim());
+            }
+        }
+        if data_lines.is_empty() {
+            continue;
+        }
+        let data = data_lines.join("");
+        let data = data.trim();
+        if data.is_empty() || data == "[DONE]" {
+            continue;
+        }
+
+        let value: Value =
+            serde_json::from_str(data).with_context(|| "malformed provider stream chunk")?;
+        if let Some(error) = value.get("error") {
+            bail!("provider stream error: {}", summarize_provider_error(error));
+        }
+        let chunk: ChatCompletionChunk =
+            serde_json::from_value(value).with_context(|| "malformed provider stream chunk")?;
+
+        if let Some(usage) = chunk.usage {
+            prompt_tokens = usage.prompt_tokens.unwrap_or(prompt_tokens);
+            completion_tokens = usage.completion_tokens.unwrap_or(completion_tokens);
+            total_tokens = usage.total_tokens.or(total_tokens);
+        }
+
+        let Some(choices) = chunk.choices else {
+            continue;
+        };
+        for choice in choices {
+            if let Some(reason) = choice.finish_reason {
+                finish_reason = Some(reason);
+            }
+            if let Some(delta) = choice.delta {
+                append_delta_content(&mut text, &delta);
+            }
+        }
+    }
+
+    if text.is_empty() {
+        bail!("provider stream did not include streamed content");
+    }
+
+    Ok(LlmResponse {
+        text: repair_structured_json(&text),
+        usage: LlmUsage {
+            prompt_tokens,
+            completion_tokens,
+            total_tokens: total_tokens.unwrap_or(prompt_tokens + completion_tokens),
+        },
+        finish_reason: finish_reason.unwrap_or_else(|| "unknown".to_owned()),
+        latency_ms,
+        retry_count,
+        status: LlmCallStatus::Ok,
+        provider_error_kind: None,
+    })
+}
+
+fn append_delta_content(output: &mut String, delta: &Value) {
+    append_content_value(output, delta.get("content"));
+    append_content_value(output, delta.get("text"));
+}
+
+fn summarize_provider_error(error: &Value) -> String {
+    if let Some(message) = error.get("message").and_then(Value::as_str) {
+        return sanitize_provider_error_body(message);
+    }
+    sanitize_provider_error_body(&error.to_string())
+}
+
+fn append_content_value(output: &mut String, value: Option<&Value>) {
+    let Some(value) = value else {
+        return;
+    };
+
+    match value {
+        Value::String(text) => output.push_str(text),
+        Value::Array(parts) => {
+            for part in parts {
+                match part {
+                    Value::String(text) => output.push_str(text),
+                    Value::Object(object) => {
+                        if let Some(Value::String(text)) = object.get("text") {
+                            output.push_str(text);
+                        } else if let Some(Value::String(text)) = object.get("content") {
+                            output.push_str(text);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 pub fn repair_structured_json(content: &str) -> String {
@@ -312,6 +500,280 @@ mod tests {
             prepared.body["messages"][0]["content"],
             "Draft three scenes."
         );
+    }
+
+    #[test]
+    fn prepare_stream_request_sets_stream_true_without_json_response_format() {
+        let provider = OpenAiCompatibleProvider::new(ProviderConfig {
+            provider_kind: "openai_compatible".to_owned(),
+            base_url: Some("https://api.example.com/v1/".to_owned()),
+            model: "default-model".to_owned(),
+            api_key_env: Some("NOVELFORGE_TEST_KEY".to_owned()),
+            allow_local_base_url: false,
+        })
+        .unwrap();
+        let request = LlmRequest::new("draft_chapter", "写一章玄幻小说。")
+            .with_model("writer-model")
+            .with_timeout_ms(90_000)
+            .with_max_retries(1);
+
+        let prepared = provider.prepare_stream_request(&request).unwrap();
+
+        assert_eq!(prepared.url, "https://api.example.com/v1/chat/completions");
+        assert_eq!(prepared.timeout_ms, 90_000);
+        assert_eq!(prepared.max_retries, 1);
+        assert_eq!(prepared.body["model"], "writer-model");
+        assert_eq!(prepared.body["stream"], true);
+        assert!(prepared.body.get("stream_options").is_none());
+        assert!(prepared.body.get("response_format").is_none());
+    }
+
+    #[test]
+    fn prepare_stream_request_keeps_json_response_format_for_scene_drafts() {
+        let provider = OpenAiCompatibleProvider::new(ProviderConfig {
+            provider_kind: "openai_compatible".to_owned(),
+            base_url: Some("https://api.example.com/v1/".to_owned()),
+            model: "default-model".to_owned(),
+            api_key_env: None,
+            allow_local_base_url: false,
+        })
+        .unwrap();
+
+        let prepared = provider
+            .prepare_stream_request(&LlmRequest::new("draft_scenes", "Draft scene JSON."))
+            .unwrap();
+
+        assert_eq!(prepared.body["stream"], true);
+        assert_eq!(prepared.body["response_format"]["type"], "json_object");
+    }
+
+    #[test]
+    fn parses_openai_compatible_sse_chunks_from_mainstream_providers() {
+        let response = parse_chat_completion_stream(
+            r#": keep-alive
+
+data: {"choices":[{"delta":{"role":"assistant","reasoning_content":"hidden"},"finish_reason":null}]}
+
+data: {"choices":[{"delta":{"content":"第一段"},"finish_reason":null}]}
+
+data: {"choices":[{"delta":{"reasoning":"skip","content":"，第二段"},"finish_reason":"stop"}]}
+
+data: {"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":22,"total_tokens":33}}
+
+data: [DONE]
+"#,
+            456,
+            2,
+        )
+        .unwrap();
+
+        assert_eq!(response.text, "第一段，第二段");
+        assert_eq!(
+            response.usage,
+            LlmUsage {
+                prompt_tokens: 11,
+                completion_tokens: 22,
+                total_tokens: 33,
+            }
+        );
+        assert_eq!(response.finish_reason, "stop");
+        assert_eq!(response.latency_ms, 456);
+        assert_eq!(response.retry_count, 2);
+        assert_eq!(response.status.as_str(), "ok");
+    }
+
+    #[test]
+    fn parses_string_and_array_delta_content() {
+        let response = parse_chat_completion_stream(
+            r#"data: {"choices":[{"delta":{"content":[{"type":"text","text":"甲"},{"type":"output_text","text":"乙"},{"type":"image_url","image_url":{"url":"ignored"}}]},"finish_reason":null}]}
+
+data: {"choices":[{"delta":{"content":"丙"},"finish_reason":"stop"}]}
+
+data: [DONE]
+"#,
+            10,
+            0,
+        )
+        .unwrap();
+
+        assert_eq!(response.text, "甲乙丙");
+        assert_eq!(response.finish_reason, "stop");
+    }
+
+    #[test]
+    fn parses_multiline_sse_data_event() {
+        let response = parse_chat_completion_stream(
+            r#"data: {"choices":[{"delta":{"content":
+data: "多行"},"finish_reason":"stop"}]}
+
+data: [DONE]
+"#,
+            10,
+            0,
+        )
+        .unwrap();
+
+        assert_eq!(response.text, "多行");
+    }
+
+    #[test]
+    fn errors_on_malformed_data_chunk() {
+        let error = parse_chat_completion_stream(
+            r#"event: completion
+data: not-json
+
+data: [DONE]
+"#,
+            10,
+            0,
+        )
+        .unwrap_err();
+
+        assert!(error
+            .to_string()
+            .contains("malformed provider stream chunk"));
+    }
+
+    #[test]
+    fn errors_on_provider_error_stream_chunk() {
+        let error = parse_chat_completion_stream(
+            r#"data: {"error":{"message":"model overloaded","type":"server_error"}}
+
+data: [DONE]
+"#,
+            10,
+            0,
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().contains("model overloaded"));
+    }
+
+    #[test]
+    fn errors_when_stream_has_no_visible_content() {
+        let error = parse_chat_completion_stream(
+            r#"event: completion
+
+data: {"choices":[{"delta":{"reasoning_content":"hidden"},"finish_reason":"stop"}]}
+
+data: [DONE]
+"#,
+            10,
+            0,
+        )
+        .unwrap_err();
+
+        assert!(error
+            .to_string()
+            .contains("did not include streamed content"));
+    }
+
+    #[tokio::test]
+    async fn complete_streaming_accepts_utf8_split_across_http_chunks() {
+        use axum::{body::Body, http::StatusCode, response::Response, routing::post, Router};
+        use bytes::Bytes;
+        use std::convert::Infallible;
+        use tokio::net::TcpListener;
+
+        async fn stream_response() -> Response {
+            let character = "中".as_bytes();
+            let chunks = vec![
+                Ok::<_, Infallible>(Bytes::from_static(
+                    b"data: {\"choices\":[{\"delta\":{\"content\":\"",
+                )),
+                Ok(Bytes::copy_from_slice(&character[..1])),
+                Ok(Bytes::copy_from_slice(&character[1..])),
+                Ok(Bytes::from_static(b"\"},\"finish_reason\":\"stop\"}]}")),
+                Ok(Bytes::from_static("\n\n".as_bytes())),
+                Ok(Bytes::from_static("data: [DONE]\n\n".as_bytes())),
+            ];
+            Response::builder()
+                .status(StatusCode::OK)
+                .body(Body::from_stream(futures_util::stream::iter(chunks)))
+                .unwrap()
+        }
+
+        let app = Router::new().route("/chat/completions", post(stream_response));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let provider = OpenAiCompatibleProvider::new(ProviderConfig {
+            provider_kind: "openai_compatible".to_owned(),
+            base_url: Some(format!("http://{address}")),
+            model: "test-model".to_owned(),
+            api_key_env: None,
+            allow_local_base_url: true,
+        })
+        .unwrap();
+
+        let response = provider
+            .complete_streaming(LlmRequest::new("draft_chapter", "写中文。"))
+            .await
+            .unwrap();
+
+        assert_eq!(response.text, "中");
+    }
+
+    #[tokio::test]
+    async fn complete_streaming_retries_provider_error_chunks() {
+        use axum::{body::Body, extract::State, response::Response, routing::post, Router};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        use tokio::net::TcpListener;
+
+        #[derive(Clone)]
+        struct TestState {
+            calls: Arc<AtomicUsize>,
+        }
+
+        async fn stream_response(State(state): State<TestState>) -> Response {
+            let call = state.calls.fetch_add(1, Ordering::SeqCst);
+            let body = if call == 0 {
+                r#"data: {"error":{"message":"overloaded","type":"server_error"}}
+
+data: [DONE]
+"#
+            } else {
+                r#"data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}
+
+data: [DONE]
+"#
+            };
+            Response::new(Body::from(body))
+        }
+
+        let state = TestState {
+            calls: Arc::new(AtomicUsize::new(0)),
+        };
+        let app = Router::new()
+            .route("/chat/completions", post(stream_response))
+            .with_state(state.clone());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let provider = OpenAiCompatibleProvider::new(ProviderConfig {
+            provider_kind: "openai_compatible".to_owned(),
+            base_url: Some(format!("http://{address}")),
+            model: "test-model".to_owned(),
+            api_key_env: None,
+            allow_local_base_url: true,
+        })
+        .unwrap();
+
+        let response = provider
+            .complete_streaming(LlmRequest::new("draft_chapter", "写中文。").with_max_retries(1))
+            .await
+            .unwrap();
+
+        assert_eq!(response.text, "ok");
+        assert_eq!(response.retry_count, 1);
+        assert_eq!(state.calls.load(Ordering::SeqCst), 2);
     }
 
     #[test]

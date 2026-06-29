@@ -9,7 +9,10 @@ use novelforge_core::models::{
     AuditSeverity, AuthorIntent, ChapterPromise, CurrentFocus, FinalVerdict, ForgetRisk, GenreId,
     Novel, NovelStatus, OpeningPack, PlotLine, PlotLineKind, PlotLineStatus, Scene, SceneStatus,
 };
-use novelforge_llm::provider::{LlmProvider, LlmRequest, LlmResponse};
+use novelforge_llm::{
+    openai_compatible::repair_structured_json,
+    provider::{LlmProvider, LlmRequest, LlmResponse},
+};
 use time::OffsetDateTime;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -383,8 +386,9 @@ pub async fn run_write_chapter_with_response(
 }
 
 fn build_workflow_result_from_provider_text(text: &str) -> anyhow::Result<WorkflowResult> {
+    let text = repair_structured_json(text);
     let payload: serde_json::Value =
-        serde_json::from_str(text).context("provider returned malformed scene JSON")?;
+        serde_json::from_str(&text).context("provider returned malformed scene JSON")?;
     let scene_1 = scene_text(&payload, "scene_1")?;
     let mut scene_2 = scene_text(&payload, "scene_2")?;
     let scene_3 = scene_text(&payload, "scene_3")?;
@@ -433,6 +437,7 @@ mod tests {
     use std::pin::Pin;
 
     struct MalformedProvider;
+    struct FencedJsonProvider;
 
     impl LlmProvider for MalformedProvider {
         fn complete<'life0, 'async_trait>(
@@ -464,6 +469,42 @@ mod tests {
         }
     }
 
+    impl LlmProvider for FencedJsonProvider {
+        fn complete<'life0, 'async_trait>(
+            &'life0 self,
+            request: LlmRequest,
+        ) -> Pin<Box<dyn Future<Output = anyhow::Result<LlmResponse>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move {
+                assert_eq!(request.operation, "draft_scenes");
+
+                Ok(LlmResponse {
+                    text: r#"```json
+{
+  "scene_1": "Lin Chen studies sword forms in the rain.",
+  "scene_2": "Lin Chen keeps the ember clue private during the duel.",
+  "scene_3": "Lin Chen wins a place in the outer sect."
+}
+```"#
+                        .to_owned(),
+                    usage: LlmUsage {
+                        prompt_tokens: 10,
+                        completion_tokens: 20,
+                        total_tokens: 30,
+                    },
+                    finish_reason: "stop".to_owned(),
+                    latency_ms: 5,
+                    retry_count: 0,
+                    status: LlmCallStatus::Ok,
+                    provider_error_kind: None,
+                })
+            })
+        }
+    }
+
     #[tokio::test]
     async fn mock_write_chapter_produces_three_scenes_with_one_blocker() {
         let provider = MockProvider;
@@ -481,6 +522,17 @@ mod tests {
         let result = run_mock_write_chapter(&provider).await;
 
         assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn write_chapter_accepts_repaired_provider_json_fence() {
+        let provider = FencedJsonProvider;
+        let result = run_mock_write_chapter(&provider)
+            .await
+            .expect("fenced provider JSON should be repaired before workflow parsing");
+
+        assert_eq!(result.accepted_scene_count, 2);
+        assert_eq!(result.blocked_scene_count, 1);
     }
 
     #[test]
