@@ -45,9 +45,25 @@ pub struct CurrentReadModel {
     pub opening_pack: OpeningPack,
     pub plotlines: Vec<PlotLine>,
     pub scenes: Vec<Scene>,
+    #[serde(default)]
+    pub chapter_draft: ChapterDraft,
     pub chapter_promise: ChapterPromise,
     pub latest_verdict: Option<AuditVerdict>,
     pub latest_risk: Option<RiskScore>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub struct ChapterDraft {
+    pub chapter_id: ChapterId,
+    pub chapter_text: String,
+    pub sections: Vec<ChapterDraftSection>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub struct ChapterDraftSection {
+    pub scene_id: SceneId,
+    pub purpose: String,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -372,6 +388,7 @@ pub struct NovelExportResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ExportedChapter {
     pub chapter_id: ChapterId,
+    pub chapter_text: String,
     pub scenes: Vec<Scene>,
 }
 
@@ -435,5 +452,74 @@ mod tests {
         let round_trip: SceneDraftResponse = serde_json::from_value(json).unwrap();
         assert_eq!(round_trip.revision, 2);
         assert_eq!(round_trip.draft_text, "Lin Chen hides the ember clue.");
+    }
+
+    #[test]
+    fn current_read_model_accepts_legacy_json_without_chapter_draft() {
+        let timestamp = time::OffsetDateTime::from_unix_timestamp(0).unwrap();
+        let novel_id = NovelId::new();
+        let chapter_id = ChapterId::new();
+        let plotline_id = PlotLineId::new();
+        let read_model = CurrentReadModel {
+            novel: Novel {
+                id: novel_id,
+                title: "Legacy".to_owned(),
+                genre: GenreId("xuanhuan".to_owned()),
+                status: NovelStatus::Drafting,
+                created_at: timestamp,
+                updated_at: timestamp,
+            },
+            author_intent: AuthorIntent {
+                novel_id,
+                target_reader: "Readers".to_owned(),
+                long_term_promise: "Promise".to_owned(),
+                must_keep: Vec::new(),
+                must_avoid: Vec::new(),
+                tone_preference: Vec::new(),
+            },
+            current_focus: CurrentFocus {
+                novel_id,
+                chapter_start: 1,
+                chapter_end: 1,
+                focus_points: Vec::new(),
+                priority_plotlines: vec![plotline_id],
+                temporary_constraints: Vec::new(),
+            },
+            opening_pack: OpeningPack {
+                novel_id,
+                protagonist_hook: "Hook".to_owned(),
+                core_conflict: "Conflict".to_owned(),
+                power_or_edge: None,
+                first_payoff: "Payoff".to_owned(),
+                long_term_promise: "Promise".to_owned(),
+                taboo_checks: Vec::new(),
+            },
+            plotlines: Vec::new(),
+            scenes: Vec::new(),
+            chapter_draft: ChapterDraft {
+                chapter_id,
+                chapter_text: "legacy text".to_owned(),
+                sections: Vec::new(),
+            },
+            chapter_promise: ChapterPromise {
+                chapter_id,
+                opening_hook: "Open".to_owned(),
+                reader_expectation: "Expect".to_owned(),
+                promised_payoff: Vec::new(),
+                delivered_payoff: Vec::new(),
+                new_reader_debt: Vec::new(),
+                ending_hook: "End".to_owned(),
+                next_chapter_pull: "Next".to_owned(),
+            },
+            latest_verdict: None,
+            latest_risk: None,
+        };
+        let mut json = serde_json::to_value(read_model).unwrap();
+        json.as_object_mut().unwrap().remove("chapter_draft");
+
+        let round_trip: CurrentReadModel = serde_json::from_value(json).unwrap();
+
+        assert!(round_trip.chapter_draft.chapter_text.is_empty());
+        assert!(round_trip.chapter_draft.sections.is_empty());
     }
 }

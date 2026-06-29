@@ -26,6 +26,28 @@ describe("Dashboard", () => {
           Promise.resolve({
             novel: { title: "Ember Ascendant" },
             plotlines: [{ name: "Hidden ember path" }],
+            chapter_draft: {
+              chapter_id: "chapter-1",
+              chapter_text:
+                "Lin Chen bows under the jeers.\n\nThe elder announces the hidden ember secret.\n\nA coal-black page warms beneath the altar.",
+              sections: [
+                {
+                  scene_id: "scene-1",
+                  purpose: "Open pressure",
+                  text: "Lin Chen bows under the jeers.",
+                },
+                {
+                  scene_id: "scene-2",
+                  purpose: "Leak blocker",
+                  text: "The elder announces the hidden ember secret.",
+                },
+                {
+                  scene_id: "scene-3",
+                  purpose: "Private hook",
+                  text: "A coal-black page warms beneath the altar.",
+                },
+              ],
+            },
             scenes: [
               { id: "scene-1", purpose: "Open pressure", status: "drafted" },
               { id: "scene-2", purpose: "Leak blocker", status: "audited" },
@@ -55,6 +77,9 @@ describe("Dashboard", () => {
     expect(screen.getByText("风险")).toBeTruthy();
     expect(await screen.findByText("90")).toBeTruthy();
     expect(screen.getByText("Hidden ember path")).toBeTruthy();
+    expect(await screen.findByText("完整章节正文")).toBeTruthy();
+    expect(screen.getByText(/Lin Chen bows under the jeers/)).toBeTruthy();
+    expect(screen.getByText(/The elder announces the hidden ember secret/)).toBeTruthy();
     expect(screen.getByText("第 1 场")).toBeTruthy();
     expect(screen.getByText("已起草")).toBeTruthy();
     expect(screen.getByText("已审计")).toBeTruthy();

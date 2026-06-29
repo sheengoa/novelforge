@@ -137,6 +137,8 @@ export function Dashboard() {
       icon: FileCheck2,
     },
   ];
+  const chapterText = readModel?.chapter_draft?.chapter_text.trim() ?? "";
+  const chapterCharCount = Array.from(chapterText).length;
   const latestFacts = readModel?.plotlines.map((plotline) => plotline.name).slice(0, 3) ?? [];
   const blockerTitle = fatalFinding
     ? formatCategory(language, fatalFinding.category)
@@ -268,6 +270,29 @@ export function Dashboard() {
               </div>
             ))}
           </div>
+        </div>
+
+        <div className="workbench-panel rounded-lg p-5 sm:p-6">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <p className="text-sm font-medium text-muted-foreground">
+                {t("dashboard.chapterDraft")}
+              </p>
+              <h2 className="mt-2 text-xl font-semibold">{t("dashboard.fullChapterText")}</h2>
+            </div>
+            <div className="inline-flex h-10 items-center gap-2 rounded-full border border-border bg-surface-raised px-3 text-sm font-semibold text-muted-foreground">
+              {t("dashboard.characterCount", { count: chapterCharCount })}
+            </div>
+          </div>
+          {chapterText ? (
+            <div className="mt-5 max-h-80 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-surface-raised p-4 text-sm leading-7 text-foreground">
+              {chapterText}
+            </div>
+          ) : (
+            <p className="mt-5 rounded-md border border-border bg-surface-raised p-4 text-sm leading-6 text-muted-foreground">
+              {readModel ? t("dashboard.noChapterDraft") : t("dashboard.waitingReadModel")}
+            </p>
+          )}
         </div>
 
         <div className="workbench-panel rounded-lg p-5 sm:p-6">

@@ -20,6 +20,8 @@ use sqlx::SqlitePool;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::workflow::build_chapter_draft;
+
 pub async fn create_novel(
     pool: &SqlitePool,
     request: CreateNovelRequest,
@@ -71,6 +73,22 @@ fn build_initial_read_model(
 ) -> CurrentReadModel {
     let chapter_id = ChapterId::new();
     let plotline_id = PlotLineId::new();
+    let scenes: Vec<Scene> = (1..=3)
+        .map(|index| Scene {
+            id: SceneId::new(),
+            novel_id,
+            chapter_id,
+            plotline_id,
+            pov_character_id: None,
+            purpose: format!("Draft opening scene {index} for {title}."),
+            conflict_intensity: 5,
+            target_words_min: 2300,
+            target_words_max: 2700,
+            status: SceneStatus::Planned,
+            draft: None,
+        })
+        .collect();
+    let chapter_draft = build_chapter_draft(chapter_id, &scenes);
 
     CurrentReadModel {
         novel: Novel {
@@ -119,21 +137,8 @@ fn build_initial_read_model(
             last_progressed_chapter: None,
             reader_forget_risk: ForgetRisk::Low,
         }],
-        scenes: (1..=3)
-            .map(|index| Scene {
-                id: SceneId::new(),
-                novel_id,
-                chapter_id,
-                plotline_id,
-                pov_character_id: None,
-                purpose: format!("Draft opening scene {index} for {title}."),
-                conflict_intensity: 5,
-                target_words_min: 2300,
-                target_words_max: 2700,
-                status: SceneStatus::Planned,
-                draft: None,
-            })
-            .collect(),
+        scenes,
+        chapter_draft,
         chapter_promise: ChapterPromise {
             chapter_id,
             opening_hook: "Define the opening hook before drafting.".to_owned(),
@@ -153,14 +158,19 @@ pub async fn load_read_model(
     pool: &SqlitePool,
     novel_id: NovelId,
 ) -> Result<Option<CurrentReadModel>> {
-    load_current_read_model(pool, novel_id).await
+    Ok(load_current_read_model(pool, novel_id)
+        .await?
+        .map(hydrate_read_model))
 }
 
 pub async fn export_novel(
     pool: &SqlitePool,
     novel_id: NovelId,
 ) -> Result<Option<NovelExportResponse>> {
-    let Some(read_model) = load_current_read_model(pool, novel_id).await? else {
+    let Some(read_model) = load_current_read_model(pool, novel_id)
+        .await?
+        .map(hydrate_read_model)
+    else {
         return Ok(None);
     };
 
@@ -179,7 +189,11 @@ pub async fn export_novel(
         title: read_model.novel.title,
         chapters: chapters_by_id
             .into_values()
-            .map(|(chapter_id, scenes)| ExportedChapter { chapter_id, scenes })
+            .map(|(chapter_id, scenes)| ExportedChapter {
+                chapter_text: build_chapter_draft(chapter_id, &scenes).chapter_text,
+                chapter_id,
+                scenes,
+            })
             .collect(),
         audit_records: read_model.latest_verdict.into_iter().collect(),
         plotlines: read_model.plotlines,
@@ -188,6 +202,12 @@ pub async fn export_novel(
     record_export_manifest(pool, novel_id, &export).await?;
 
     Ok(Some(export))
+}
+
+fn hydrate_read_model(mut read_model: CurrentReadModel) -> CurrentReadModel {
+    read_model.chapter_draft =
+        build_chapter_draft(read_model.chapter_promise.chapter_id, &read_model.scenes);
+    read_model
 }
 
 async fn record_export_manifest(
@@ -272,6 +292,8 @@ mod tests {
             let draft = scene.draft.as_deref().unwrap_or_default();
             !scene.purpose.contains("hidden ember") && !draft.contains("Lin Chen")
         }));
+        assert!(read_model.chapter_draft.chapter_text.is_empty());
+        assert_eq!(read_model.chapter_draft.sections.len(), 3);
         assert!(read_model.latest_verdict.is_none());
     }
 
@@ -299,6 +321,7 @@ mod tests {
         assert_eq!(exported.title, "Ash Crown");
         assert!(!exported.chapters.is_empty());
         assert!(!exported.chapters[0].scenes.is_empty());
+        assert!(exported.chapters[0].chapter_text.is_empty());
         assert!(exported.audit_records.is_empty());
         assert!(!exported.plotlines.is_empty());
 

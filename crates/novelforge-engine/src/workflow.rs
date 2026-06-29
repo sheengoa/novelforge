@@ -3,7 +3,7 @@ use crate::auditor::audit_scene;
 use crate::fixtures::{LONG_TERM_PROMISE, TARGET_READER, XUANHUAN_TITLE};
 use crate::risk::calculate_risk;
 use anyhow::{anyhow, bail, Context};
-use novelforge_core::api::CurrentReadModel;
+use novelforge_core::api::{ChapterDraft, ChapterDraftSection, CurrentReadModel};
 use novelforge_core::ids::{AuditVerdictId, ChapterId, JobId, NovelId, PlotLineId, SceneId};
 use novelforge_core::models::{
     AuditSeverity, AuthorIntent, ChapterPromise, CurrentFocus, FinalVerdict, ForgetRisk, GenreId,
@@ -60,6 +60,54 @@ pub fn build_demo_read_model() -> CurrentReadModel {
         .iter()
         .any(|finding| finding.severity == AuditSeverity::Fatal);
     let latest_risk = calculate_risk(has_fatal, false);
+    let scenes = vec![
+        Scene {
+            id: scene_1_id,
+            novel_id,
+            chapter_id,
+            plotline_id,
+            pov_character_id: None,
+            purpose: "Open on Lin Chen's public humiliation before the sect trial.".to_owned(),
+            conflict_intensity: 6,
+            target_words_min: 2300,
+            target_words_max: 2700,
+            status: SceneStatus::Drafted,
+            draft: Some(
+                "Lin Chen bows under the jeers of outer disciples and hides the ember pulse in his sleeve."
+                    .to_owned(),
+            ),
+        },
+        Scene {
+            id: scene_2_id,
+            novel_id,
+            chapter_id,
+            plotline_id,
+            pov_character_id: None,
+            purpose: "Stress test the hidden ember secrecy rule during the sect trial.".to_owned(),
+            conflict_intensity: 9,
+            target_words_min: 2300,
+            target_words_max: 2700,
+            status: SceneStatus::Audited,
+            draft: Some(scene_2_draft),
+        },
+        Scene {
+            id: scene_3_id,
+            novel_id,
+            chapter_id,
+            plotline_id,
+            pov_character_id: None,
+            purpose: "End with a private hook toward the forbidden ember manual.".to_owned(),
+            conflict_intensity: 7,
+            target_words_min: 2300,
+            target_words_max: 2600,
+            status: SceneStatus::Planned,
+            draft: Some(
+                "A coal-black page warms only when Lin Chen is alone beneath the broken altar."
+                    .to_owned(),
+            ),
+        },
+    ];
+    let chapter_draft = build_chapter_draft(chapter_id, &scenes);
 
     CurrentReadModel {
         novel: Novel {
@@ -132,54 +180,8 @@ pub fn build_demo_read_model() -> CurrentReadModel {
             last_progressed_chapter: Some(1),
             reader_forget_risk: ForgetRisk::Low,
         }],
-        scenes: vec![
-            Scene {
-                id: scene_1_id,
-                novel_id,
-                chapter_id,
-                plotline_id,
-                pov_character_id: None,
-                purpose: "Open on Lin Chen's public humiliation before the sect trial.".to_owned(),
-                conflict_intensity: 6,
-                target_words_min: 2300,
-                target_words_max: 2700,
-                status: SceneStatus::Drafted,
-                draft: Some(
-                    "Lin Chen bows under the jeers of outer disciples and hides the ember pulse in his sleeve."
-                        .to_owned(),
-                ),
-            },
-            Scene {
-                id: scene_2_id,
-                novel_id,
-                chapter_id,
-                plotline_id,
-                pov_character_id: None,
-                purpose: "Stress test the hidden ember secrecy rule during the sect trial."
-                    .to_owned(),
-                conflict_intensity: 9,
-                target_words_min: 2300,
-                target_words_max: 2700,
-                status: SceneStatus::Audited,
-                draft: Some(scene_2_draft),
-            },
-            Scene {
-                id: scene_3_id,
-                novel_id,
-                chapter_id,
-                plotline_id,
-                pov_character_id: None,
-                purpose: "End with a private hook toward the forbidden ember manual.".to_owned(),
-                conflict_intensity: 7,
-                target_words_min: 2300,
-                target_words_max: 2600,
-                status: SceneStatus::Planned,
-                draft: Some(
-                    "A coal-black page warms only when Lin Chen is alone beneath the broken altar."
-                        .to_owned(),
-                ),
-            },
-        ],
+        scenes,
+        chapter_draft,
         chapter_promise: ChapterPromise {
             chapter_id,
             opening_hook:
@@ -237,9 +239,26 @@ pub fn run_submitted_write_chapter(
             accepted_scene_count += 1;
         }
 
-        upsert_submitted_scene(&mut read_model, scene_id, submission.text, blocked);
+        let chapter_id = read_model.chapter_promise.chapter_id;
+        let plotline_id = read_model
+            .current_focus
+            .priority_plotlines
+            .first()
+            .copied()
+            .unwrap_or_else(fixed_demo_plotline_id);
+        upsert_submitted_scene(
+            &mut read_model,
+            scene_id,
+            chapter_id,
+            plotline_id,
+            submission.text,
+            blocked,
+        );
         findings.push(finding);
     }
+
+    read_model.chapter_draft =
+        build_chapter_draft(read_model.chapter_promise.chapter_id, &read_model.scenes);
 
     let verdict = arbitrate(findings);
     let has_fatal = verdict
@@ -257,9 +276,40 @@ pub fn run_submitted_write_chapter(
     })
 }
 
+pub fn build_chapter_draft(chapter_id: ChapterId, scenes: &[Scene]) -> ChapterDraft {
+    let sections: Vec<ChapterDraftSection> = scenes
+        .iter()
+        .map(|scene| ChapterDraftSection {
+            scene_id: scene.id,
+            purpose: scene.purpose.clone(),
+            text: scene.draft.clone().unwrap_or_default(),
+        })
+        .collect();
+    let chapter_text = sections
+        .iter()
+        .filter_map(|section| {
+            let text = section.text.trim();
+            if text.is_empty() {
+                None
+            } else {
+                Some(text)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+
+    ChapterDraft {
+        chapter_id,
+        chapter_text,
+        sections,
+    }
+}
+
 fn upsert_submitted_scene(
     read_model: &mut CurrentReadModel,
     scene_id: SceneId,
+    chapter_id: ChapterId,
+    plotline_id: PlotLineId,
     text: String,
     blocked: bool,
 ) {
@@ -282,8 +332,8 @@ fn upsert_submitted_scene(
     read_model.scenes.push(Scene {
         id: scene_id,
         novel_id: read_model.novel.id,
-        chapter_id: fixed_demo_chapter_id(),
-        plotline_id: fixed_demo_plotline_id(),
+        chapter_id,
+        plotline_id,
         pov_character_id: None,
         purpose: "Submitted scene draft".to_owned(),
         conflict_intensity: 5,
@@ -623,6 +673,36 @@ mod tests {
     }
 
     #[test]
+    fn submitted_generated_scene_uses_current_chapter_and_updates_chapter_text() {
+        let text = "A new chapter section joins the current chapter draft.".to_owned();
+        let result = run_submitted_write_chapter(
+            vec![SubmittedSceneDraft {
+                scene_id: None,
+                text: text.clone(),
+            }],
+            None,
+        )
+        .expect("submitted chapter workflow should accept generated scene id");
+
+        let scene = result
+            .read_model
+            .scenes
+            .iter()
+            .find(|scene| scene.draft.as_deref() == Some(text.as_str()))
+            .expect("generated submitted scene should be appended");
+
+        assert_eq!(
+            scene.chapter_id,
+            result.read_model.chapter_promise.chapter_id
+        );
+        assert_eq!(
+            result.read_model.chapter_draft.chapter_id,
+            result.read_model.chapter_promise.chapter_id
+        );
+        assert!(result.read_model.chapter_draft.chapter_text.contains(&text));
+    }
+
+    #[test]
     fn demo_read_model_serializes_deterministically() {
         let first = serde_json::to_value(build_demo_read_model())
             .expect("first read model should serialize");
@@ -630,6 +710,25 @@ mod tests {
             .expect("second read model should serialize");
 
         assert_eq!(first, second);
+    }
+
+    #[test]
+    fn demo_read_model_exposes_full_chapter_text_from_scene_sections() {
+        let read_model = build_demo_read_model();
+
+        assert_eq!(read_model.chapter_draft.sections.len(), 3);
+        assert!(read_model
+            .chapter_draft
+            .chapter_text
+            .contains("Lin Chen bows under the jeers"));
+        assert!(read_model
+            .chapter_draft
+            .chapter_text
+            .contains("The elder announces the hidden ember secret"));
+        assert!(read_model
+            .chapter_draft
+            .chapter_text
+            .contains("A coal-black page warms"));
     }
 
     #[test]

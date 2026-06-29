@@ -29,8 +29,8 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::workflow::{
-    build_demo_read_model, run_submitted_write_chapter, run_write_chapter_with_response,
-    SubmittedSceneDraft, SubmittedWorkflowResult, WorkflowResult,
+    build_chapter_draft, build_demo_read_model, run_submitted_write_chapter,
+    run_write_chapter_with_response, SubmittedSceneDraft, SubmittedWorkflowResult, WorkflowResult,
 };
 
 pub const READ_MODEL_PROJECTION: &str = "read_model_current";
@@ -656,7 +656,7 @@ pub fn project_demo_read_model(events: &[EventEnvelope]) -> Result<CurrentReadMo
     let mut opening_pack = None;
     let mut plotlines = Vec::new();
     let mut scenes = Vec::new();
-    let mut chapter_promise = None;
+    let mut chapter_promise: Option<novelforge_core::models::ChapterPromise> = None;
     let mut latest_verdict = None;
     let mut latest_risk = None;
 
@@ -707,6 +707,9 @@ pub fn project_demo_read_model(events: &[EventEnvelope]) -> Result<CurrentReadMo
 
     scenes.sort_by_key(|scene| scene.id.0);
     plotlines.sort_by_key(|plotline| plotline.priority);
+    let chapter_promise =
+        chapter_promise.ok_or_else(|| anyhow!("projection missing ChapterPromiseCreated event"))?;
+    let chapter_draft = build_chapter_draft(chapter_promise.chapter_id, &scenes);
 
     Ok(CurrentReadModel {
         novel: novel.ok_or_else(|| anyhow!("projection missing NovelCreated event"))?,
@@ -718,8 +721,8 @@ pub fn project_demo_read_model(events: &[EventEnvelope]) -> Result<CurrentReadMo
             .ok_or_else(|| anyhow!("projection missing OpeningPackCreated event"))?,
         plotlines,
         scenes,
-        chapter_promise: chapter_promise
-            .ok_or_else(|| anyhow!("projection missing ChapterPromiseCreated event"))?,
+        chapter_draft,
+        chapter_promise,
         latest_verdict,
         latest_risk,
     })

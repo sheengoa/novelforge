@@ -190,7 +190,16 @@ export type RecoveryActionResponse = {
 export type NovelExportResponse = {
   novel_id: string;
   title: string;
-  chapters: unknown[];
+  chapters: Array<{
+    chapter_id: string;
+    chapter_text: string;
+    scenes: Array<{
+      id: string;
+      purpose: string;
+      status: string;
+      draft?: string | null;
+    }>;
+  }>;
   audit_records: unknown[];
   plotlines: unknown[];
 };
@@ -198,6 +207,15 @@ export type NovelExportResponse = {
 export type CurrentReadModel = {
   novel: {
     title: string;
+  };
+  chapter_draft?: {
+    chapter_id: string;
+    chapter_text: string;
+    sections: Array<{
+      scene_id: string;
+      purpose: string;
+      text: string;
+    }>;
   };
   plotlines: Array<{
     name: string;
