@@ -47,6 +47,27 @@ describe("App job stream", () => {
     });
   });
 
+  it("appends provider text delta events to session state", async () => {
+    useSessionStore.setState({ currentTaskId: "job-123", websocketStatus: "idle" });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(mockedConnectJobEvents).toHaveBeenCalled();
+    });
+
+    const onEvent = mockedConnectJobEvents.mock.calls[0][1];
+    onEvent({
+      kind: "provider_text_delta",
+      job_id: "job-123",
+      operation: "draft_chapter",
+      sequence: 1,
+      delta: "正文",
+    });
+
+    expect(useSessionStore.getState().liveGeneratedText).toBe("正文");
+  });
+
   it("shows a new novel entry when no novels are loaded", async () => {
     vi.stubGlobal(
       "fetch",

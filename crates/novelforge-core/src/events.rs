@@ -65,4 +65,7 @@ pub enum WorkflowEventType {
     CandidateArtifactRejected,
     CandidateArtifactAccepted,
     ProjectionUpdated,
+    ProviderTextDelta,
+    ProviderTextCompleted,
+    ProviderTextFailed,
 }

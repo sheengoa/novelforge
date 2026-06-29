@@ -54,4 +54,16 @@ describe("sessionStore persistence", () => {
       language: "zh",
     });
   });
+
+  it("appends live generated text by increasing sequence", async () => {
+    const { useSessionStore } = await importSessionStore();
+
+    useSessionStore.getState().resetLiveGeneration("job-1");
+    useSessionStore.getState().appendLiveGeneratedText("job-1", 1, "甲");
+    useSessionStore.getState().appendLiveGeneratedText("job-1", 1, "重复");
+    useSessionStore.getState().appendLiveGeneratedText("job-1", 2, "乙");
+
+    expect(useSessionStore.getState().liveGeneratedText).toBe("甲乙");
+    expect(useSessionStore.getState().liveGenerationSequence).toBe(2);
+  });
 });

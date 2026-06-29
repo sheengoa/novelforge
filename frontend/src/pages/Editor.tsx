@@ -17,6 +17,7 @@ import {
   recoverDraftConflict,
   retryJob,
   saveSceneDraft,
+  startGeneratePreview,
   startWriteChapter,
 } from "../api/client";
 import { formatSaveState, formatStatus, useI18n, type TranslationKey } from "../i18n";
@@ -39,10 +40,14 @@ export function Editor() {
   const markSaved = useEditorStore((state) => state.markSaved);
   const currentNovelId = useSessionStore((state) => state.currentNovelId);
   const currentTaskId = useSessionStore((state) => state.currentTaskId);
+  const liveGeneratedText = useSessionStore((state) => state.liveGeneratedText);
+  const liveGenerationStatus = useSessionStore((state) => state.liveGenerationStatus);
+  const liveGenerationError = useSessionStore((state) => state.liveGenerationError);
   const setCurrentPage = useSessionStore((state) => state.setCurrentPage);
   const setCurrentTaskId = useSessionStore((state) => state.setCurrentTaskId);
   const setJobCounts = useSessionStore((state) => state.setJobCounts);
   const setCurrentJobStep = useSessionStore((state) => state.setCurrentJobStep);
+  const resetLiveGeneration = useSessionStore((state) => state.resetLiveGeneration);
   const setRiskState = useSessionStore((state) => state.setRiskState);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitRecoveryHint, setSubmitRecoveryHint] = useState<string | null>(null);
@@ -52,6 +57,7 @@ export function Editor() {
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [draftRevision, setDraftRevision] = useState<number | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isGeneratingPreview, setIsGeneratingPreview] = useState(false);
   const currentChapter = t(currentChapterKey);
   const currentScene = t(currentSceneTitleKey);
 
@@ -156,6 +162,38 @@ export function Editor() {
     }
   }
 
+  async function handleGeneratePreview() {
+    if (!currentNovelId) {
+      setSubmitError(t("editor.selectNovelFirst"));
+      return;
+    }
+
+    setSubmitError(null);
+    setSubmitRecoveryHint(null);
+    setIsGeneratingPreview(true);
+
+    try {
+      const result = await startGeneratePreview({
+        prompt: draft.trim() || `${currentChapter} ${currentScene}`,
+        operation: "draft_chapter",
+        novel_id: currentNovelId,
+      });
+      resetLiveGeneration(result.job_id);
+      setCurrentTaskId(result.job_id);
+      setCurrentJobStep("provider_generation_started");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      setSubmitError(
+        message
+          ? t("editor.startJobUnavailableWithMessage", { message })
+          : t("editor.startJobUnavailable"),
+      );
+      setSubmitRecoveryHint(t(recoveryHintKeyForSubmitError(message)));
+    } finally {
+      setIsGeneratingPreview(false);
+    }
+  }
+
   async function handleReloadScene() {
     if (!currentNovelId) {
       return;
@@ -251,6 +289,15 @@ export function Editor() {
           >
             <SendHorizonal aria-hidden="true" className="h-4 w-4" />
             {isSubmitting ? t("editor.submitting") : t("editor.submitChapter")}
+          </button>
+          <button
+            type="button"
+            onClick={handleGeneratePreview}
+            disabled={isGeneratingPreview || !currentNovelId}
+            className="focus-ring inline-flex h-11 items-center justify-center gap-2 rounded-md border border-border bg-surface px-4 text-sm font-semibold transition hover:bg-surface-raised disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <FilePenLine aria-hidden="true" className="h-4 w-4" />
+            {isGeneratingPreview ? t("editor.generatingPreview") : t("editor.generatePreview")}
           </button>
           <button
             type="button"
@@ -368,6 +415,20 @@ export function Editor() {
             onChange={(event) => setDraft(event.target.value)}
             className="focus-ring mt-3 min-h-80 w-full resize-y rounded-md border border-border bg-background p-4 text-base leading-7 text-foreground"
           />
+          <div className="mt-5 rounded-md border border-border bg-surface-raised p-4">
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="text-sm font-semibold">{t("editor.livePreview")}</h3>
+              <span className="text-xs font-semibold text-muted-foreground">
+                {liveGenerationStatus}
+              </span>
+            </div>
+            <div className="mt-3 max-h-72 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-background p-3 text-sm leading-6">
+              {liveGeneratedText || t("editor.livePreviewEmpty")}
+            </div>
+            {liveGenerationError ? (
+              <p className="mt-3 text-sm font-semibold text-blocker">{liveGenerationError}</p>
+            ) : null}
+          </div>
         </div>
 
         <div className="flex flex-col gap-4">

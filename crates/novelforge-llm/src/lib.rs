@@ -1,7 +1,12 @@
+pub mod anthropic_messages;
+pub mod azure_openai_chat_completions;
 pub mod config;
+pub mod gemini_generate_content;
 pub mod mock;
+pub mod ollama_chat;
 pub mod openai_compatible;
 pub mod provider;
+pub mod stream_utils;
 
 #[cfg(test)]
 mod tests {

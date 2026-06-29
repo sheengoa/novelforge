@@ -13,6 +13,16 @@ export type StartWriteChapterResponse = {
   blocked_scene_count: number;
 };
 
+export type GeneratePreviewRequest = {
+  prompt: string;
+  operation?: string;
+  novel_id?: string | null;
+};
+
+export type GeneratePreviewResponse = {
+  job_id: string;
+};
+
 export type JobStatusResponse = {
   queue_job_id: string;
   status: string;
@@ -377,6 +387,22 @@ export async function startWriteChapter(
   }
 
   return response.json() as Promise<StartWriteChapterResponse>;
+}
+
+export async function startGeneratePreview(
+  request: GeneratePreviewRequest,
+): Promise<GeneratePreviewResponse> {
+  const response = await fetch("/api/jobs/generate-preview", {
+    method: "POST",
+    headers: apiHeaders(true),
+    body: JSON.stringify(request),
+  });
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to start provider generation preview");
+  }
+
+  return response.json() as Promise<GeneratePreviewResponse>;
 }
 
 export async function cancelJob(queueJobId: string): Promise<JobStatusResponse> {

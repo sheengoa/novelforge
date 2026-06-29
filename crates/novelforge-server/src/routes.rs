@@ -5,12 +5,13 @@ use axum::{
     Json,
 };
 use novelforge_core::api::{
-    CreateNovelRequest, CurrentReadModel, JobRequest, JobResponse, JobStatusResponse,
-    ListNovelsResponse, ProviderHealthResponse, ProviderSettingsRequest,
-    QualityConfirmationRequest, QualityConfirmationResponse, RecoveryActionResponse,
-    SaveSceneDraftRequest, SceneDraftResponse, SettingsResponse, StartWriteChapterRequest,
-    ValidationError,
+    CreateNovelRequest, CurrentReadModel, GeneratePreviewRequest, GeneratePreviewResponse,
+    JobRequest, JobResponse, JobStatusResponse, ListNovelsResponse, ProviderHealthResponse,
+    ProviderSettingsRequest, QualityConfirmationRequest, QualityConfirmationResponse,
+    RecoveryActionResponse, SaveSceneDraftRequest, SceneDraftResponse, SettingsResponse,
+    StartWriteChapterRequest, ValidationError,
 };
+use novelforge_core::events::WorkflowEventType;
 use novelforge_core::ids::{JobId, NovelId, SceneId};
 use novelforge_core::models::{AuditSeverity, FinalVerdict, RiskAction};
 use novelforge_engine::{
@@ -23,10 +24,18 @@ use novelforge_engine::{
     workflow::{SubmittedSceneDraft, WorkflowResult},
 };
 use novelforge_llm::{
-    config::ProviderConfig, mock::MockProvider, openai_compatible::OpenAiCompatibleProvider,
+    anthropic_messages::AnthropicMessagesProvider,
+    azure_openai_chat_completions::AzureOpenAiChatCompletionsProvider,
+    config::ProviderConfig,
+    gemini_generate_content::GeminiGenerateContentProvider,
+    mock::MockProvider,
+    ollama_chat::OllamaChatProvider,
+    openai_compatible::OpenAiCompatibleProvider,
+    provider::{LlmProvider, LlmStreamEvent, LlmStreamSink},
 };
 use serde::Serialize;
 use sqlx::SqlitePool;
+use std::{future::Future, pin::Pin};
 use uuid::Uuid;
 
 use crate::app::AppState;
@@ -218,6 +227,268 @@ pub async fn create_queue_job(
     }
 }
 
+pub async fn generate_preview(
+    State(state): State<AppState>,
+    ExtractJson(request): ExtractJson<GeneratePreviewRequest>,
+) -> Response {
+    if let Err(error) = request.validate() {
+        return validation_error(error);
+    }
+
+    let job_id = JobId::new();
+    let novel_id = request.novel_id.unwrap_or_else(NovelId::new);
+    let operation = request
+        .operation
+        .clone()
+        .unwrap_or_else(|| "draft_chapter".to_owned());
+    if let Err(error) = novelforge_store::jobs::create_job_if_absent(
+        &state.pool,
+        job_id,
+        novel_id,
+        novelforge_store::jobs::JobStatus::Running,
+        &serde_json::json!({
+            "workflow": "provider_generate_preview",
+            "operation": operation,
+        }),
+    )
+    .await
+    {
+        tracing::error!(error = %error, "failed to create preview job");
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorResponse {
+                error: "preview_job_create_failed",
+            }),
+        )
+            .into_response();
+    }
+
+    let pool = state.pool.clone();
+    let prompt = request.prompt;
+    tokio::spawn(async move {
+        if let Err(error) =
+            run_generate_preview_job(pool, job_id, novel_id, operation, prompt).await
+        {
+            tracing::error!(error = %error, "preview generation failed");
+        }
+    });
+
+    (
+        StatusCode::CREATED,
+        Json(GeneratePreviewResponse { job_id }),
+    )
+        .into_response()
+}
+
+async fn run_generate_preview_job(
+    pool: SqlitePool,
+    job_id: JobId,
+    novel_id: NovelId,
+    operation: String,
+    prompt: String,
+) -> anyhow::Result<()> {
+    let job_key = job_id.0;
+    novelforge_store::jobs::record_workflow_event_if_absent(
+        &pool,
+        &format!("{job_key}:preview-started"),
+        novel_id,
+        job_id,
+        WorkflowEventType::JobStarted,
+        &serde_json::json!({ "job_id": job_id, "step": "provider_generation_started" }),
+    )
+    .await?;
+
+    let settings = novelforge_store::settings::load_provider_settings(&pool)
+        .await?
+        .unwrap_or_else(default_provider_settings);
+    let provider = if settings.provider_kind == "mock" {
+        None
+    } else {
+        match build_provider_from_settings(settings) {
+            Ok(provider) => Some(provider),
+            Err(error) => {
+                record_preview_failed_event(&pool, job_id, novel_id, &operation, error.to_string())
+                    .await?;
+                return Ok(());
+            }
+        }
+    };
+
+    let mut sink = PreviewEventSink::new(pool.clone(), job_id, novel_id, operation.clone());
+    let stream_result = if let Some(provider) = provider {
+        provider
+            .stream_complete_into(
+                novelforge_llm::provider::LlmRequest::new(operation.clone(), prompt),
+                &mut sink,
+            )
+            .await
+    } else {
+        MockProvider
+            .stream_complete_into(
+                novelforge_llm::provider::LlmRequest::new("draft_scenes", "Draft preview."),
+                &mut sink,
+            )
+            .await
+    };
+
+    if let Err(error) = stream_result {
+        record_preview_failed_event(&pool, job_id, novel_id, &operation, error.to_string()).await?;
+        novelforge_store::jobs::update_job_status(
+            &pool,
+            job_id,
+            novelforge_store::jobs::JobStatus::Failed,
+        )
+        .await?;
+        return Ok(());
+    }
+
+    if !sink.provider_failed {
+        novelforge_store::jobs::record_workflow_event_if_absent(
+            &pool,
+            &format!("{job_key}:preview-job-completed"),
+            novel_id,
+            job_id,
+            WorkflowEventType::JobCompleted,
+            &serde_json::json!({ "job_id": job_id }),
+        )
+        .await?;
+        novelforge_store::jobs::update_job_status(
+            &pool,
+            job_id,
+            novelforge_store::jobs::JobStatus::Completed,
+        )
+        .await?;
+    } else {
+        novelforge_store::jobs::update_job_status(
+            &pool,
+            job_id,
+            novelforge_store::jobs::JobStatus::Failed,
+        )
+        .await?;
+    }
+
+    Ok(())
+}
+
+struct PreviewEventSink {
+    pool: SqlitePool,
+    job_id: JobId,
+    novel_id: NovelId,
+    operation: String,
+    sequence: u64,
+    full_text: String,
+    provider_failed: bool,
+}
+
+impl PreviewEventSink {
+    fn new(pool: SqlitePool, job_id: JobId, novel_id: NovelId, operation: String) -> Self {
+        Self {
+            pool,
+            job_id,
+            novel_id,
+            operation,
+            sequence: 0,
+            full_text: String::new(),
+            provider_failed: false,
+        }
+    }
+}
+
+impl LlmStreamSink for PreviewEventSink {
+    fn push<'a>(
+        &'a mut self,
+        event: LlmStreamEvent,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + 'a>> {
+        Box::pin(async move {
+            let job_key = self.job_id.0;
+            match event {
+                LlmStreamEvent::TextDelta(delta) => {
+                    self.sequence += 1;
+                    self.full_text.push_str(&delta);
+                    novelforge_store::jobs::record_workflow_event_if_absent(
+                        &self.pool,
+                        &format!(
+                            "{job_key}:preview-delta-{sequence:08}",
+                            sequence = self.sequence
+                        ),
+                        self.novel_id,
+                        self.job_id,
+                        WorkflowEventType::ProviderTextDelta,
+                        &serde_json::json!({
+                            "job_id": self.job_id,
+                            "operation": self.operation,
+                            "sequence": self.sequence,
+                            "delta": delta,
+                        }),
+                    )
+                    .await?;
+                }
+                LlmStreamEvent::Finished { finish_reason } => {
+                    novelforge_store::jobs::record_workflow_event_if_absent(
+                        &self.pool,
+                        &format!("{job_key}:preview-completed"),
+                        self.novel_id,
+                        self.job_id,
+                        WorkflowEventType::ProviderTextCompleted,
+                        &serde_json::json!({
+                            "job_id": self.job_id,
+                            "operation": self.operation,
+                            "text": self.full_text,
+                            "finish_reason": finish_reason,
+                        }),
+                    )
+                    .await?;
+                }
+                LlmStreamEvent::ProviderError { message } => {
+                    self.provider_failed = true;
+                    record_preview_failed_event(
+                        &self.pool,
+                        self.job_id,
+                        self.novel_id,
+                        &self.operation,
+                        message,
+                    )
+                    .await?;
+                }
+                LlmStreamEvent::Usage(_) => {}
+            }
+
+            Ok(())
+        })
+    }
+}
+
+async fn record_preview_failed_event(
+    pool: &SqlitePool,
+    job_id: JobId,
+    novel_id: NovelId,
+    operation: &str,
+    message: String,
+) -> anyhow::Result<()> {
+    let job_key = job_id.0;
+    novelforge_store::jobs::record_workflow_event_if_absent(
+        pool,
+        &format!("{job_key}:preview-failed"),
+        novel_id,
+        job_id,
+        WorkflowEventType::ProviderTextFailed,
+        &serde_json::json!({
+            "job_id": job_id,
+            "operation": operation,
+            "message": message,
+        }),
+    )
+    .await?;
+    novelforge_store::jobs::update_job_status(
+        pool,
+        job_id,
+        novelforge_store::jobs::JobStatus::Failed,
+    )
+    .await?;
+
+    Ok(())
+}
+
 pub async fn get_queue_job(
     State(state): State<AppState>,
     Path(queue_job_id): Path<String>,
@@ -322,14 +593,12 @@ async fn persist_configured_write_chapter(pool: &SqlitePool) -> anyhow::Result<W
             )
             .await
         }
-        "openai_compatible" => {
-            let provider = match OpenAiCompatibleProvider::new(ProviderConfig {
-                provider_kind: settings.provider_kind,
-                base_url: settings.base_url,
-                model: settings.model,
-                api_key_env: settings.api_key_env,
-                allow_local_base_url: settings.allow_local_base_url,
-            }) {
+        "openai_compatible"
+        | "anthropic_messages"
+        | "gemini_generate_content"
+        | "ollama_chat"
+        | "azure_openai_chat_completions" => {
+            let provider = match build_provider_from_settings(settings) {
                 Ok(provider) => provider,
                 Err(error) => {
                     record_provider_error(
@@ -349,9 +618,33 @@ async fn persist_configured_write_chapter(pool: &SqlitePool) -> anyhow::Result<W
                 &telemetry_provider_kind,
                 &telemetry_model,
                 &telemetry_operation,
-                persist_write_chapter_with_provider_metadata(pool, &provider, request).await,
+                persist_write_chapter_with_provider_metadata(pool, provider.as_ref(), request)
+                    .await,
             )
             .await
+        }
+        provider_kind => anyhow::bail!("unsupported provider kind: {provider_kind}"),
+    }
+}
+
+fn build_provider_from_settings(
+    settings: ProviderSettingsRequest,
+) -> anyhow::Result<Box<dyn LlmProvider>> {
+    let config = ProviderConfig {
+        provider_kind: settings.provider_kind.clone(),
+        base_url: settings.base_url,
+        model: settings.model,
+        api_key_env: settings.api_key_env,
+        allow_local_base_url: settings.allow_local_base_url,
+    };
+
+    match settings.provider_kind.as_str() {
+        "openai_compatible" => Ok(Box::new(OpenAiCompatibleProvider::new(config)?)),
+        "anthropic_messages" => Ok(Box::new(AnthropicMessagesProvider::new(config)?)),
+        "gemini_generate_content" => Ok(Box::new(GeminiGenerateContentProvider::new(config)?)),
+        "ollama_chat" => Ok(Box::new(OllamaChatProvider::new(config)?)),
+        "azure_openai_chat_completions" => {
+            Ok(Box::new(AzureOpenAiChatCompletionsProvider::new(config)?))
         }
         provider_kind => anyhow::bail!("unsupported provider kind: {provider_kind}"),
     }

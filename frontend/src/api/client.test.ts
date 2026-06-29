@@ -11,6 +11,7 @@ import {
   listNovels,
   recoverDraftConflict,
   recoverProviderConfig,
+  startGeneratePreview,
   startWriteChapter,
 } from "./client";
 
@@ -116,6 +117,32 @@ describe("api client", () => {
         "x-novelforge-session": "local-dev-token",
       }),
       body: JSON.stringify({ action: "mark_false_positive" }),
+    });
+  });
+
+  it("starts provider generation previews", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({ job_id: "job-preview-1" }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      startGeneratePreview({ prompt: "写一章。", operation: "draft_chapter", novel_id: "novel-1" }),
+    ).resolves.toEqual({ job_id: "job-preview-1" });
+
+    expect(fetchMock).toHaveBeenCalledWith("/api/jobs/generate-preview", {
+      method: "POST",
+      headers: expect.objectContaining({
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "x-novelforge-session": "local-dev-token",
+      }),
+      body: JSON.stringify({
+        prompt: "写一章。",
+        operation: "draft_chapter",
+        novel_id: "novel-1",
+      }),
     });
   });
 

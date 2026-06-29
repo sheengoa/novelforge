@@ -8,7 +8,11 @@ use tokio::time::{timeout, Duration};
 
 use crate::{
     config::{validate_provider_config, ProviderConfig},
-    provider::{LlmCallStatus, LlmProvider, LlmRequest, LlmResponse, LlmUsage},
+    provider::{
+        LlmCallStatus, LlmProvider, LlmRequest, LlmResponse, LlmStreamAccumulator, LlmStreamEvent,
+        LlmStreamSink, LlmUsage,
+    },
+    stream_utils::{parse_sse_events_lossy_line_endings, SseDecoder, Utf8ChunkDecoder},
 };
 
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
@@ -136,13 +140,37 @@ impl LlmProvider for OpenAiCompatibleProvider {
     async fn complete(&self, request: LlmRequest) -> Result<LlmResponse> {
         self.complete_streaming(request).await
     }
+
+    async fn stream_complete(&self, request: LlmRequest) -> Result<Vec<LlmStreamEvent>> {
+        self.stream_events(request).await.map(|(_, events)| events)
+    }
+
+    async fn stream_complete_into(
+        &self,
+        request: LlmRequest,
+        sink: &mut dyn LlmStreamSink,
+    ) -> Result<()> {
+        self.stream_into(request, sink).await.map(|_| ())
+    }
 }
 
 impl OpenAiCompatibleProvider {
     pub async fn complete_streaming(&self, request: LlmRequest) -> Result<LlmResponse> {
+        let started = Instant::now();
+        let (retry_count, events) = self.stream_events(request).await?;
+        let mut accumulator =
+            LlmStreamAccumulator::new(started.elapsed().as_millis() as u64, retry_count);
+        for event in events {
+            accumulator.push(event);
+        }
+        let mut response = accumulator.finish()?;
+        response.text = repair_structured_json(&response.text);
+        Ok(response)
+    }
+
+    pub async fn stream_events(&self, request: LlmRequest) -> Result<(u8, Vec<LlmStreamEvent>)> {
         let prepared = self.prepare_stream_request(&request)?;
         let api_key = self.api_key()?;
-        let started = Instant::now();
         let mut last_error = None;
 
         for attempt in 0..=prepared.max_retries {
@@ -163,16 +191,20 @@ impl OpenAiCompatibleProvider {
             })
             .await;
             match result {
-                Ok(Ok(Ok(body))) => {
-                    match parse_chat_completion_stream(
-                        &body,
-                        started.elapsed().as_millis() as u64,
-                        attempt,
-                    ) {
-                        Ok(response) => return Ok(response),
-                        Err(error) => last_error = Some(error),
+                Ok(Ok(Ok(body))) => match parse_chat_completion_stream_events(&body) {
+                    Ok(events) => {
+                        let mut accumulator = LlmStreamAccumulator::new(0, attempt);
+                        for event in events.clone() {
+                            accumulator.push(event);
+                        }
+                        if let Err(error) = accumulator.finish() {
+                            last_error = Some(error);
+                        } else {
+                            return Ok((attempt, events));
+                        }
                     }
-                }
+                    Err(error) => last_error = Some(error),
+                },
                 Ok(Ok(Err((status, body)))) => {
                     let is_client_error = status.is_client_error();
                     last_error = Some(anyhow!(
@@ -200,6 +232,80 @@ impl OpenAiCompatibleProvider {
 
         Err(last_error.unwrap_or_else(|| anyhow!("provider request failed")))
     }
+
+    async fn stream_into(&self, request: LlmRequest, sink: &mut dyn LlmStreamSink) -> Result<u8> {
+        let prepared = self.prepare_stream_request(&request)?;
+        let api_key = self.api_key()?;
+        let mut last_error = None;
+
+        for attempt in 0..=prepared.max_retries {
+            let mut builder = self.client.post(&prepared.url).json(&prepared.body);
+            if let Some(api_key) = api_key.as_deref() {
+                builder = builder.bearer_auth(api_key);
+            }
+
+            let result = timeout(Duration::from_millis(prepared.timeout_ms), async {
+                let response = builder.send().await?;
+                let status = response.status();
+                if !status.is_success() {
+                    let body = response.text().await.unwrap_or_default();
+                    return Err(anyhow!(
+                        "provider HTTP {status}: {}",
+                        sanitize_provider_error_body(&body)
+                    ));
+                }
+                stream_openai_sse_body(response, sink).await
+            })
+            .await;
+
+            match result {
+                Ok(Ok(())) => return Ok(attempt),
+                Ok(Err(error)) => last_error = Some(error),
+                Err(_) => last_error = Some(anyhow!("provider stream timed out")),
+            }
+
+            if attempt < prepared.max_retries {
+                tokio::time::sleep(Duration::from_millis(retry_delay_ms(attempt))).await;
+            }
+        }
+
+        Err(last_error.unwrap_or_else(|| anyhow!("provider request failed")))
+    }
+}
+
+pub(crate) async fn stream_openai_sse_body(
+    response: reqwest::Response,
+    sink: &mut dyn LlmStreamSink,
+) -> Result<()> {
+    let mut stream = response.bytes_stream();
+    let mut utf8 = Utf8ChunkDecoder::default();
+    let mut sse = SseDecoder::default();
+    let mut has_text = false;
+
+    while let Some(chunk) = stream.next().await {
+        if let Some(text) = utf8.push_bytes(&chunk?)? {
+            for event in sse.push_str(&text) {
+                if event.data == "[DONE]" {
+                    continue;
+                }
+                for stream_event in
+                    parse_chat_completion_stream_events(&format!("data: {}\n\n", event.data))?
+                {
+                    if matches!(stream_event, LlmStreamEvent::TextDelta(_)) {
+                        has_text = true;
+                    }
+                    sink.push(stream_event).await?;
+                }
+            }
+        }
+    }
+    utf8.finish()?;
+
+    if !has_text {
+        bail!("provider stream did not include streamed content");
+    }
+
+    Ok(())
 }
 
 pub fn retry_delay_ms(attempt: u8) -> u64 {
@@ -333,23 +439,22 @@ pub fn parse_chat_completion_stream(
     latency_ms: u64,
     retry_count: u8,
 ) -> Result<LlmResponse> {
-    let mut text = String::new();
-    let mut finish_reason = None;
-    let mut prompt_tokens = 0;
-    let mut completion_tokens = 0;
-    let mut total_tokens = None;
+    let events = parse_chat_completion_stream_events(raw)?;
+    let mut accumulator = LlmStreamAccumulator::new(latency_ms, retry_count);
+    for event in events {
+        accumulator.push(event);
+    }
+    let mut response = accumulator.finish()?;
+    response.text = repair_structured_json(&response.text);
+    Ok(response)
+}
 
-    for event in raw.split("\n\n") {
-        let mut data_lines = Vec::new();
-        for line in event.lines() {
-            if let Some(data) = line.trim().strip_prefix("data:") {
-                data_lines.push(data.trim());
-            }
-        }
-        if data_lines.is_empty() {
-            continue;
-        }
-        let data = data_lines.join("");
+pub fn parse_chat_completion_stream_events(raw: &str) -> Result<Vec<LlmStreamEvent>> {
+    let mut text = String::new();
+    let mut events = Vec::new();
+
+    for event in parse_sse_events_lossy_line_endings(raw) {
+        let data = event.data;
         let data = data.trim();
         if data.is_empty() || data == "[DONE]" {
             continue;
@@ -364,9 +469,15 @@ pub fn parse_chat_completion_stream(
             serde_json::from_value(value).with_context(|| "malformed provider stream chunk")?;
 
         if let Some(usage) = chunk.usage {
-            prompt_tokens = usage.prompt_tokens.unwrap_or(prompt_tokens);
-            completion_tokens = usage.completion_tokens.unwrap_or(completion_tokens);
-            total_tokens = usage.total_tokens.or(total_tokens);
+            let prompt_tokens = usage.prompt_tokens.unwrap_or(0);
+            let completion_tokens = usage.completion_tokens.unwrap_or(0);
+            events.push(LlmStreamEvent::Usage(LlmUsage {
+                prompt_tokens,
+                completion_tokens,
+                total_tokens: usage
+                    .total_tokens
+                    .unwrap_or(prompt_tokens + completion_tokens),
+            }));
         }
 
         let Some(choices) = chunk.choices else {
@@ -374,10 +485,16 @@ pub fn parse_chat_completion_stream(
         };
         for choice in choices {
             if let Some(reason) = choice.finish_reason {
-                finish_reason = Some(reason);
+                events.push(LlmStreamEvent::Finished {
+                    finish_reason: reason,
+                });
             }
             if let Some(delta) = choice.delta {
+                let before = text.len();
                 append_delta_content(&mut text, &delta);
+                if text.len() > before {
+                    events.push(LlmStreamEvent::TextDelta(text[before..].to_owned()));
+                }
             }
         }
     }
@@ -386,19 +503,7 @@ pub fn parse_chat_completion_stream(
         bail!("provider stream did not include streamed content");
     }
 
-    Ok(LlmResponse {
-        text: repair_structured_json(&text),
-        usage: LlmUsage {
-            prompt_tokens,
-            completion_tokens,
-            total_tokens: total_tokens.unwrap_or(prompt_tokens + completion_tokens),
-        },
-        finish_reason: finish_reason.unwrap_or_else(|| "unknown".to_owned()),
-        latency_ms,
-        retry_count,
-        status: LlmCallStatus::Ok,
-        provider_error_kind: None,
-    })
+    Ok(events)
 }
 
 fn append_delta_content(output: &mut String, delta: &Value) {

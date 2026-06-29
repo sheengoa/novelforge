@@ -11,7 +11,35 @@ export type RiskScoreChangedEvent = {
   action: string;
 };
 
-export type JobEvent = JobStepChangedEvent | RiskScoreChangedEvent;
+export type ProviderTextDeltaEvent = {
+  kind: "provider_text_delta";
+  job_id: string;
+  operation: string;
+  sequence: number;
+  delta: string;
+};
+
+export type ProviderTextCompletedEvent = {
+  kind: "provider_text_completed";
+  job_id: string;
+  operation: string;
+  text: string;
+  finish_reason?: string;
+};
+
+export type ProviderTextFailedEvent = {
+  kind: "provider_text_failed";
+  job_id: string;
+  operation: string;
+  message: string;
+};
+
+export type JobEvent =
+  | JobStepChangedEvent
+  | RiskScoreChangedEvent
+  | ProviderTextDeltaEvent
+  | ProviderTextCompletedEvent
+  | ProviderTextFailedEvent;
 
 type JobEventConnectionOptions = {
   onOpen?: () => void;
@@ -83,6 +111,51 @@ export function parseJobEvent(raw: string): JobEvent | null {
       kind: "risk_score_changed",
       score: event.score,
       action: event.action,
+    };
+  }
+
+  if (
+    event.kind === "provider_text_delta" &&
+    typeof event.job_id === "string" &&
+    typeof event.operation === "string" &&
+    typeof event.sequence === "number" &&
+    typeof event.delta === "string"
+  ) {
+    return {
+      kind: "provider_text_delta",
+      job_id: event.job_id,
+      operation: event.operation,
+      sequence: event.sequence,
+      delta: event.delta,
+    };
+  }
+
+  if (
+    event.kind === "provider_text_completed" &&
+    typeof event.job_id === "string" &&
+    typeof event.operation === "string" &&
+    typeof event.text === "string"
+  ) {
+    return {
+      kind: "provider_text_completed",
+      job_id: event.job_id,
+      operation: event.operation,
+      text: event.text,
+      finish_reason: typeof event.finish_reason === "string" ? event.finish_reason : undefined,
+    };
+  }
+
+  if (
+    event.kind === "provider_text_failed" &&
+    typeof event.job_id === "string" &&
+    typeof event.operation === "string" &&
+    typeof event.message === "string"
+  ) {
+    return {
+      kind: "provider_text_failed",
+      job_id: event.job_id,
+      operation: event.operation,
+      message: event.message,
     };
   }
 

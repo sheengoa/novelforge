@@ -14,6 +14,9 @@ export function App() {
   const currentTaskId = useSessionStore((state) => state.currentTaskId);
   const setWebsocketStatus = useSessionStore((state) => state.setWebsocketStatus);
   const setCurrentJobStep = useSessionStore((state) => state.setCurrentJobStep);
+  const appendLiveGeneratedText = useSessionStore((state) => state.appendLiveGeneratedText);
+  const completeLiveGeneration = useSessionStore((state) => state.completeLiveGeneration);
+  const failLiveGeneration = useSessionStore((state) => state.failLiveGeneration);
   const setRiskState = useSessionStore((state) => state.setRiskState);
 
   useEffect(() => {
@@ -31,6 +34,21 @@ export function App() {
           return;
         }
 
+        if (event.kind === "provider_text_delta") {
+          appendLiveGeneratedText(event.job_id, event.sequence, event.delta);
+          return;
+        }
+
+        if (event.kind === "provider_text_completed") {
+          completeLiveGeneration(event.job_id, event.text);
+          return;
+        }
+
+        if (event.kind === "provider_text_failed") {
+          failLiveGeneration(event.job_id, event.message);
+          return;
+        }
+
         setRiskState(event.score, event.action);
       },
       {
@@ -39,7 +57,15 @@ export function App() {
         onError: () => setWebsocketStatus("closed"),
       },
     );
-  }, [currentTaskId, setCurrentJobStep, setRiskState, setWebsocketStatus]);
+  }, [
+    appendLiveGeneratedText,
+    completeLiveGeneration,
+    currentTaskId,
+    failLiveGeneration,
+    setCurrentJobStep,
+    setRiskState,
+    setWebsocketStatus,
+  ]);
 
   const page = {
     dashboard: <Dashboard />,

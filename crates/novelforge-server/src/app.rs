@@ -247,6 +247,7 @@ fn app_with_pool_token_and_static(
         )
         .route("/api/novels/:novel_id/export", get(routes::export_novel))
         .route("/api/jobs", post(routes::create_queue_job))
+        .route("/api/jobs/generate-preview", post(routes::generate_preview))
         .route("/api/jobs/:queue_job_id", get(routes::get_queue_job))
         .route(
             "/api/jobs/:queue_job_id/cancel",
@@ -1027,6 +1028,155 @@ mod tests {
             .expect("write chapter request should succeed");
 
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[tokio::test]
+    async fn write_chapter_accepts_native_streaming_provider_kinds() {
+        for provider_kind in [
+            "anthropic_messages",
+            "gemini_generate_content",
+            "ollama_chat",
+            "azure_openai_chat_completions",
+        ] {
+            let pool = novelforge_store::db::connect_memory().await.unwrap();
+            novelforge_store::settings::save_provider_settings(
+                &pool,
+                &novelforge_core::api::ProviderSettingsRequest {
+                    provider_kind: provider_kind.to_owned(),
+                    base_url: Some(if provider_kind == "ollama_chat" {
+                        "http://127.0.0.1:9".to_owned()
+                    } else {
+                        "https://api.example.com".to_owned()
+                    }),
+                    model: "writer-model".to_owned(),
+                    api_key_env: Some("NOVELFORGE_MISSING_TEST_KEY".to_owned()),
+                    allow_local_base_url: provider_kind == "ollama_chat",
+                },
+            )
+            .await
+            .unwrap();
+            let app = super::app_with_pool(pool);
+
+            let response = app
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/jobs/write-chapter")
+                        .header("x-novelforge-session", "local-dev-token")
+                        .body(Body::empty())
+                        .expect("request should build"),
+                )
+                .await
+                .expect("write chapter request should succeed");
+
+            assert_eq!(
+                response.status(),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "{provider_kind}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn generate_preview_route_records_provider_text_events() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/jobs/generate-preview")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"prompt":"Draft a preview."}"#))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("generate preview request should succeed");
+
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let json: serde_json::Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let job_id = uuid::Uuid::parse_str(json["job_id"].as_str().unwrap()).unwrap();
+
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let events = novelforge_store::jobs::load_workflow_events_for_job(
+            &pool,
+            novelforge_core::ids::JobId(job_id),
+        )
+        .await
+        .unwrap();
+
+        assert!(events.iter().any(|event| event.event_type
+            == novelforge_core::events::WorkflowEventType::ProviderTextDelta));
+        assert!(events.iter().any(|event| event.event_type
+            == novelforge_core::events::WorkflowEventType::ProviderTextCompleted));
+        assert_eq!(
+            novelforge_store::jobs::load_job_status(&pool, novelforge_core::ids::JobId(job_id),)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("completed")
+        );
+    }
+
+    #[tokio::test]
+    async fn generate_preview_route_records_provider_text_failed_on_provider_error() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        novelforge_store::settings::save_provider_settings(
+            &pool,
+            &novelforge_core::api::ProviderSettingsRequest {
+                provider_kind: "openai_compatible".to_owned(),
+                base_url: Some("https://api.example.com/v1".to_owned()),
+                model: "writer-model".to_owned(),
+                api_key_env: Some("NOVELFORGE_MISSING_TEST_KEY".to_owned()),
+                allow_local_base_url: false,
+            },
+        )
+        .await
+        .unwrap();
+        let app = super::app_with_pool(pool.clone());
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/jobs/generate-preview")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"prompt":"Draft a preview."}"#))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("generate preview request should succeed");
+
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let json: serde_json::Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let job_id = uuid::Uuid::parse_str(json["job_id"].as_str().unwrap()).unwrap();
+
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let events = novelforge_store::jobs::load_workflow_events_for_job(
+            &pool,
+            novelforge_core::ids::JobId(job_id),
+        )
+        .await
+        .unwrap();
+
+        assert!(events.iter().any(|event| event.event_type
+            == novelforge_core::events::WorkflowEventType::ProviderTextFailed));
+        assert_eq!(
+            novelforge_store::jobs::load_job_status(&pool, novelforge_core::ids::JobId(job_id),)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("failed")
+        );
     }
 
     #[tokio::test]

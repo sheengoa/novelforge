@@ -24,6 +24,11 @@ type SessionState = {
   acceptedSceneCount: number;
   blockedSceneCount: number;
   currentJobStep: string | null;
+  liveGenerationJobId: string | null;
+  liveGeneratedText: string;
+  liveGenerationSequence: number;
+  liveGenerationStatus: "idle" | "streaming" | "completed" | "failed";
+  liveGenerationError: string | null;
   riskScore: number;
   riskAction: string | null;
   setCurrentNovel: (novelId: string | null, novelName: string) => void;
@@ -33,6 +38,10 @@ type SessionState = {
   setWebsocketStatus: (status: WebsocketStatus) => void;
   setJobCounts: (acceptedSceneCount: number, blockedSceneCount: number) => void;
   setCurrentJobStep: (step: string | null) => void;
+  resetLiveGeneration: (jobId: string | null) => void;
+  appendLiveGeneratedText: (jobId: string, sequence: number, delta: string) => void;
+  completeLiveGeneration: (jobId: string, text: string) => void;
+  failLiveGeneration: (jobId: string, message: string) => void;
   setRiskState: (score: number, action: string | null) => void;
 };
 
@@ -124,6 +133,11 @@ export const useSessionStore = create<SessionState>((set) => ({
   acceptedSceneCount: 0,
   blockedSceneCount: 0,
   currentJobStep: null,
+  liveGenerationJobId: null,
+  liveGeneratedText: "",
+  liveGenerationSequence: 0,
+  liveGenerationStatus: "idle",
+  liveGenerationError: null,
   riskScore: 0,
   riskAction: null,
   setCurrentNovel: (currentNovelId, currentNovelName) =>
@@ -149,5 +163,50 @@ export const useSessionStore = create<SessionState>((set) => ({
   setJobCounts: (acceptedSceneCount, blockedSceneCount) =>
     set({ acceptedSceneCount, blockedSceneCount }),
   setCurrentJobStep: (currentJobStep) => set({ currentJobStep }),
+  resetLiveGeneration: (jobId) =>
+    set({
+      liveGenerationJobId: jobId,
+      liveGeneratedText: "",
+      liveGenerationSequence: 0,
+      liveGenerationStatus: jobId ? "streaming" : "idle",
+      liveGenerationError: null,
+    }),
+  appendLiveGeneratedText: (jobId, sequence, delta) =>
+    set((state) => {
+      if (state.liveGenerationJobId && state.liveGenerationJobId !== jobId) {
+        return {};
+      }
+      if (sequence <= state.liveGenerationSequence) {
+        return {};
+      }
+      return {
+        liveGenerationJobId: jobId,
+        liveGeneratedText: `${state.liveGeneratedText}${delta}`,
+        liveGenerationSequence: sequence,
+        liveGenerationStatus: "streaming",
+      };
+    }),
+  completeLiveGeneration: (jobId, text) =>
+    set((state) => {
+      if (state.liveGenerationJobId && state.liveGenerationJobId !== jobId) {
+        return {};
+      }
+      return {
+        liveGenerationJobId: jobId,
+        liveGeneratedText: text || state.liveGeneratedText,
+        liveGenerationStatus: "completed",
+      };
+    }),
+  failLiveGeneration: (jobId, message) =>
+    set((state) => {
+      if (state.liveGenerationJobId && state.liveGenerationJobId !== jobId) {
+        return {};
+      }
+      return {
+        liveGenerationJobId: jobId,
+        liveGenerationStatus: "failed",
+        liveGenerationError: message,
+      };
+    }),
   setRiskState: (riskScore, riskAction) => set({ riskScore, riskAction }),
 }));

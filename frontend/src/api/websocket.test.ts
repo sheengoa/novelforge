@@ -63,6 +63,44 @@ describe("parseJobEvent", () => {
     });
   });
 
+  it("parses provider text delta and completed events", () => {
+    expect(
+      parseJobEvent(
+        JSON.stringify({
+          kind: "provider_text_delta",
+          job_id: "job-1",
+          operation: "draft_chapter",
+          sequence: 2,
+          delta: "正文",
+        }),
+      ),
+    ).toEqual({
+      kind: "provider_text_delta",
+      job_id: "job-1",
+      operation: "draft_chapter",
+      sequence: 2,
+      delta: "正文",
+    });
+
+    expect(
+      parseJobEvent(
+        JSON.stringify({
+          kind: "provider_text_completed",
+          job_id: "job-1",
+          operation: "draft_chapter",
+          text: "完整正文",
+          finish_reason: "stop",
+        }),
+      ),
+    ).toEqual({
+      kind: "provider_text_completed",
+      job_id: "job-1",
+      operation: "draft_chapter",
+      text: "完整正文",
+      finish_reason: "stop",
+    });
+  });
+
   it("ignores malformed and unknown messages", () => {
     expect(parseJobEvent("not json")).toBeNull();
     expect(parseJobEvent(JSON.stringify({ kind: "job_step_changed" }))).toBeNull();

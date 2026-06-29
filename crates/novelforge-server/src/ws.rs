@@ -9,7 +9,7 @@ use axum::{
 };
 use novelforge_core::{events::WorkflowEventType, ids::JobId, models::RiskAction};
 use novelforge_engine::demo_runtime::load_or_rebuild_demo_read_model;
-use novelforge_store::jobs::load_workflow_events_for_job;
+use novelforge_store::jobs::{load_workflow_events_for_job_after, StoredWorkflowEvent};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::SqlitePool;
@@ -81,39 +81,98 @@ pub async fn job_ws(
 }
 
 async fn send_job_events(mut socket: WebSocket, pool: SqlitePool, job_id: JobId) {
-    let mut messages = Vec::new();
+    let mut last_event_id = None;
+    let mut first_poll = true;
 
-    if let Ok(events) = load_workflow_events_for_job(&pool, job_id).await {
-        messages.extend(events.into_iter().map(|event| {
-            json!({
-                "kind": "job_step_changed",
-                "step": workflow_event_label(&event.event_type),
-                "payload": event.payload,
-            })
-        }));
-    }
-
-    if let Ok(Some(read_model)) = load_or_rebuild_demo_read_model(&pool).await {
-        if let Some(risk) = read_model.latest_risk {
-            messages.push(json!({
-                "kind": "risk_score_changed",
-                "score": risk.score,
-                "action": risk_action_label(&risk.action),
-            }));
-        }
-    }
-
-    for message in messages {
-        if socket
-            .send(Message::Text(message.to_string()))
-            .await
-            .is_err()
-        {
+    loop {
+        let Ok(events) =
+            load_workflow_events_for_job_after(&pool, job_id, last_event_id.as_deref()).await
+        else {
             return;
+        };
+        let mut should_stop = false;
+        let mut messages = events
+            .into_iter()
+            .map(|event| {
+                last_event_id = Some(event.workflow_event_id.clone());
+                if matches!(
+                    event.event_type,
+                    WorkflowEventType::JobCompleted | WorkflowEventType::ProviderTextFailed
+                ) {
+                    should_stop = true;
+                }
+                workflow_event_message(event)
+            })
+            .collect::<Vec<_>>();
+
+        if first_poll {
+            if let Ok(Some(read_model)) = load_or_rebuild_demo_read_model(&pool).await {
+                if let Some(risk) = read_model.latest_risk {
+                    messages.push(json!({
+                        "kind": "risk_score_changed",
+                        "score": risk.score,
+                        "action": risk_action_label(&risk.action),
+                    }));
+                }
+            }
+            first_poll = false;
+        }
+
+        for message in messages {
+            if socket
+                .send(Message::Text(message.to_string()))
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+
+        if should_stop {
+            break;
+        }
+
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+            message = socket.recv() => {
+                if message.is_none() {
+                    return;
+                }
+            }
         }
     }
 
     while socket.recv().await.is_some() {}
+}
+
+fn workflow_event_message(event: StoredWorkflowEvent) -> serde_json::Value {
+    match event.event_type {
+        WorkflowEventType::ProviderTextDelta => json!({
+            "kind": "provider_text_delta",
+            "job_id": event.payload.get("job_id").cloned().unwrap_or_default(),
+            "operation": event.payload.get("operation").cloned().unwrap_or_default(),
+            "sequence": event.payload.get("sequence").cloned().unwrap_or_default(),
+            "delta": event.payload.get("delta").cloned().unwrap_or_default(),
+        }),
+        WorkflowEventType::ProviderTextCompleted => json!({
+            "kind": "provider_text_completed",
+            "job_id": event.payload.get("job_id").cloned().unwrap_or_default(),
+            "operation": event.payload.get("operation").cloned().unwrap_or_default(),
+            "text": event.payload.get("text").cloned().unwrap_or_default(),
+            "finish_reason": event.payload.get("finish_reason").cloned().unwrap_or_default(),
+        }),
+        WorkflowEventType::ProviderTextFailed => json!({
+            "kind": "provider_text_failed",
+            "job_id": event.payload.get("job_id").cloned().unwrap_or_default(),
+            "operation": event.payload.get("operation").cloned().unwrap_or_default(),
+            "message": event.payload.get("message").cloned().unwrap_or_default(),
+        }),
+        event_type => json!({
+            "kind": "job_step_changed",
+            "step": workflow_event_label(&event_type),
+            "payload": event.payload,
+        }),
+    }
 }
 
 fn workflow_event_label(event_type: &WorkflowEventType) -> &'static str {
@@ -126,6 +185,9 @@ fn workflow_event_label(event_type: &WorkflowEventType) -> &'static str {
         WorkflowEventType::CandidateArtifactRejected => "candidate_artifact_rejected",
         WorkflowEventType::CandidateArtifactAccepted => "candidate_artifact_accepted",
         WorkflowEventType::ProjectionUpdated => "projection_updated",
+        WorkflowEventType::ProviderTextDelta => "provider_text_delta",
+        WorkflowEventType::ProviderTextCompleted => "provider_text_completed",
+        WorkflowEventType::ProviderTextFailed => "provider_text_failed",
     }
 }
 
@@ -213,5 +275,21 @@ mod tests {
             "other-job-ticket",
             JobId(Uuid::now_v7())
         ));
+    }
+
+    #[test]
+    fn workflow_event_label_maps_provider_text_events() {
+        assert_eq!(
+            workflow_event_label(&WorkflowEventType::ProviderTextDelta),
+            "provider_text_delta"
+        );
+        assert_eq!(
+            workflow_event_label(&WorkflowEventType::ProviderTextCompleted),
+            "provider_text_completed"
+        );
+        assert_eq!(
+            workflow_event_label(&WorkflowEventType::ProviderTextFailed),
+            "provider_text_failed"
+        );
     }
 }

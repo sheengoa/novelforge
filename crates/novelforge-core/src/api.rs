@@ -213,6 +213,20 @@ pub struct JobStatusResponse {
     pub progress_percent: u8,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GeneratePreviewRequest {
+    pub prompt: String,
+    #[serde(default)]
+    pub operation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub novel_id: Option<NovelId>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GeneratePreviewResponse {
+    pub job_id: JobId,
+}
+
 impl CreateNovelRequest {
     pub fn validate(&self) -> Result<(), ValidationError> {
         validate_trimmed_chars(&self.title, NOVEL_TITLE_MAX_CHARS, "invalid_novel_title")?;
@@ -279,6 +293,16 @@ impl JobRequest {
         }
 
         Ok(())
+    }
+}
+
+impl GeneratePreviewRequest {
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        validate_trimmed_chars(
+            &self.prompt,
+            DRAFT_TEXT_MAX_BYTES,
+            "invalid_generation_prompt",
+        )
     }
 }
 

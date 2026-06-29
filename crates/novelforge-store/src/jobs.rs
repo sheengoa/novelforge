@@ -53,6 +53,37 @@ pub async fn create_job_if_absent(
     Ok(())
 }
 
+pub async fn update_job_status(pool: &SqlitePool, job_id: JobId, status: JobStatus) -> Result<()> {
+    sqlx::query(
+        r#"
+        UPDATE jobs
+        SET status = ?, updated_at = ?
+        WHERE job_id = ?
+        "#,
+    )
+    .bind(status.as_str())
+    .bind(now_nanos())
+    .bind(job_id.0.to_string())
+    .execute(pool)
+    .await?;
+
+    Ok(())
+}
+
+pub async fn load_job_status(pool: &SqlitePool, job_id: JobId) -> Result<Option<String>> {
+    sqlx::query_scalar(
+        r#"
+        SELECT status
+        FROM jobs
+        WHERE job_id = ?
+        "#,
+    )
+    .bind(job_id.0.to_string())
+    .fetch_optional(pool)
+    .await
+    .map_err(Into::into)
+}
+
 pub async fn save_candidate_artifact_if_absent(
     pool: &SqlitePool,
     candidate_artifact_id: CandidateArtifactId,
@@ -134,6 +165,8 @@ pub async fn record_workflow_event_if_absent(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredWorkflowEvent {
+    pub workflow_event_id: String,
+    pub created_at: String,
     pub event_type: WorkflowEventType,
     pub payload: Value,
 }
@@ -142,9 +175,9 @@ pub async fn load_workflow_events_for_job(
     pool: &SqlitePool,
     job_id: JobId,
 ) -> Result<Vec<StoredWorkflowEvent>> {
-    let rows = sqlx::query_as::<_, (String, String)>(
+    let rows = sqlx::query_as::<_, (String, String, String, String)>(
         r#"
-        SELECT event_type, payload_json
+        SELECT workflow_event_id, created_at, event_type, payload_json
         FROM workflow_events
         WHERE job_id = ?
         ORDER BY created_at ASC, workflow_event_id ASC
@@ -155,12 +188,78 @@ pub async fn load_workflow_events_for_job(
     .await?;
 
     rows.into_iter()
-        .map(|(event_type, payload_json)| {
-            Ok(StoredWorkflowEvent {
-                event_type: serde_json::from_value(serde_json::Value::String(event_type))?,
-                payload: serde_json::from_str(&payload_json)?,
-            })
-        })
+        .map(
+            |(workflow_event_id, created_at, event_type, payload_json)| {
+                Ok(StoredWorkflowEvent {
+                    workflow_event_id,
+                    created_at,
+                    event_type: serde_json::from_value(serde_json::Value::String(event_type))?,
+                    payload: serde_json::from_str(&payload_json)?,
+                })
+            },
+        )
+        .collect()
+}
+
+pub async fn load_workflow_events_for_job_after(
+    pool: &SqlitePool,
+    job_id: JobId,
+    after_workflow_event_id: Option<&str>,
+) -> Result<Vec<StoredWorkflowEvent>> {
+    let rows = if let Some(after_workflow_event_id) = after_workflow_event_id {
+        sqlx::query_as::<_, (String, String, String, String)>(
+            r#"
+            WITH cursor AS (
+                SELECT created_at, workflow_event_id
+                FROM workflow_events
+                WHERE workflow_event_id = ?
+            )
+            SELECT workflow_events.workflow_event_id,
+                   workflow_events.created_at,
+                   workflow_events.event_type,
+                   workflow_events.payload_json
+            FROM workflow_events
+            WHERE workflow_events.job_id = ?
+              AND EXISTS (SELECT 1 FROM cursor)
+              AND (
+                  workflow_events.created_at > (SELECT created_at FROM cursor)
+                  OR (
+                      workflow_events.created_at = (SELECT created_at FROM cursor)
+                      AND workflow_events.workflow_event_id > (SELECT workflow_event_id FROM cursor)
+                  )
+              )
+            ORDER BY workflow_events.created_at ASC, workflow_events.workflow_event_id ASC
+            "#,
+        )
+        .bind(after_workflow_event_id)
+        .bind(job_id.0.to_string())
+        .fetch_all(pool)
+        .await?
+    } else {
+        sqlx::query_as::<_, (String, String, String, String)>(
+            r#"
+            SELECT workflow_event_id, created_at, event_type, payload_json
+            FROM workflow_events
+            WHERE job_id = ?
+            ORDER BY created_at ASC, workflow_event_id ASC
+            "#,
+        )
+        .bind(job_id.0.to_string())
+        .fetch_all(pool)
+        .await?
+    };
+
+    rows.into_iter()
+        .map(
+            |(workflow_event_id, created_at, event_type, payload_json)| {
+                Ok(StoredWorkflowEvent {
+                    workflow_event_id,
+                    created_at,
+                    event_type: serde_json::from_value(serde_json::Value::String(event_type))?,
+                    payload: serde_json::from_str(&payload_json)?,
+                })
+            },
+        )
         .collect()
 }
 
@@ -198,4 +297,84 @@ pub async fn find_completed_submitted_job_by_idempotency_key(
 
 fn now_nanos() -> String {
     OffsetDateTime::now_utc().unix_timestamp_nanos().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use novelforge_core::ids::{JobId, NovelId};
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn load_workflow_events_for_job_after_uses_created_at_then_id_cursor() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let novel_id = NovelId(Uuid::now_v7());
+        let job_id = JobId(Uuid::now_v7());
+
+        for (workflow_event_id, created_at) in [
+            ("z-later-id-first", "100"),
+            ("a-smaller-id-second", "200"),
+            ("m-third", "300"),
+        ] {
+            sqlx::query(
+                r#"
+                INSERT INTO workflow_events (
+                    workflow_event_id,
+                    novel_id,
+                    job_id,
+                    event_type,
+                    payload_json,
+                    created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                "#,
+            )
+            .bind(workflow_event_id)
+            .bind(novel_id.0.to_string())
+            .bind(job_id.0.to_string())
+            .bind("job_started")
+            .bind("{}")
+            .bind(created_at)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let events = load_workflow_events_for_job_after(&pool, job_id, Some("z-later-id-first"))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            events
+                .iter()
+                .map(|event| event.workflow_event_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["a-smaller-id-second", "m-third"]
+        );
+    }
+
+    #[tokio::test]
+    async fn update_job_status_persists_terminal_state() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let novel_id = NovelId(Uuid::now_v7());
+        let job_id = JobId(Uuid::now_v7());
+
+        create_job_if_absent(
+            &pool,
+            job_id,
+            novel_id,
+            JobStatus::Running,
+            &serde_json::json!({}),
+        )
+        .await
+        .unwrap();
+        update_job_status(&pool, job_id, JobStatus::Completed)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            load_job_status(&pool, job_id).await.unwrap().as_deref(),
+            Some("completed")
+        );
+    }
 }
