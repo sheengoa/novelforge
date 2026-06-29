@@ -141,8 +141,8 @@ pub fn build_demo_read_model() -> CurrentReadModel {
                 pov_character_id: None,
                 purpose: "Open on Lin Chen's public humiliation before the sect trial.".to_owned(),
                 conflict_intensity: 6,
-                target_words_min: 700,
-                target_words_max: 900,
+                target_words_min: 2300,
+                target_words_max: 2700,
                 status: SceneStatus::Drafted,
                 draft: Some(
                     "Lin Chen bows under the jeers of outer disciples and hides the ember pulse in his sleeve."
@@ -158,8 +158,8 @@ pub fn build_demo_read_model() -> CurrentReadModel {
                 purpose: "Stress test the hidden ember secrecy rule during the sect trial."
                     .to_owned(),
                 conflict_intensity: 9,
-                target_words_min: 800,
-                target_words_max: 1000,
+                target_words_min: 2300,
+                target_words_max: 2700,
                 status: SceneStatus::Audited,
                 draft: Some(scene_2_draft),
             },
@@ -171,8 +171,8 @@ pub fn build_demo_read_model() -> CurrentReadModel {
                 pov_character_id: None,
                 purpose: "End with a private hook toward the forbidden ember manual.".to_owned(),
                 conflict_intensity: 7,
-                target_words_min: 650,
-                target_words_max: 850,
+                target_words_min: 2300,
+                target_words_max: 2600,
                 status: SceneStatus::Planned,
                 draft: Some(
                     "A coal-black page warms only when Lin Chen is alone beneath the broken altar."
@@ -287,8 +287,8 @@ fn upsert_submitted_scene(
         pov_character_id: None,
         purpose: "Submitted scene draft".to_owned(),
         conflict_intensity: 5,
-        target_words_min: 700,
-        target_words_max: 900,
+        target_words_min: 2300,
+        target_words_max: 2700,
         draft: Some(text),
         status,
     });
@@ -533,6 +533,33 @@ mod tests {
 
         assert_eq!(result.accepted_scene_count, 2);
         assert_eq!(result.blocked_scene_count, 1);
+    }
+
+    #[test]
+    fn submitted_new_scene_uses_chapter_length_scene_targets() {
+        let scene_id = SceneId(
+            "00000000-0000-0000-0000-000000000701"
+                .parse()
+                .expect("test UUID is valid"),
+        );
+        let result = run_submitted_write_chapter(
+            vec![SubmittedSceneDraft {
+                scene_id: Some(scene_id),
+                text: "A fresh submitted scene draft.".to_owned(),
+            }],
+            None,
+        )
+        .expect("submitted chapter workflow should accept safe scene");
+
+        let scene = result
+            .read_model
+            .scenes
+            .iter()
+            .find(|scene| scene.id == scene_id)
+            .expect("submitted scene should be appended to read model");
+
+        assert_eq!(scene.target_words_min, 2300);
+        assert_eq!(scene.target_words_max, 2700);
     }
 
     #[test]

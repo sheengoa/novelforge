@@ -1444,7 +1444,7 @@ mod tests {
         let json: Value = serde_json::from_slice(&body).expect("body should be JSON");
 
         assert_eq!(json["total_llm_calls"], 1);
-        assert_eq!(json["total_tokens"], 1200);
+        assert_eq!(json["total_tokens"], 8400);
         assert_eq!(json["error_count"], 0);
     }
 

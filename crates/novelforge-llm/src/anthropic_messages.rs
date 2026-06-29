@@ -19,7 +19,7 @@ use crate::{
 };
 
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
-const DEFAULT_MAX_TOKENS: u32 = 4096;
+const DEFAULT_MAX_TOKENS: u32 = 8192;
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -344,7 +344,28 @@ async fn read_stream_body(response: reqwest::Response) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    use crate::config::ProviderConfig;
     use crate::provider::{LlmStreamEvent, LlmUsage};
+
+    #[test]
+    fn prepare_anthropic_stream_request_sets_chapter_length_output_cap() {
+        let provider = super::AnthropicMessagesProvider::new(ProviderConfig {
+            provider_kind: "anthropic_messages".to_owned(),
+            base_url: Some("https://api.anthropic.com/v1".to_owned()),
+            model: "claude-test".to_owned(),
+            api_key_env: None,
+            allow_local_base_url: false,
+        })
+        .expect("anthropic provider config should be valid");
+        let prepared = provider
+            .prepare_stream_request(&crate::provider::LlmRequest::new(
+                "draft_scenes",
+                "写一章。",
+            ))
+            .expect("request should prepare");
+
+        assert_eq!(prepared.body["max_tokens"], 8192);
+    }
 
     #[test]
     fn parse_anthropic_messages_stream_concatenates_text_delta() {

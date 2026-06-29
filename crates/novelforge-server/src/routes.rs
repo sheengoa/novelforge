@@ -1583,10 +1583,12 @@ fn settings_response(settings: ProviderSettingsRequest) -> SettingsResponse {
 }
 
 fn writer_provider_prompt() -> &'static str {
-    r#"Draft three xuanhuan progression scenes.
+    r#"Draft one full xuanhuan chapter in three scenes.
+Target 7000-8000 Chinese characters total for the whole chapter.
 Return only compact JSON with this exact shape:
 {"scene_1":"...","scene_2":"...","scene_3":"..."}
-Each value must be a non-empty scene paragraph. Do not wrap the JSON in markdown."#
+Each value must be a non-empty scene section around 2300-2700 Chinese characters.
+Keep the three scenes continuous, and do not wrap the JSON in markdown."#
 }
 
 #[cfg(test)]
@@ -1619,6 +1621,8 @@ mod tests {
         assert!(prompt.contains("\"scene_1\""));
         assert!(prompt.contains("\"scene_2\""));
         assert!(prompt.contains("\"scene_3\""));
+        assert!(prompt.contains("7000-8000 Chinese characters"));
+        assert!(prompt.contains("2300-2700 Chinese characters"));
         assert!(prompt.contains("Return only compact JSON"));
     }
 }

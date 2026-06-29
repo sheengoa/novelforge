@@ -77,6 +77,7 @@ impl OllamaChatProvider {
             "stream": true,
             "options": {
                 "temperature": 0.2,
+                "num_predict": 8192,
             },
         });
         if request.operation == "draft_scenes" {
@@ -327,6 +328,7 @@ mod tests {
         assert_eq!(prepared.url, "http://127.0.0.1:11434/api/chat");
         assert_eq!(prepared.body["model"], "qwen3:8b");
         assert_eq!(prepared.body["stream"], true);
+        assert_eq!(prepared.body["options"]["num_predict"], 8192);
         assert_eq!(prepared.body["messages"][0]["content"], "写一章。");
     }
 

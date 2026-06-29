@@ -128,8 +128,8 @@ fn build_initial_read_model(
                 pov_character_id: None,
                 purpose: format!("Draft opening scene {index} for {title}."),
                 conflict_intensity: 5,
-                target_words_min: 700,
-                target_words_max: 900,
+                target_words_min: 2300,
+                target_words_max: 2700,
                 status: SceneStatus::Planned,
                 draft: None,
             })

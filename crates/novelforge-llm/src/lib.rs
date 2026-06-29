@@ -12,6 +12,7 @@ pub mod stream_utils;
 mod tests {
     use crate::mock::MockProvider;
     use crate::provider::{LlmProvider, LlmRequest};
+    use serde_json::Value;
 
     #[tokio::test]
     async fn mock_provider_returns_three_scene_payloads() {
@@ -25,7 +26,24 @@ mod tests {
             .expect("draft_scenes should return fixture payload");
 
         assert!(response.text.contains("scene_1"));
-        assert_eq!(response.usage.total_tokens, 1200);
+        let payload: Value =
+            serde_json::from_str(&response.text).expect("mock response should be valid JSON");
+        let chapter_chars: usize = ["scene_1", "scene_2", "scene_3"]
+            .iter()
+            .map(|key| {
+                payload
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .expect("mock scene should be a string")
+                    .chars()
+                    .count()
+            })
+            .sum();
+        assert!(
+            (7_000..=8_000).contains(&chapter_chars),
+            "mock fixture should be chapter-length, got {chapter_chars} chars"
+        );
+        assert_eq!(response.usage.total_tokens, 8400);
         assert_eq!(response.latency_ms, 0);
         assert_eq!(response.retry_count, 0);
         assert_eq!(response.status.as_str(), "ok");

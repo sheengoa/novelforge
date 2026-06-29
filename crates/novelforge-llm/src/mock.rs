@@ -19,8 +19,8 @@ impl LlmProvider for MockProvider {
                     text: MOCK_THREE_SCENES.to_owned(),
                     usage: LlmUsage {
                         prompt_tokens: 400,
-                        completion_tokens: 800,
-                        total_tokens: 1200,
+                        completion_tokens: 8000,
+                        total_tokens: 8400,
                     },
                     finish_reason: "stop".to_owned(),
                     latency_ms: 0,
