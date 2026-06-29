@@ -69,6 +69,16 @@ export function Review() {
     let active = true;
 
     async function loadReview() {
+      if (!currentNovelId) {
+        setReview(null);
+        setQualityReport(null);
+        setFalsePositiveState(null);
+        setHumanConfirmationState(null);
+        setError(null);
+        setIsLoading(false);
+        return;
+      }
+
       setIsLoading(true);
       setError(null);
 
@@ -151,6 +161,12 @@ export function Review() {
           <ArrowRight aria-hidden="true" className="h-4 w-4" />
         </button>
       </section>
+
+      {!currentNovelId ? (
+        <div className="rounded-md border border-border bg-surface-raised p-4 text-sm font-semibold text-muted-foreground">
+          {t("empty.selectNovel")}
+        </div>
+      ) : null}
 
       <section className="grid gap-4 lg:grid-cols-[minmax(0,1.25fr)_minmax(300px,0.75fr)]">
         <AuditPanel />

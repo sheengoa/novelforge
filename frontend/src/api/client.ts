@@ -60,6 +60,7 @@ export type SceneDraftResponse = {
 
 export type StartWriteChapterRequest = {
   idempotency_key?: string;
+  novel_id?: string;
   scene_drafts: SceneDraftSubmission[];
 };
 
@@ -220,11 +221,20 @@ export type CurrentReadModel = {
 };
 
 export function getSessionToken(): string {
-  return (
-    window.localStorage.getItem("novelforge.sessionToken") ||
-    import.meta.env.VITE_NOVELFORGE_SESSION_TOKEN ||
-    "local-dev-token"
-  );
+  const stored = window.localStorage.getItem("novelforge.sessionToken");
+  if (stored) return stored;
+
+  const envToken = import.meta.env.VITE_NOVELFORGE_SESSION_TOKEN;
+  if (envToken) return envToken;
+
+  if (import.meta.env.PROD) {
+    console.warn(
+      "NovelForge: using hardcoded default session token. " +
+        "Set VITE_NOVELFORGE_SESSION_TOKEN or store a token in localStorage " +
+        "for production deployments.",
+    );
+  }
+  return "local-dev-token";
 }
 
 function apiHeaders(hasJsonBody = false): HeadersInit {
@@ -398,10 +408,14 @@ export async function retryJob(queueJobId: string): Promise<JobStatusResponse> {
 export async function getSceneDraft(
   novelId: string,
   sceneId: string,
-): Promise<SceneDraftResponse> {
+): Promise<SceneDraftResponse | null> {
   const response = await fetch(`/api/novels/${novelId}/scenes/${sceneId}/draft`, {
     headers: apiHeaders(),
   });
+
+  if (response.status === 404) {
+    return null;
+  }
 
   if (!response.ok) {
     throw await readError(response, "Failed to fetch scene draft");

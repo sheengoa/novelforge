@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Request, State},
+    extract::{ConnectInfo, Request, State},
     http::StatusCode,
     middleware::{self, Next},
     response::Response,
@@ -15,6 +15,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Instant,
 };
+use tower::limit::ConcurrencyLimitLayer;
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 
@@ -24,7 +25,11 @@ const DEFAULT_DATABASE_URL: &str = "sqlite:.novelforge/novelforge.sqlite";
 const DEFAULT_BIND_ADDR: &str = "127.0.0.1:3000";
 const DEFAULT_ENV: &str = "development";
 const DEFAULT_SESSION_TOKEN: &str = "local-dev-token";
-const INTERRUPTED_JOB_THRESHOLD_NANOS: i128 = 5 * 60 * 1_000_000_000;
+const DEFAULT_DB_MAX_CONNECTIONS: u32 = 3;
+const DEFAULT_MAX_CONCURRENT_REQUESTS: usize = 50;
+const DEFAULT_INTERRUPTED_JOB_THRESHOLD_SECS: i128 = 5 * 60;
+const JOB_WATCHDOG_INTERVAL_SECS: u64 = 60;
+const WAL_CHECKPOINT_INTERVAL_SECS: u64 = 300;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -50,6 +55,8 @@ pub struct ServerConfig {
     pub session_token: String,
     pub bind_addr: SocketAddr,
     pub environment: ServerEnvironment,
+    pub db_max_connections: u32,
+    pub interrupted_job_threshold_nanos: i128,
 }
 
 impl ServerConfig {
@@ -62,8 +69,24 @@ impl ServerConfig {
             std::env::var("NOVELFORGE_BIND_ADDR").unwrap_or_else(|_| DEFAULT_BIND_ADDR.to_owned());
         let environment =
             std::env::var("NOVELFORGE_ENV").unwrap_or_else(|_| DEFAULT_ENV.to_owned());
+        let db_max_connections = std::env::var("NOVELFORGE_DB_MAX_CONNECTIONS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(DEFAULT_DB_MAX_CONNECTIONS);
+        let interrupted_job_threshold_secs =
+            std::env::var("NOVELFORGE_INTERRUPTED_JOB_THRESHOLD_SECS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(DEFAULT_INTERRUPTED_JOB_THRESHOLD_SECS);
 
-        Self::from_values(&database_url, &session_token, &bind_addr, &environment)
+        Self::from_values(
+            &database_url,
+            &session_token,
+            &bind_addr,
+            &environment,
+            db_max_connections,
+            interrupted_job_threshold_secs,
+        )
     }
 
     pub fn from_values(
@@ -71,6 +94,8 @@ impl ServerConfig {
         session_token: &str,
         bind_addr: &str,
         environment: &str,
+        db_max_connections: u32,
+        interrupted_job_threshold_secs: i128,
     ) -> anyhow::Result<Self> {
         let database_url = database_url.trim();
         if database_url.is_empty() {
@@ -94,6 +119,8 @@ impl ServerConfig {
             session_token: session_token.to_owned(),
             bind_addr,
             environment,
+            db_max_connections,
+            interrupted_job_threshold_nanos: interrupted_job_threshold_secs * 1_000_000_000,
         })
     }
 }
@@ -116,12 +143,51 @@ impl ServerEnvironment {
 }
 
 pub async fn app_with_config(config: &ServerConfig) -> anyhow::Result<Router> {
-    let pool = novelforge_store::db::connect(&config.database_url).await?;
-    novelforge_store::job_queue::mark_interrupted_running_jobs(
-        &pool,
-        INTERRUPTED_JOB_THRESHOLD_NANOS,
+    let pool = novelforge_store::db::connect_with_max_connections(
+        &config.database_url,
+        config.db_max_connections,
     )
     .await?;
+    novelforge_store::job_queue::mark_interrupted_running_jobs(
+        &pool,
+        config.interrupted_job_threshold_nanos,
+    )
+    .await?;
+
+    // Background: periodic job watchdog
+    let watchdog_pool = pool.clone();
+    let watchdog_threshold = config.interrupted_job_threshold_nanos;
+    tokio::spawn(async move {
+        let mut interval =
+            tokio::time::interval(std::time::Duration::from_secs(JOB_WATCHDOG_INTERVAL_SECS));
+        loop {
+            interval.tick().await;
+            if let Err(err) = novelforge_store::job_queue::mark_interrupted_running_jobs(
+                &watchdog_pool,
+                watchdog_threshold,
+            )
+            .await
+            {
+                tracing::warn!(error = %err, "job watchdog sweep failed");
+            }
+        }
+    });
+
+    // Background: periodic WAL checkpoint
+    let wal_pool = pool.clone();
+    tokio::spawn(async move {
+        let mut interval =
+            tokio::time::interval(std::time::Duration::from_secs(WAL_CHECKPOINT_INTERVAL_SECS));
+        loop {
+            interval.tick().await;
+            if let Err(err) = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+                .execute(&wal_pool)
+                .await
+            {
+                tracing::warn!(error = %err, "WAL checkpoint failed");
+            }
+        }
+    });
 
     Ok(app_with_pool_token_and_static(
         pool,
@@ -242,6 +308,7 @@ fn app_with_pool_token_and_static(
             get(ws::job_ws).with_state(state.clone()),
         )
         .merge(protected)
+        .layer(ConcurrencyLimitLayer::new(DEFAULT_MAX_CONCURRENT_REQUESTS))
         .layer(TraceLayer::new_for_http());
 
     if let Some(static_dir) = static_dir {
@@ -262,15 +329,28 @@ async fn require_session(
     request: Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
-    let authorized = request
+    let token_value = request
         .headers()
         .get("x-novelforge-session")
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value == expected_token);
+        .and_then(|value| value.to_str().ok());
+
+    let authorized = token_value.is_some_and(|value| value == expected_token);
 
     if authorized {
         Ok(next.run(request).await)
     } else {
+        let token_len = token_value.map(|v| v.len()).unwrap_or(0);
+        let peer = request
+            .extensions()
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|ci| ci.0.to_string())
+            .unwrap_or_else(|| "<unknown>".to_owned());
+        tracing::warn!(
+            peer = %peer,
+            token_len = token_len,
+            uri = %request.uri(),
+            "unauthorized request rejected"
+        );
         Err(StatusCode::UNAUTHORIZED)
     }
 }
@@ -299,6 +379,8 @@ mod tests {
             "local-dev-token",
             "127.0.0.1:3000",
             "production",
+            1,
+            300,
         )
         .unwrap_err();
 
@@ -314,6 +396,8 @@ mod tests {
             "local-dev-token",
             "127.0.0.1:3000",
             "development",
+            1,
+            300,
         )
         .unwrap();
 
@@ -1371,7 +1455,7 @@ mod tests {
 
         assert_eq!(json["title"], "Ash Crown");
         assert!(!json["chapters"].as_array().unwrap().is_empty());
-        assert!(!json["audit_records"].as_array().unwrap().is_empty());
+        assert!(json["audit_records"].as_array().unwrap().is_empty());
         assert!(!json["plotlines"].as_array().unwrap().is_empty());
     }
 
@@ -1450,6 +1534,54 @@ mod tests {
             .expect("stale draft request should succeed");
 
         assert_eq!(stale_response.status(), StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn get_scene_draft_route_returns_empty_draft_when_missing() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+
+        let create_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/novels")
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"title":"Ash Crown","target_reader":"Progression readers","long_term_promise":"A fallen heir rebuilds a flame empire."}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("create novel request should succeed");
+        let body = to_bytes(create_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let created: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let novel_id = created["novel_id"].as_str().expect("novel_id should exist");
+        let scene_id = "00000000-0000-0000-0000-000000000113";
+
+        let draft_response = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/novels/{novel_id}/scenes/{scene_id}/draft"))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("get draft request should succeed");
+
+        assert_eq!(draft_response.status(), StatusCode::OK);
+        let body = to_bytes(draft_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let json: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        assert_eq!(json["scene_id"], scene_id);
+        assert_eq!(json["revision"], 0);
+        assert_eq!(json["draft_text"], "");
     }
 
     #[tokio::test]

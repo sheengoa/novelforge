@@ -1,6 +1,6 @@
 //! Scene draft revision storage.
 
-use anyhow::{bail, Result};
+use anyhow::Result;
 use novelforge_core::{
     api::{validate_draft_text, SceneDraftResponse},
     ids::{NovelId, SceneId},
@@ -11,17 +11,19 @@ use uuid::Uuid;
 
 pub async fn latest_scene_draft(
     pool: &SqlitePool,
+    novel_id: NovelId,
     scene_id: SceneId,
 ) -> Result<Option<SceneDraftResponse>> {
     let row = sqlx::query_as::<_, (String, i64, String)>(
         r#"
         SELECT scene_id, revision, draft_text
         FROM scene_draft_revisions
-        WHERE scene_id = ?
+        WHERE novel_id = ? AND scene_id = ?
         ORDER BY revision DESC
         LIMIT 1
         "#,
     )
+    .bind(novel_id.0.to_string())
     .bind(scene_id.0.to_string())
     .fetch_optional(pool)
     .await?;
@@ -44,8 +46,11 @@ pub async fn save_scene_draft(
     draft_text: String,
 ) -> Result<SceneDraftResponse> {
     if let Err(error) = validate_draft_text(&draft_text) {
-        bail!(error.code());
+        return Err(novelforge_core::errors::CoreError::Validation(error.code().to_owned()).into());
     }
+
+    // Wrap read-check-write in a transaction to close the TOCTOU window
+    let mut tx = pool.begin().await?;
 
     let current_revision: Option<i64> = sqlx::query_scalar(
         r#"
@@ -55,16 +60,14 @@ pub async fn save_scene_draft(
         "#,
     )
     .bind(scene_id.0.to_string())
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await?;
     let current_revision = current_revision.unwrap_or(0) as u64;
 
     if let Some(base_revision) = base_revision {
         if base_revision != current_revision {
-            bail!(
-                "draft revision conflict: base revision {} does not match current revision {}",
-                base_revision,
-                current_revision
+            return Err(
+                novelforge_core::errors::CoreError::DraftConflict { current_revision }.into(),
             );
         }
     }
@@ -94,8 +97,10 @@ pub async fn save_scene_draft(
     .bind(&draft_text)
     .bind(base_revision.map(|revision| revision as i64))
     .bind(created_at)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+
+    tx.commit().await?;
 
     Ok(SceneDraftResponse {
         scene_id,
@@ -137,7 +142,12 @@ mod tests {
             .await
             .unwrap_err();
 
-        assert!(err.to_string().contains("draft revision conflict"));
+        assert!(err
+            .downcast_ref::<novelforge_core::errors::CoreError>()
+            .is_some_and(|e| matches!(
+                e,
+                novelforge_core::errors::CoreError::DraftConflict { .. }
+            )));
     }
 
     #[tokio::test]
@@ -156,5 +166,39 @@ mod tests {
         .unwrap_err();
 
         assert!(err.to_string().contains("draft_too_large"));
+    }
+
+    #[tokio::test]
+    async fn loads_latest_scene_draft_scoped_by_novel() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let first_novel_id = NovelId::new();
+        let second_novel_id = NovelId::new();
+        let scene_id = SceneId::new();
+
+        save_scene_draft(
+            &pool,
+            first_novel_id,
+            scene_id,
+            None,
+            "first novel draft".to_owned(),
+        )
+        .await
+        .unwrap();
+        save_scene_draft(
+            &pool,
+            second_novel_id,
+            scene_id,
+            None,
+            "second novel draft".to_owned(),
+        )
+        .await
+        .unwrap();
+
+        let loaded = latest_scene_draft(&pool, first_novel_id, scene_id)
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(loaded.draft_text, "first novel draft");
     }
 }

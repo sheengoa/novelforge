@@ -15,6 +15,15 @@ test("runs a real provider end-to-end workflow", async ({ page }) => {
     .fill("A fallen heir rebuilds a flame empire.");
   await page.getByRole("button", { name: "Create" }).click();
   await expect(page.getByText("Real Provider Ash Crown", { exact: true })).toBeVisible();
+  const novelsResponse = await page.request.get("/api/novels", {
+    headers: { "x-novelforge-session": "local-dev-token" },
+  });
+  expect(novelsResponse.ok()).toBeTruthy();
+  const novels = (await novelsResponse.json()) as {
+    novels: Array<{ novel_id: string; title: string }>;
+  };
+  const novel = novels.novels.find((item) => item.title === "Real Provider Ash Crown");
+  expect(novel).toBeTruthy();
 
   await page.getByRole("button", { name: "Settings" }).click();
   await page.getByRole("textbox", { name: "Provider kind" }).fill("openai_compatible");
@@ -34,7 +43,19 @@ test("runs a real provider end-to-end workflow", async ({ page }) => {
   });
 
   const writeResponse = await page.request.post("/api/jobs/write-chapter", {
-    headers: { "x-novelforge-session": "local-dev-token" },
+    headers: {
+      "content-type": "application/json",
+      "x-novelforge-session": "local-dev-token",
+    },
+    data: {
+      novel_id: novel!.novel_id,
+      scene_drafts: [
+        {
+          scene_id: null,
+          text: "Lin Chen treats the hidden ember clue as suspicion and revises the scene.",
+        },
+      ],
+    },
   });
   expect(writeResponse.ok()).toBeTruthy();
   const writeJob = await writeResponse.json();

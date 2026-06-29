@@ -16,6 +16,7 @@ serde_json.workspace = true
 sqlx.workspace = true
 time.workspace = true
 tokio.workspace = true
+tower = { version = "0.5", features = ["limit", "util"] }
 tower-http.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

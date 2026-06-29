@@ -49,7 +49,9 @@ export function Settings() {
   const [recoveryMessage, setRecoveryMessage] = useState<string | null>(null);
   const [backupRecoveryMessage, setBackupRecoveryMessage] = useState<string | null>(null);
   const [realProviderCheckMessage, setRealProviderCheckMessage] = useState<string | null>(null);
+  const [providerSaveMessage, setProviderSaveMessage] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [isSavingProvider, setIsSavingProvider] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
@@ -241,6 +243,8 @@ export function Settings() {
   async function handleSaveProviderSettings() {
     try {
       setActionError(null);
+      setProviderSaveMessage(null);
+      setIsSavingProvider(true);
       const saved = await saveProviderSettings({
         provider_kind: providerKind,
         base_url: baseUrl.trim() ? baseUrl.trim() : null,
@@ -249,12 +253,15 @@ export function Settings() {
         allow_local_base_url: allowLocalBaseUrl,
       });
       setSettings(saved);
+      setProviderSaveMessage(t("settings.providerSaved"));
     } catch (error) {
       setActionError(
         error instanceof Error
           ? t("settings.providerSaveFailedWithMessage", { message: error.message })
           : t("settings.providerSaveFailed"),
       );
+    } finally {
+      setIsSavingProvider(false);
     }
   }
 
@@ -333,6 +340,12 @@ export function Settings() {
           className="rounded-md border border-blocker/30 bg-blocker/10 p-4 text-sm font-semibold text-blocker"
         >
           {actionError}
+        </div>
+      ) : null}
+
+      {providerSaveMessage ? (
+        <div className="rounded-md border border-pass/30 bg-pass/10 p-4 text-sm font-semibold text-pass">
+          {providerSaveMessage}
         </div>
       ) : null}
 
@@ -663,9 +676,10 @@ export function Settings() {
           <button
             type="button"
             onClick={handleSaveProviderSettings}
-            className="focus-ring inline-flex h-10 items-center justify-center rounded-md bg-accent px-3 text-sm font-semibold text-accent-foreground"
+            disabled={isSavingProvider}
+            className="focus-ring inline-flex h-10 items-center justify-center rounded-md bg-accent px-3 text-sm font-semibold text-accent-foreground disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {t("settings.saveProvider")}
+            {isSavingProvider ? t("common.saving") : t("settings.saveProvider")}
           </button>
           <button
             type="button"

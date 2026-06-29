@@ -8,7 +8,8 @@ use novelforge_core::api::{
     CreateNovelRequest, CurrentReadModel, JobRequest, JobResponse, JobStatusResponse,
     ListNovelsResponse, ProviderHealthResponse, ProviderSettingsRequest,
     QualityConfirmationRequest, QualityConfirmationResponse, RecoveryActionResponse,
-    SaveSceneDraftRequest, SettingsResponse, StartWriteChapterRequest, ValidationError,
+    SaveSceneDraftRequest, SceneDraftResponse, SettingsResponse, StartWriteChapterRequest,
+    ValidationError,
 };
 use novelforge_core::ids::{JobId, NovelId, SceneId};
 use novelforge_core::models::{AuditSeverity, FinalVerdict, RiskAction};
@@ -421,18 +422,29 @@ async fn record_provider_error(
 
 pub async fn get_scene_draft(
     State(state): State<AppState>,
-    Path((_novel_id, scene_id)): Path<(String, String)>,
+    Path((novel_id, scene_id)): Path<(String, String)>,
 ) -> Response {
+    let Ok(novel_uuid) = novel_id.parse() else {
+        return bad_request("invalid_novel_id");
+    };
     let Ok(scene_uuid) = scene_id.parse() else {
         return bad_request("invalid_scene_id");
     };
 
-    match novelforge_store::drafts::latest_scene_draft(&state.pool, SceneId(scene_uuid)).await {
+    match novelforge_store::drafts::latest_scene_draft(
+        &state.pool,
+        NovelId(novel_uuid),
+        SceneId(scene_uuid),
+    )
+    .await
+    {
         Ok(Some(draft)) => (StatusCode::OK, Json(draft)).into_response(),
         Ok(None) => (
-            StatusCode::NOT_FOUND,
-            Json(ErrorResponse {
-                error: "draft_not_found",
+            StatusCode::OK,
+            Json(SceneDraftResponse {
+                scene_id: SceneId(scene_uuid),
+                revision: 0,
+                draft_text: String::new(),
             }),
         )
             .into_response(),
@@ -471,13 +483,49 @@ pub async fn save_scene_draft(
     .await
     {
         Ok(response) => (StatusCode::OK, Json(response)).into_response(),
-        Err(error) if error.to_string().contains("draft revision conflict") => (
-            StatusCode::CONFLICT,
-            Json(ErrorResponse {
-                error: "draft_revision_conflict",
-            }),
-        )
-            .into_response(),
+        Err(ref error)
+            if error
+                .downcast_ref::<novelforge_core::errors::CoreError>()
+                .is_some_and(|e| {
+                    matches!(e, novelforge_core::errors::CoreError::DraftConflict { .. })
+                }) =>
+        {
+            (
+                StatusCode::CONFLICT,
+                Json(ErrorResponse {
+                    error: "draft_revision_conflict",
+                }),
+            )
+                .into_response()
+        }
+        Err(ref error)
+            if error
+                .downcast_ref::<novelforge_core::errors::CoreError>()
+                .is_some_and(|e| {
+                    matches!(e, novelforge_core::errors::CoreError::Validation(_))
+                }) =>
+        {
+            let code = error
+                .downcast_ref::<novelforge_core::errors::CoreError>()
+                .unwrap()
+                .code();
+            match code {
+                "empty_draft_text" => (
+                    StatusCode::BAD_REQUEST,
+                    Json(ErrorResponse {
+                        error: "empty_draft_text",
+                    }),
+                ),
+                "draft_too_large" => (
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    Json(ErrorResponse {
+                        error: "draft_too_large",
+                    }),
+                ),
+                _ => (StatusCode::BAD_REQUEST, Json(ErrorResponse { error: code })),
+            }
+            .into_response()
+        }
         Err(error) => {
             tracing::error!(error = %error, "save scene draft failed");
             (
@@ -895,14 +943,25 @@ async fn load_current_read_model_response(pool: &SqlitePool) -> Result<CurrentRe
     }
 }
 
-pub async fn settings(State(state): State<AppState>) -> Json<SettingsResponse> {
-    let settings = novelforge_store::settings::load_provider_settings(&state.pool)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_else(default_provider_settings);
-
-    Json(settings_response(settings))
+pub async fn settings(State(state): State<AppState>) -> Response {
+    match novelforge_store::settings::load_provider_settings(&state.pool).await {
+        Ok(Some(settings)) => (StatusCode::OK, Json(settings_response(settings))).into_response(),
+        Ok(None) => (
+            StatusCode::OK,
+            Json(settings_response(default_provider_settings())),
+        )
+            .into_response(),
+        Err(error) => {
+            tracing::error!(error = %error, "load settings failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    error: "settings_unavailable",
+                }),
+            )
+                .into_response()
+        }
+    }
 }
 
 pub async fn save_provider_settings(
@@ -941,18 +1000,47 @@ pub async fn save_provider_settings(
     }
 }
 
-pub async fn provider_health(State(state): State<AppState>) -> Json<ProviderHealthResponse> {
-    let settings = novelforge_store::settings::load_provider_settings(&state.pool)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_else(default_provider_settings);
+pub async fn provider_health(State(state): State<AppState>) -> Response {
+    let settings = match novelforge_store::settings::load_provider_settings(&state.pool).await {
+        Ok(Some(settings)) => settings,
+        Ok(None) => default_provider_settings(),
+        Err(error) => {
+            tracing::error!(error = %error, "load settings for provider health failed");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorResponse {
+                    error: "settings_unavailable",
+                }),
+            )
+                .into_response();
+        }
+    };
+
+    // Not configured: report as "unconfigured" rather than "ok"
+    if settings.api_key_env.is_none() {
+        return Json(ProviderHealthResponse {
+            status: "unconfigured".to_owned(),
+            provider_kind: settings.provider_kind,
+            model: settings.model,
+        })
+        .into_response();
+    }
+
+    // Check if the actual API key env var is set
+    let api_key_set = std::env::var(settings.api_key_env.as_deref().unwrap_or("")).is_ok();
+
+    let status = if api_key_set {
+        "configured".to_owned()
+    } else {
+        "missing_credentials".to_owned()
+    };
 
     Json(ProviderHealthResponse {
-        status: "ok".to_owned(),
+        status,
         provider_kind: settings.provider_kind,
         model: settings.model,
     })
+    .into_response()
 }
 
 pub async fn diagnostics(State(state): State<AppState>) -> Response {

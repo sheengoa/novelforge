@@ -94,11 +94,12 @@ type SceneBoardProps = {
 };
 
 export function SceneBoard({
-  scenes = defaultScenes,
+  scenes,
   selectedScene = "scene-three",
   onSelectScene,
 }: SceneBoardProps) {
   const { t } = useI18n();
+  const visibleScenes = scenes ?? defaultScenes;
 
   return (
     <section className="workbench-panel rounded-lg p-5 sm:p-6" aria-labelledby="scene-board-title">
@@ -110,12 +111,17 @@ export function SceneBoard({
           </h2>
         </div>
         <p className="text-sm text-muted-foreground">
-          {scenes.length} {t("component.scenesTracked")}
+          {visibleScenes.length} {t("component.scenesTracked")}
         </p>
       </div>
 
       <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-        {scenes.map((scene) => {
+        {visibleScenes.length === 0 ? (
+          <div className="rounded-md border border-border bg-surface-raised p-4 text-sm leading-6 text-muted-foreground sm:col-span-2 xl:col-span-5">
+            {t("empty.selectNovel")}
+          </div>
+        ) : null}
+        {visibleScenes.map((scene) => {
           const meta = metaForStatus(scene.status);
           const Icon = meta.icon;
           const selected = scene.id === selectedScene;

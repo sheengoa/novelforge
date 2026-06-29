@@ -72,29 +72,19 @@ describe("Editor", () => {
     resetSessionStore();
   });
 
-  it("shows localized Chinese editor and drafting component demo copy by default", () => {
+  it("shows a clean empty editor state before a novel is selected", () => {
     render(<Editor />);
 
     expect(screen.getByRole("heading", { name: "编辑器" })).toBeTruthy();
-    expect(screen.getAllByText("第七章：债炉").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("场景三").length).toBeGreaterThanOrEqual(3);
-    expect(screen.getByText("已保存")).toBeTruthy();
-    expect(screen.getByText("章节承诺")).toBeTruthy();
-    expect(screen.getByText("读者契约")).toBeTruthy();
-    expect(screen.getByText("提升烬债压力")).toBeTruthy();
-    expect(screen.getByText("控制 Mei 的信息获取范围")).toBeTruthy();
-    expect(screen.getAllByText("已兑现").length).toBeGreaterThan(0);
-    expect(screen.getByText("有风险")).toBeTruthy();
-    expect(screen.getByText("场景看板")).toBeTruthy();
-    expect(screen.getByText("章节验收流水线")).toBeTruthy();
-    expect(screen.getByText("4 个场景")).toBeTruthy();
-    expect(screen.getByText("存在信息泄露，需重写或引用已确认的证据。")).toBeTruthy();
+    expect(screen.getByText("请先创建或选择一部小说。")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "提交章节" })).toHaveProperty("disabled", true);
+    expect(screen.queryByText("第七章：债炉")).toBeNull();
+    expect(screen.queryByText("提升烬债压力")).toBeNull();
+    expect(screen.queryByText("存在信息泄露，需重写或引用已确认的证据。")).toBeNull();
 
     expect(screen.queryByText("Chapter 7: The Debt Furnace")).toBeNull();
-    expect(screen.queryByText("Scene three")).toBeNull();
     expect(screen.queryByText("Raise ember debt pressure")).toBeNull();
     expect(screen.queryByText("Waiting for scene three arbitration.")).toBeNull();
-    expect(screen.queryByText("saved")).toBeNull();
   });
 
   it("keeps local demo draft content as authored store data", () => {
@@ -109,7 +99,12 @@ describe("Editor", () => {
   });
 
   it("shows submit failure and does not create a demo job state", async () => {
-    useSessionStore.setState({ currentTaskId: null, websocketStatus: "idle" });
+    useSessionStore.setState({
+      currentNovelId: "00000000-0000-0000-0000-000000000201",
+      currentNovelName: "Ash Crown",
+      currentTaskId: null,
+      websocketStatus: "idle",
+    });
     mockedStartWriteChapter.mockRejectedValue(new Error("provider offline"));
 
     render(<Editor />);
@@ -127,6 +122,10 @@ describe("Editor", () => {
   });
 
   it("shows provider timeout recovery guidance", async () => {
+    useSessionStore.setState({
+      currentNovelId: "00000000-0000-0000-0000-000000000201",
+      currentNovelName: "Ash Crown",
+    });
     mockedStartWriteChapter.mockRejectedValue(new Error("provider timeout"));
 
     render(<Editor />);
@@ -137,6 +136,10 @@ describe("Editor", () => {
   });
 
   it("shows non-JSON provider recovery guidance", async () => {
+    useSessionStore.setState({
+      currentNovelId: "00000000-0000-0000-0000-000000000201",
+      currentNovelName: "Ash Crown",
+    });
     mockedStartWriteChapter.mockRejectedValue(new Error("malformed JSON provider payload"));
 
     render(<Editor />);
@@ -147,6 +150,11 @@ describe("Editor", () => {
   });
 
   it("shows job recovery controls while a job is running", async () => {
+    useSessionStore.setState({
+      currentNovelId: "00000000-0000-0000-0000-000000000201",
+      currentNovelName: "Ash Crown",
+    });
+
     render(<Editor />);
 
     expect(await screen.findByRole("button", { name: "取消任务" })).toBeTruthy();
@@ -155,8 +163,26 @@ describe("Editor", () => {
     expect(screen.getByRole("button", { name: "保留本地副本" })).toBeTruthy();
   });
 
+  it("clears built-in draft text when a selected novel has no saved draft", async () => {
+    useSessionStore.setState({
+      currentNovelId: "00000000-0000-0000-0000-000000000201",
+      currentNovelName: "Ash Crown",
+    });
+    mockedGetSceneDraft.mockResolvedValue(null);
+
+    render(<Editor />);
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("场景草稿")).toHaveProperty("value", "");
+    });
+  });
+
   it("cancels the current backend job", async () => {
-    useSessionStore.setState({ currentTaskId: "queue-job-1" });
+    useSessionStore.setState({
+      currentNovelId: "00000000-0000-0000-0000-000000000201",
+      currentNovelName: "Ash Crown",
+      currentTaskId: "queue-job-1",
+    });
     mockedCancelJob.mockResolvedValue({
       queue_job_id: "queue-job-1",
       status: "cancelled",
@@ -176,7 +202,11 @@ describe("Editor", () => {
   });
 
   it("retries the current backend job", async () => {
-    useSessionStore.setState({ currentTaskId: "queue-job-1" });
+    useSessionStore.setState({
+      currentNovelId: "00000000-0000-0000-0000-000000000201",
+      currentNovelName: "Ash Crown",
+      currentTaskId: "queue-job-1",
+    });
     mockedRetryJob.mockResolvedValue({
       queue_job_id: "queue-job-1",
       status: "retry_queued",
@@ -196,6 +226,10 @@ describe("Editor", () => {
   });
 
   it("submits the current editor draft to the backend", async () => {
+    useSessionStore.setState({
+      currentNovelId: "00000000-0000-0000-0000-000000000201",
+      currentNovelName: "Ash Crown",
+    });
     mockedStartWriteChapter.mockResolvedValue({
       job_id: "00000000-0000-0000-0000-000000000999",
       accepted_scene_count: 1,
@@ -211,6 +245,7 @@ describe("Editor", () => {
     await waitFor(() => {
       expect(mockedStartWriteChapter).toHaveBeenCalledWith({
         idempotency_key: expect.any(String),
+        novel_id: "00000000-0000-0000-0000-000000000201",
         scene_drafts: [
           {
             scene_id: "00000000-0000-0000-0000-000000000113",
@@ -219,6 +254,22 @@ describe("Editor", () => {
         ],
       });
     });
+  });
+
+  it("shows visible feedback when marking a draft saved", async () => {
+    useSessionStore.setState({
+      currentNovelId: "00000000-0000-0000-0000-000000000201",
+      currentNovelName: "Ash Crown",
+    });
+
+    render(<Editor />);
+
+    fireEvent.change(screen.getByLabelText("场景草稿"), {
+      target: { value: "A clean production draft." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "标记已保存" }));
+
+    expect(await screen.findByText("草稿已标记为已保存。")).toBeTruthy();
   });
 
   it("autosaves dirty drafts with the current base revision", async () => {

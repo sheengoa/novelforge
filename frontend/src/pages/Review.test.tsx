@@ -6,7 +6,11 @@ import { Review } from "./Review";
 
 describe("Review", () => {
   beforeEach(() => {
-    useSessionStore.setState({ language: "zh" });
+    useSessionStore.setState({
+      language: "zh",
+      currentNovelId: "00000000-0000-0000-0000-000000000201",
+      currentNovelName: "Ash Crown",
+    });
   });
 
   afterEach(() => {

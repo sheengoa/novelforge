@@ -33,6 +33,12 @@ export function PlotLines() {
     let active = true;
 
     async function loadPlotLines() {
+      if (!currentNovelId) {
+        setReadModel(null);
+        setLoadError(null);
+        return;
+      }
+
       try {
         const current = await getCurrentReadModel(currentNovelId);
 
@@ -91,6 +97,11 @@ export function PlotLines() {
       </section>
 
       <section className="grid gap-4 lg:grid-cols-3" aria-label={t("plot.storyLineList")}>
+        {!currentNovelId ? (
+          <div className="rounded-md border border-border bg-surface-raised p-4 text-sm font-semibold text-muted-foreground lg:col-span-3">
+            {t("empty.selectNovel")}
+          </div>
+        ) : null}
         {loadError ? (
           <div
             role="alert"
@@ -127,7 +138,7 @@ export function PlotLines() {
         ))}
       </section>
 
-      <SceneBoard scenes={scenes} selectedScene={scenes[0]?.id} />
+      {currentNovelId ? <SceneBoard scenes={scenes} selectedScene={scenes[0]?.id} /> : null}
 
       <section className="workbench-panel rounded-lg p-5 sm:p-6">
         <div className="flex items-center gap-2 text-sm font-medium text-muted-foreground">

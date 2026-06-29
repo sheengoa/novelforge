@@ -1,6 +1,23 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
+
+async function createNovelViaApi(page: Page) {
+  const response = await page.request.post("/api/novels", {
+    headers: {
+      "content-type": "application/json",
+      "x-novelforge-session": "local-dev-token",
+    },
+    data: {
+      title: `Accessible Ash Crown ${Date.now()}`,
+      target_reader: "Progression readers",
+      long_term_promise: "A fallen heir rebuilds a flame empire.",
+    },
+  });
+
+  expect(response.ok()).toBeTruthy();
+}
 
 test("keyboard navigation reaches primary controls and labelled forms", async ({ page }) => {
+  await createNovelViaApi(page);
   await page.goto("/");
 
   await page.keyboard.press("Tab");

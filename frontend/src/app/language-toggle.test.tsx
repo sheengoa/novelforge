@@ -78,8 +78,8 @@ describe("language toggle", () => {
 
     fireEvent.click(screen.getAllByRole("button", { name: "编辑器" })[0]);
     expect(screen.getByRole("heading", { name: "编辑器" })).toBeTruthy();
-    expect(screen.getByText("第七章：债炉")).toBeTruthy();
-    expect(screen.getAllByText("场景一").length).toBeGreaterThan(0);
+    expect(screen.getByText("请先创建或选择一部小说。")).toBeTruthy();
+    expect(screen.queryByText("第七章：债炉")).toBeNull();
     expectNoRepresentativeOldEnglishCopy();
 
     fireEvent.click(screen.getAllByRole("button", { name: "设置" })[0]);

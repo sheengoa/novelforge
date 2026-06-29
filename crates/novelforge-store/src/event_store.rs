@@ -126,6 +126,18 @@ impl EventStore {
     }
 
     pub async fn load_all(&self, novel_id: NovelId) -> Result<Vec<EventEnvelope>> {
+        self.load_paginated(novel_id, None, None).await
+    }
+
+    pub async fn load_paginated(
+        &self,
+        novel_id: NovelId,
+        limit: Option<u32>,
+        offset: Option<u32>,
+    ) -> Result<Vec<EventEnvelope>> {
+        let limit = limit.unwrap_or(u32::MAX);
+        let offset = offset.unwrap_or(0);
+
         let rows = sqlx::query(
             r#"
             SELECT
@@ -144,13 +156,25 @@ impl EventStore {
             FROM event_store
             WHERE novel_id = ?
             ORDER BY sequence ASC
+            LIMIT ? OFFSET ?
             "#,
         )
         .bind(novel_id.0.to_string())
+        .bind(limit as i64)
+        .bind(offset as i64)
         .fetch_all(&self.pool)
         .await?;
 
         rows.into_iter().map(row_to_envelope).collect()
+    }
+
+    pub async fn count_events(&self, novel_id: NovelId) -> Result<u64> {
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM event_store WHERE novel_id = ?")
+            .bind(novel_id.0.to_string())
+            .fetch_one(&self.pool)
+            .await?;
+
+        Ok(count as u64)
     }
 }
 

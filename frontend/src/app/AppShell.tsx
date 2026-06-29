@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { clsx } from "clsx";
 
 import { createNovel, listNovels, type NovelSummary } from "../api/client";
@@ -79,10 +79,48 @@ export function AppShell({ children }: AppShellProps) {
   const setCurrentPage = useSessionStore((state) => state.setCurrentPage);
   const [novels, setNovels] = useState<NovelSummary[]>([]);
   const [isLoadingNovels, setIsLoadingNovels] = useState(true);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const [isCreatingNovel, setIsCreatingNovel] = useState(false);
   const [title, setTitle] = useState("");
   const [targetReader, setTargetReader] = useState("");
   const [longTermPromise, setLongTermPromise] = useState("");
+
+  // Focus-trap the create-novel dialog
+  useEffect(() => {
+    if (!isCreatingNovel) return;
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+
+    const previousFocus = document.activeElement as HTMLElement | null;
+
+    // Focus first input on open
+    const firstInput = dialog.querySelector<HTMLInputElement>("input, textarea, button");
+    firstInput?.focus();
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key !== "Tab") return;
+      const focusable = dialog!.querySelectorAll<HTMLElement>(
+        "input, textarea, button, [tabindex]:not([tabindex='-1'])",
+      );
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      previousFocus?.focus();
+    };
+  }, [isCreatingNovel]);
+
   const activeLabel = t(
     navigationItems.find((item) => item.page === currentPage)?.labelKey ?? "nav.dashboard",
   );
@@ -260,6 +298,7 @@ export function AppShell({ children }: AppShellProps) {
 
       {isCreatingNovel ? (
         <div
+          ref={dialogRef}
           role="dialog"
           aria-modal="true"
           aria-labelledby="new-novel-title"

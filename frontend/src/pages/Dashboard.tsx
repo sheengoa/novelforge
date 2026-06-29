@@ -52,12 +52,19 @@ export function Dashboard() {
   const setCurrentPage = useSessionStore((state) => state.setCurrentPage);
   const [readModel, setReadModel] = useState<CurrentReadModel | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     let active = true;
 
     async function loadReadModel() {
+      if (!currentNovelId) {
+        setReadModel(null);
+        setLoadError(null);
+        return;
+      }
+
       try {
         const current = await getCurrentReadModel(currentNovelId);
 
@@ -163,8 +170,9 @@ export function Dashboard() {
         <div className="flex flex-wrap gap-3">
           <button
             type="button"
+            disabled={!currentNovelId}
             onClick={() => setCurrentPage("editor")}
-            className="focus-ring inline-flex h-11 items-center justify-center gap-2 rounded-md bg-accent px-4 text-sm font-semibold text-accent-foreground transition hover:opacity-95"
+            className="focus-ring inline-flex h-11 items-center justify-center gap-2 rounded-md bg-accent px-4 text-sm font-semibold text-accent-foreground transition hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-60"
           >
             <PenLine aria-hidden="true" className="h-4 w-4" />
             {t("dashboard.continueWriting")}
@@ -173,12 +181,25 @@ export function Dashboard() {
             type="button"
             aria-label={t("dashboard.pauseTask")}
             title={t("dashboard.pauseTask")}
+            onClick={() => setActionMessage(t("dashboard.paused"))}
             className="focus-ring inline-flex h-11 w-11 items-center justify-center rounded-md border border-border bg-surface text-muted-foreground transition hover:bg-surface-raised hover:text-foreground"
           >
             <Pause aria-hidden="true" className="h-4 w-4" />
           </button>
         </div>
       </section>
+
+      {!currentNovelId ? (
+        <div className="rounded-md border border-border bg-surface-raised p-4 text-sm font-semibold text-muted-foreground">
+          {t("empty.selectNovel")}
+        </div>
+      ) : null}
+
+      {actionMessage ? (
+        <div className="rounded-md border border-pass/30 bg-pass/10 p-4 text-sm font-semibold text-pass">
+          {actionMessage}
+        </div>
+      ) : null}
 
       {loadError ? (
         <div

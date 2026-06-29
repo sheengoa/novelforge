@@ -2,26 +2,45 @@ import { expect, type Page, test } from "@playwright/test";
 
 test.describe.configure({ mode: "serial" });
 
-async function seedBlockedDraft(page: Page) {
+async function createNovelViaApi(page: Page, title = `Ash Crown ${Date.now()}`) {
+  const response = await page.request.post("/api/novels", {
+    headers: {
+      "content-type": "application/json",
+      "x-novelforge-session": "local-dev-token",
+    },
+    data: {
+      title,
+      target_reader: "Progression readers",
+      long_term_promise: "A fallen heir rebuilds a flame empire.",
+    },
+  });
+
+  expect(response.ok()).toBeTruthy();
+  return response.json() as Promise<{ novel_id: string; title: string }>;
+}
+
+async function seedDraftForNovel(page: Page, novelId: string, text: string) {
   const response = await page.request.post("/api/jobs/write-chapter", {
     headers: {
       "content-type": "application/json",
       "x-novelforge-session": "local-dev-token",
     },
     data: {
+      novel_id: novelId,
       scene_drafts: [
         {
           scene_id: null,
-          text: "The elder announces the hidden ember secret before the whole sect.",
+          text,
         },
       ],
     },
   });
 
   expect(response.ok()).toBeTruthy();
-  const job = await response.json();
-  expect(job.accepted_scene_count).toBe(0);
-  expect(job.blocked_scene_count).toBe(1);
+  return response.json() as Promise<{
+    accepted_scene_count: number;
+    blocked_scene_count: number;
+  }>;
 }
 
 async function useGlobalWorkbenchScope(page: Page) {
@@ -61,8 +80,7 @@ async function expectActionUnderBudget(
   expect(endedAt - startedAt).toBeLessThan(budgetMs);
 }
 
-test("shows the workbench dashboard smoke signals", async ({ page }) => {
-  await seedBlockedDraft(page);
+test("shows a clean empty state without demo data", async ({ page }) => {
   await useGlobalWorkbenchScope(page);
 
   const startedAt = Date.now();
@@ -70,8 +88,27 @@ test("shows the workbench dashboard smoke signals", async ({ page }) => {
 
   await expect(page.getByRole("heading", { name: "NovelForge 工作台" })).toBeVisible();
   expect(Date.now() - startedAt).toBeLessThan(2_000);
+  await expect(page.getByText("请先创建或选择一部小说。")).toBeVisible();
+  await expect(page.getByText("Hidden ember path")).toHaveCount(0);
+});
+
+test("shows the workbench dashboard smoke signals", async ({ page }) => {
+  const novel = await createNovelViaApi(page);
+  const job = await seedDraftForNovel(
+    page,
+    novel.novel_id,
+    "The elder announces the hidden ember secret before the whole sect.",
+  );
+  expect(job.accepted_scene_count).toBe(0);
+  expect(job.blocked_scene_count).toBe(1);
+
+  const startedAt = Date.now();
+  await page.goto("/");
+
+  await expect(page.getByRole("heading", { name: "NovelForge 工作台" })).toBeVisible();
+  expect(Date.now() - startedAt).toBeLessThan(2_000);
   await expect(page.getByRole("button", { name: "继续写作" })).toBeVisible();
-  await expect(page.getByText("Hidden ember path")).toBeVisible();
+  await expect(page.getByText(novel.title, { exact: true })).toBeVisible();
 
   const riskMetric = page
     .getByText("风险", { exact: true })
@@ -105,8 +142,14 @@ test("shows the workbench dashboard smoke signals", async ({ page }) => {
 });
 
 test("submitted safe draft clears fatal blocker", async ({ page }) => {
-  await seedBlockedDraft(page);
-  await useGlobalWorkbenchScope(page);
+  const novel = await createNovelViaApi(page);
+  const job = await seedDraftForNovel(
+    page,
+    novel.novel_id,
+    "The elder announces the hidden ember secret before the whole sect.",
+  );
+  expect(job.accepted_scene_count).toBe(0);
+  expect(job.blocked_scene_count).toBe(1);
 
   await page.goto("/");
   await page.getByRole("button", { name: "打开审稿" }).click();
@@ -166,6 +209,7 @@ test("switches core workbench copy between Chinese and English", async ({ page }
 });
 
 test("shows production recovery controls", async ({ page }) => {
+  await createNovelViaApi(page);
   await page.goto("/");
   await expectActionUnderBudget(
     page,
@@ -187,6 +231,7 @@ test("shows production recovery controls", async ({ page }) => {
 });
 
 test("route navigation stays under the local performance budget", async ({ page }) => {
+  await createNovelViaApi(page);
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "NovelForge 工作台" })).toBeVisible();
 

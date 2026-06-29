@@ -49,6 +49,7 @@ export function Editor() {
   const [draftConflict, setDraftConflict] = useState<LocalizedMessage | null>(null);
   const [draftRecoveryMessage, setDraftRecoveryMessage] = useState<string | null>(null);
   const [jobRecoveryMessage, setJobRecoveryMessage] = useState<string | null>(null);
+  const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [draftRevision, setDraftRevision] = useState<number | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const currentChapter = t(currentChapterKey);
@@ -66,8 +67,8 @@ export function Editor() {
         const loaded = await getSceneDraft(currentNovelId, currentSceneId);
 
         if (active) {
-          setDraft(loaded.draft_text);
-          setDraftRevision(loaded.revision);
+          setDraft(loaded?.draft_text ?? "");
+          setDraftRevision(loaded?.revision ?? null);
           markSaved();
         }
       } catch {
@@ -114,6 +115,11 @@ export function Editor() {
   }, [currentNovelId, currentSceneId, draft, draftRevision, markSaved, saveState]);
 
   async function handleSubmit() {
+    if (!currentNovelId) {
+      setSubmitError(t("editor.selectNovelFirst"));
+      return;
+    }
+
     setSubmitError(null);
     setSubmitRecoveryHint(null);
     setIsSubmitting(true);
@@ -122,6 +128,7 @@ export function Editor() {
       const idempotencyKey = globalThis.crypto?.randomUUID?.() ?? `${currentSceneId}-${Date.now()}`;
       const result = await startWriteChapter({
         idempotency_key: idempotencyKey,
+        novel_id: currentNovelId,
         scene_drafts: [
           {
             scene_id: currentSceneId,
@@ -152,8 +159,8 @@ export function Editor() {
     }
 
     const loaded = await getSceneDraft(currentNovelId, currentSceneId);
-    setDraft(loaded.draft_text);
-    setDraftRevision(loaded.revision);
+    setDraft(loaded?.draft_text ?? "");
+    setDraftRevision(loaded?.revision ?? null);
     setDraftConflict(null);
     setDraftRecoveryMessage(null);
     markSaved();
@@ -223,8 +230,12 @@ export function Editor() {
         <div className="flex flex-wrap gap-3">
           <button
             type="button"
-            onClick={markSaved}
-            className="focus-ring inline-flex h-11 items-center justify-center gap-2 rounded-md border border-border bg-surface px-4 text-sm font-semibold transition hover:bg-surface-raised"
+            disabled={!currentNovelId}
+            onClick={() => {
+              markSaved();
+              setActionMessage(t("editor.markSavedFeedback"));
+            }}
+            className="focus-ring inline-flex h-11 items-center justify-center gap-2 rounded-md border border-border bg-surface px-4 text-sm font-semibold transition hover:bg-surface-raised disabled:cursor-not-allowed disabled:opacity-60"
           >
             <Save aria-hidden="true" className="h-4 w-4" />
             {t("editor.markSaved")}
@@ -232,7 +243,7 @@ export function Editor() {
           <button
             type="button"
             onClick={handleSubmit}
-            disabled={isSubmitting}
+            disabled={isSubmitting || !currentNovelId}
             className="focus-ring inline-flex h-11 items-center justify-center gap-2 rounded-md bg-accent px-4 text-sm font-semibold text-accent-foreground transition hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-60"
           >
             <SendHorizonal aria-hidden="true" className="h-4 w-4" />
@@ -248,6 +259,18 @@ export function Editor() {
           </button>
         </div>
       </section>
+
+      {!currentNovelId ? (
+        <div className="rounded-md border border-border bg-surface-raised p-4 text-sm font-semibold text-muted-foreground">
+          {t("empty.selectNovel")}
+        </div>
+      ) : null}
+
+      {actionMessage ? (
+        <div className="rounded-md border border-pass/30 bg-pass/10 p-4 text-sm font-semibold text-pass">
+          {actionMessage}
+        </div>
+      ) : null}
 
       {submitError ? (
         <div
@@ -269,6 +292,7 @@ export function Editor() {
         </div>
       ) : null}
 
+      {currentNovelId ? (
       <section className="workbench-panel rounded-lg p-5 sm:p-6" aria-labelledby="recovery-controls-title">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
@@ -318,7 +342,9 @@ export function Editor() {
           <p className="mt-3 text-sm font-semibold text-risk">{jobRecoveryMessage}</p>
         ) : null}
       </section>
+      ) : null}
 
+      {currentNovelId ? (
       <section className="grid gap-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(320px,0.75fr)]">
         <div className="workbench-panel rounded-lg p-5 sm:p-6">
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -360,17 +386,20 @@ export function Editor() {
           </div>
         </div>
       </section>
+      ) : null}
 
-      <SceneBoard
-        scenes={editorScenes.map(({ id, titleKey, status, summaryKey }) => ({
-          id,
-          titleKey,
-          status,
-          summaryKey,
-        }))}
-        selectedScene={currentSceneId}
-        onSelectScene={setCurrentScene}
-      />
+      {currentNovelId ? (
+        <SceneBoard
+          scenes={editorScenes.map(({ id, titleKey, status, summaryKey }) => ({
+            id,
+            titleKey,
+            status,
+            summaryKey,
+          }))}
+          selectedScene={currentSceneId}
+          onSelectScene={setCurrentScene}
+        />
+      ) : null}
     </div>
   );
 }

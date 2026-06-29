@@ -6,8 +6,11 @@ use novelforge_core::{
         CreateNovelRequest, CreateNovelResponse, CurrentReadModel, ExportedChapter,
         NovelExportResponse,
     },
-    ids::{ChapterId, NovelId},
-    models::{AuthorIntent, GenreId, Novel, NovelStatus},
+    ids::{ChapterId, NovelId, PlotLineId, SceneId},
+    models::{
+        AuthorIntent, ChapterPromise, CurrentFocus, ForgetRisk, GenreId, Novel, NovelStatus,
+        OpeningPack, PlotLine, PlotLineKind, PlotLineStatus, Scene, SceneStatus,
+    },
 };
 use novelforge_store::{
     novels::{insert_novel, NewNovel},
@@ -41,34 +44,14 @@ pub async fn create_novel(
     )
     .await?;
 
-    let mut read_model = crate::workflow::build_demo_read_model();
-    read_model.novel = Novel {
-        id: novel_id,
-        title: request.title.clone(),
-        genre,
-        status: NovelStatus::Drafting,
-        created_at: now,
-        updated_at: now,
-    };
-    read_model.author_intent = AuthorIntent {
+    let read_model = build_initial_read_model(
         novel_id,
-        target_reader: request.target_reader,
-        long_term_promise: request.long_term_promise.clone(),
-        must_keep: Vec::new(),
-        must_avoid: Vec::new(),
-        tone_preference: Vec::new(),
-    };
-    read_model.current_focus.novel_id = novel_id;
-    read_model.opening_pack.novel_id = novel_id;
-    read_model.opening_pack.long_term_promise = request.long_term_promise;
-
-    for plotline in &mut read_model.plotlines {
-        plotline.novel_id = novel_id;
-    }
-
-    for scene in &mut read_model.scenes {
-        scene.novel_id = novel_id;
-    }
+        now,
+        request.title.clone(),
+        genre,
+        request.target_reader.clone(),
+        request.long_term_promise.clone(),
+    );
 
     save_current_read_model(pool, novel_id, &read_model).await?;
 
@@ -76,6 +59,94 @@ pub async fn create_novel(
         novel_id,
         title: request.title,
     })
+}
+
+fn build_initial_read_model(
+    novel_id: NovelId,
+    now: OffsetDateTime,
+    title: String,
+    genre: GenreId,
+    target_reader: String,
+    long_term_promise: String,
+) -> CurrentReadModel {
+    let chapter_id = ChapterId::new();
+    let plotline_id = PlotLineId::new();
+
+    CurrentReadModel {
+        novel: Novel {
+            id: novel_id,
+            title: title.clone(),
+            genre,
+            status: NovelStatus::Drafting,
+            created_at: now,
+            updated_at: now,
+        },
+        author_intent: AuthorIntent {
+            novel_id,
+            target_reader,
+            long_term_promise: long_term_promise.clone(),
+            must_keep: Vec::new(),
+            must_avoid: Vec::new(),
+            tone_preference: Vec::new(),
+        },
+        current_focus: CurrentFocus {
+            novel_id,
+            chapter_start: 1,
+            chapter_end: 1,
+            focus_points: vec![
+                "Establish the opening situation and protagonist pressure.".to_owned(),
+                "Turn the long-term promise into concrete scene stakes.".to_owned(),
+            ],
+            priority_plotlines: vec![plotline_id],
+            temporary_constraints: Vec::new(),
+        },
+        opening_pack: OpeningPack {
+            novel_id,
+            protagonist_hook: "Define the protagonist hook before drafting.".to_owned(),
+            core_conflict: "Define the central conflict before drafting.".to_owned(),
+            power_or_edge: None,
+            first_payoff: "Define the first reader payoff before drafting.".to_owned(),
+            long_term_promise,
+            taboo_checks: Vec::new(),
+        },
+        plotlines: vec![PlotLine {
+            id: plotline_id,
+            novel_id,
+            name: format!("{title} main arc"),
+            kind: PlotLineKind::Main,
+            priority: 1,
+            status: PlotLineStatus::Active,
+            last_progressed_chapter: None,
+            reader_forget_risk: ForgetRisk::Low,
+        }],
+        scenes: (1..=3)
+            .map(|index| Scene {
+                id: SceneId::new(),
+                novel_id,
+                chapter_id,
+                plotline_id,
+                pov_character_id: None,
+                purpose: format!("Draft opening scene {index} for {title}."),
+                conflict_intensity: 5,
+                target_words_min: 700,
+                target_words_max: 900,
+                status: SceneStatus::Planned,
+                draft: None,
+            })
+            .collect(),
+        chapter_promise: ChapterPromise {
+            chapter_id,
+            opening_hook: "Define the opening hook before drafting.".to_owned(),
+            reader_expectation: "Define the reader expectation before drafting.".to_owned(),
+            promised_payoff: Vec::new(),
+            delivered_payoff: Vec::new(),
+            new_reader_debt: Vec::new(),
+            ending_hook: "Define the ending hook before drafting.".to_owned(),
+            next_chapter_pull: "Define the next chapter pull before drafting.".to_owned(),
+        },
+        latest_verdict: None,
+        latest_risk: None,
+    }
 }
 
 pub async fn load_read_model(
@@ -193,6 +264,15 @@ mod tests {
             read_model.author_intent.long_term_promise,
             "A fallen heir rebuilds a flame empire."
         );
+        assert!(read_model
+            .plotlines
+            .iter()
+            .all(|plotline| plotline.name != "Hidden ember path"));
+        assert!(read_model.scenes.iter().all(|scene| {
+            let draft = scene.draft.as_deref().unwrap_or_default();
+            !scene.purpose.contains("hidden ember") && !draft.contains("Lin Chen")
+        }));
+        assert!(read_model.latest_verdict.is_none());
     }
 
     #[tokio::test]
@@ -219,7 +299,7 @@ mod tests {
         assert_eq!(exported.title, "Ash Crown");
         assert!(!exported.chapters.is_empty());
         assert!(!exported.chapters[0].scenes.is_empty());
-        assert!(!exported.audit_records.is_empty());
+        assert!(exported.audit_records.is_empty());
         assert!(!exported.plotlines.is_empty());
 
         let manifest_count: i64 =

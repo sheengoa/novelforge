@@ -230,6 +230,7 @@ describe("Settings", () => {
         expect.objectContaining({ method: "PUT" }),
       );
     });
+    expect(await screen.findByText("配置已保存。")).toBeTruthy();
   });
 
   it("shows action errors when provider save fails", async () => {

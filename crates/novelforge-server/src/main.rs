@@ -2,13 +2,40 @@ mod app;
 mod routes;
 mod ws;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use tokio::signal;
 use tracing_subscriber::EnvFilter;
+
+static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("novelforge_server=info,tower_http=info"));
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        EnvFilter::new(
+            "novelforge_server=info,novelforge_engine=info,novelforge_store=info,tower_http=info",
+        )
+    });
     tracing_subscriber::fmt().with_env_filter(filter).init();
+
+    std::panic::set_hook(Box::new(|info| {
+        let location = info
+            .location()
+            .map(|loc| format!("{}:{}", loc.file(), loc.line()))
+            .unwrap_or_default();
+        let payload = info
+            .payload()
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| info.payload().downcast_ref::<String>().map(|s| s.as_str()))
+            .unwrap_or("<non-string panic>");
+        tracing::error!(
+            location = %location,
+            payload = %payload,
+            "server panic — process will exit"
+        );
+        SHUTDOWN_REQUESTED.store(true, Ordering::SeqCst);
+    }));
 
     let config = app::ServerConfig::from_env()?;
     let listener = tokio::net::TcpListener::bind(config.bind_addr).await?;
@@ -18,7 +45,41 @@ async fn main() -> anyhow::Result<()> {
         addr = %config.bind_addr,
         "listening"
     );
-    axum::serve(listener, app::app_with_config(&config).await?).await?;
 
+    let app = app::app_with_config(&config).await?;
+
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+
+    tracing::info!("server shut down gracefully");
     Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        signal::ctrl_c()
+            .await
+            .expect("failed to install SIGINT handler");
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        signal::unix::signal(signal::unix::SignalKind::terminate())
+            .expect("failed to install SIGTERM handler")
+            .recv()
+            .await;
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {
+            tracing::info!("SIGINT received, starting graceful shutdown");
+        }
+        _ = terminate => {
+            tracing::info!("SIGTERM received, starting graceful shutdown");
+        }
+    }
 }

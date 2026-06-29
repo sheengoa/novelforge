@@ -1028,8 +1028,21 @@ fn fixed_created_at() -> OffsetDateTime {
 }
 
 fn normalize_payload(payload: Value) -> Value {
-    serde_json::from_str(&serde_json::to_string(&payload).expect("payload should serialize"))
-        .expect("payload should deserialize")
+    match serde_json::to_string(&payload) {
+        Ok(serialized) => {
+            match serde_json::from_str(&serialized) {
+                Ok(value) => value,
+                Err(err) => {
+                    eprintln!("WARN: normalize_payload deserialization failed ({err}), returning original");
+                    payload
+                }
+            }
+        }
+        Err(err) => {
+            eprintln!("WARN: normalize_payload serialization failed ({err}), returning original");
+            payload
+        }
+    }
 }
 
 #[cfg(test)]

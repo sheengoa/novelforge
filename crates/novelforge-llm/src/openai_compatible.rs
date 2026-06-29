@@ -121,10 +121,16 @@ impl LlmProvider for OpenAiCompatibleProvider {
                 Ok(Ok(response)) => {
                     let status = response.status();
                     let body = response.text().await.unwrap_or_default();
+                    let is_client_error = status.is_client_error();
                     last_error = Some(anyhow!(
                         "provider HTTP {status}: {}",
                         sanitize_provider_error_body(&body)
                     ));
+                    // Do not retry client errors (4xx) — they indicate a
+                    // permanent problem (bad auth, bad request, etc.)
+                    if is_client_error {
+                        break;
+                    }
                 }
                 Ok(Err(error)) => {
                     last_error = Some(error.into());
@@ -145,9 +151,18 @@ impl LlmProvider for OpenAiCompatibleProvider {
 
 pub fn retry_delay_ms(attempt: u8) -> u64 {
     let multiplier = 1_u64.checked_shl(attempt as u32).unwrap_or(u64::MAX);
-    RETRY_BASE_DELAY_MS
+    let base = RETRY_BASE_DELAY_MS
         .saturating_mul(multiplier)
-        .min(RETRY_MAX_DELAY_MS)
+        .min(RETRY_MAX_DELAY_MS);
+    // Add jitter: ±25% of base delay to avoid thundering herd
+    let jitter = (base as f64 * 0.25) as u64;
+    let min = base.saturating_sub(jitter).max(50);
+    let max = base.saturating_add(jitter);
+    // Use attempt and base as a deterministic-but-varied seed
+    let mixed = base
+        .wrapping_add(attempt as u64)
+        .wrapping_mul(6364136223846793005);
+    min + (mixed % (max - min + 1))
 }
 
 pub fn sanitize_provider_error_body(body: &str) -> String {
@@ -337,11 +352,32 @@ mod tests {
 
     #[test]
     fn retry_delays_increase_and_are_bounded() {
-        assert_eq!(retry_delay_ms(0), 250);
-        assert_eq!(retry_delay_ms(1), 500);
-        assert_eq!(retry_delay_ms(2), 1_000);
-        assert_eq!(retry_delay_ms(3), 2_000);
-        assert_eq!(retry_delay_ms(8), 2_000);
+        // Delays include ±25% jitter, so we check approximate ranges
+        let d0 = retry_delay_ms(0);
+        assert!(
+            (180..=320).contains(&d0),
+            "attempt 0: {d0} not in [180, 320]"
+        );
+        let d1 = retry_delay_ms(1);
+        assert!(
+            (370..=630).contains(&d1),
+            "attempt 1: {d1} not in [370, 630]"
+        );
+        let d2 = retry_delay_ms(2);
+        assert!(
+            (750..=1_250).contains(&d2),
+            "attempt 2: {d2} not in [750, 1250]"
+        );
+        let d3 = retry_delay_ms(3);
+        assert!(
+            (1_500..=2_500).contains(&d3),
+            "attempt 3: {d3} not in [1500, 2500]"
+        );
+        let d8 = retry_delay_ms(8);
+        assert!(
+            (1_500..=2_500).contains(&d8),
+            "attempt 8: {d8} not in [1500, 2500]"
+        );
     }
 
     #[test]

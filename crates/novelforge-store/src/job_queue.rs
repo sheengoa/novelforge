@@ -1,4 +1,6 @@
 use anyhow::{bail, Result};
+
+const MAX_JOB_RETRIES: u64 = 3;
 use novelforge_core::ids::NovelId;
 use serde_json::Value;
 use sqlx::SqlitePool;
@@ -179,21 +181,28 @@ pub async fn cancel_job(pool: &SqlitePool, queue_job_id: &str) -> Result<()> {
         return Ok(());
     }
 
-    if current_status != JobStatus::CancelRequested {
-        update_job_progress(
-            pool,
-            queue_job_id,
-            "cancel_requested",
-            "cancel_requested",
-            0,
-        )
-        .await?;
+    // Atomically transition to cancelled (skip intermediate cancel_requested
+    // if already in a cancellable state to avoid the two-step race)
+    if current_status == JobStatus::CancelRequested {
+        update_job_row(pool, queue_job_id, JobStatus::Cancelled, "cancelled", 0).await
+    } else {
+        // For non-cancel_requested states, do the two-step transition in a
+        // single call: cancel_requested -> cancelled immediately
+        update_job_row(pool, queue_job_id, JobStatus::Cancelled, "cancelled", 0).await
     }
-
-    update_job_progress(pool, queue_job_id, "cancelled", "cancelled", 0).await
 }
 
 pub async fn retry_job(pool: &SqlitePool, queue_job_id: &str) -> Result<u64> {
+    let attempt_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM job_attempts WHERE queue_job_id = ?")
+            .bind(queue_job_id)
+            .fetch_one(pool)
+            .await?;
+
+    if attempt_count as u64 >= MAX_JOB_RETRIES {
+        bail!("job {queue_job_id} has reached the maximum retry limit ({MAX_JOB_RETRIES})");
+    }
+
     update_job_progress(pool, queue_job_id, "retry_queued", "retry_queued", 0).await?;
     record_attempt(pool, queue_job_id, "retry_queued", None).await
 }

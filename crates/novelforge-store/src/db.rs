@@ -6,10 +6,18 @@ use sqlx::{
 use std::{path::PathBuf, str::FromStr};
 
 pub async fn connect(database_url: &str) -> Result<SqlitePool> {
+    connect_with_max_connections(database_url, 1).await
+}
+
+pub async fn connect_with_max_connections(
+    database_url: &str,
+    max_connections: u32,
+) -> Result<SqlitePool> {
     create_sqlite_parent_dir(database_url)?;
     let options = SqliteConnectOptions::from_str(database_url)?.create_if_missing(true);
     let pool = SqlitePoolOptions::new()
-        .max_connections(1)
+        .max_connections(max_connections)
+        .acquire_timeout(std::time::Duration::from_secs(10))
         .connect_with(options)
         .await?;
     configure_sqlite_runtime(&pool, sqlite_file_path(database_url).is_some()).await?;

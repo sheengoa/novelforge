@@ -18,6 +18,11 @@ export function AuditPanel({ compact = false }: AuditPanelProps) {
     let active = true;
 
     async function loadAuditEvidence() {
+      if (!currentNovelId) {
+        setReadModel(null);
+        return;
+      }
+
       try {
         const current = await getCurrentReadModel(currentNovelId);
 

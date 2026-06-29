@@ -54,8 +54,9 @@ async fn run_backup(database_url: &str, output_path: &str) -> anyhow::Result<Str
     write_database_snapshot(database_url, &database_snapshot_path).await?;
     validate_database_integrity(&database_snapshot_path).await?;
     write_manifest(output_dir, database_url)?;
-    write_redacted_config(database_url, output_dir).await?;
-    write_events_jsonl(database_url, output_dir).await?;
+    // Read metadata from the snapshot to avoid TOCTOU with live database writes
+    write_redacted_config_from_snapshot(&database_snapshot_path, output_dir).await?;
+    write_events_jsonl_from_snapshot(&database_snapshot_path, output_dir).await?;
 
     Ok(format!("Backup complete: {}", output_dir.display()))
 }
@@ -226,8 +227,12 @@ fn write_manifest(output_dir: &Path, database_url: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn write_redacted_config(database_url: &str, output_dir: &Path) -> anyhow::Result<()> {
-    let pool = novelforge_store::db::connect(database_url).await?;
+async fn write_redacted_config_from_snapshot(
+    snapshot_path: &Path,
+    output_dir: &Path,
+) -> anyhow::Result<()> {
+    let snapshot_url = format!("sqlite://{}", snapshot_path.display());
+    let pool = novelforge_store::db::connect(&snapshot_url).await?;
     let rows = sqlx::query_as::<_, (String, Option<String>, String, Option<String>, bool)>(
         r#"
         SELECT provider_kind, base_url, model, api_key_env, allow_local_base_url
@@ -285,8 +290,12 @@ fn toml_escape(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-async fn write_events_jsonl(database_url: &str, output_dir: &Path) -> anyhow::Result<()> {
-    let pool = novelforge_store::db::connect(database_url).await?;
+async fn write_events_jsonl_from_snapshot(
+    snapshot_path: &Path,
+    output_dir: &Path,
+) -> anyhow::Result<()> {
+    let snapshot_url = format!("sqlite://{}", snapshot_path.display());
+    let pool = novelforge_store::db::connect(&snapshot_url).await?;
     let rows = sqlx::query_as::<_, (i64, String, String, String)>(
         r#"
         SELECT sequence, event_type, payload_json, created_at

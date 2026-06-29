@@ -6,7 +6,7 @@ import { Dashboard } from "./Dashboard";
 
 describe("Dashboard", () => {
   beforeEach(() => {
-    useSessionStore.setState({ language: "zh" });
+    useSessionStore.setState({ language: "zh", currentNovelId: null, currentNovelName: "" });
   });
 
   afterEach(() => {
@@ -14,6 +14,10 @@ describe("Dashboard", () => {
   });
 
   it("renders persisted workbench chrome in default Chinese", async () => {
+    useSessionStore.setState({
+      currentNovelId: "00000000-0000-0000-0000-000000000201",
+      currentNovelName: "Ember Ascendant",
+    });
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue({
@@ -59,7 +63,23 @@ describe("Dashboard", () => {
     expect(screen.getByText("3 个场景")).toBeTruthy();
   });
 
+  it("shows an empty product state instead of loading demo data without a selected novel", () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<Dashboard />);
+
+    expect(screen.getByRole("heading", { name: "NovelForge 工作台" })).toBeTruthy();
+    expect(screen.getByText("请先创建或选择一部小说。")).toBeTruthy();
+    expect(screen.queryByText("Hidden ember path")).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("renders localized read-model errors with backend detail", async () => {
+    useSessionStore.setState({
+      currentNovelId: "00000000-0000-0000-0000-000000000201",
+      currentNovelName: "Ember Ascendant",
+    });
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
 
     render(<Dashboard />);
@@ -69,6 +89,10 @@ describe("Dashboard", () => {
   });
 
   it("retries loading the read model after the backend is unavailable", async () => {
+    useSessionStore.setState({
+      currentNovelId: "00000000-0000-0000-0000-000000000201",
+      currentNovelName: "Ember Ascendant",
+    });
     const fetchMock = vi
       .fn()
       .mockRejectedValueOnce(new Error("offline"))
