@@ -67,9 +67,12 @@ export function Editor() {
         const loaded = await getSceneDraft(currentNovelId, currentSceneId);
 
         if (active) {
-          setDraft(loaded?.draft_text ?? "");
           setDraftRevision(loaded?.revision ?? null);
-          markSaved();
+
+          if (useEditorStore.getState().saveState !== "dirty") {
+            setDraft(loaded?.draft_text ?? "");
+            markSaved();
+          }
         }
       } catch {
         if (active) {

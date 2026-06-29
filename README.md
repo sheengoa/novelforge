@@ -98,6 +98,52 @@ cargo run -p novelforge-cli -- backup:./backups/2026-07-01
 cargo run -p novelforge-cli -- restore:./backups/2026-07-01
 ```
 
+### 生产运维
+
+#### Production Start Command（生产启动命令）
+
+推荐先生成本地发布包：
+
+```bash
+./scripts/package-local-release.sh
+cd .novelforge-release/<timestamp>
+NOVELFORGE_SESSION_TOKEN=<务必替换为随机长令牌> ./run-production.sh
+```
+
+源码工作区也可以直接启动生产模式：
+
+```bash
+cd frontend && npm run build && cd ..
+NOVELFORGE_ENV=production \
+NOVELFORGE_SESSION_TOKEN=<务必替换为随机长令牌> \
+NOVELFORGE_DATABASE_URL=sqlite:.novelforge/novelforge.sqlite \
+cargo run -p novelforge-server
+```
+
+升级前先创建本地备份：
+
+```bash
+NOVELFORGE_DATABASE_URL=sqlite:.novelforge/novelforge.sqlite \
+  cargo run -p novelforge-cli -- backup:.novelforge/backups/pre-upgrade
+```
+
+用全新的数据库路径演练恢复：
+
+```bash
+NOVELFORGE_DATABASE_URL=sqlite:/tmp/novelforge-restore-check.sqlite \
+  cargo run -p novelforge-cli -- restore:.novelforge/backups/pre-upgrade
+NOVELFORGE_DATABASE_URL=sqlite:/tmp/novelforge-restore-check.sqlite \
+  cargo run -p novelforge-cli -- doctor
+```
+
+#### Rollback Procedure（回滚流程）
+
+停止服务，恢复上一版发布包或二进制，恢复最近一次已验证备份，运行 `doctor`，再用上一版 `.env` 和 `NOVELFORGE_SESSION_TOKEN` 启动旧版本。
+
+#### Known Local-First Limitations（已知本地优先限制）
+
+NovelForge 是单用户本地优先产品。SQLite 适合作为本地生产数据库，但不是分布式高可用数据库。Session Token 面向本地/私有部署保护，不等同于托管账号系统。
+
 ---
 
 ## 技术栈
@@ -236,6 +282,52 @@ cargo run -p novelforge-cli -- backup:./backups/2026-07-01
 cargo run -p novelforge-cli -- restore:./backups/2026-07-01
 ```
 
+### Production Operations
+
+#### Production Start Command
+
+Recommended local release package flow:
+
+```bash
+./scripts/package-local-release.sh
+cd .novelforge-release/<timestamp>
+NOVELFORGE_SESSION_TOKEN=<change-this-token> ./run-production.sh
+```
+
+You can also run production mode from the source workspace:
+
+```bash
+cd frontend && npm run build && cd ..
+NOVELFORGE_ENV=production \
+NOVELFORGE_SESSION_TOKEN=<change-this-token> \
+NOVELFORGE_DATABASE_URL=sqlite:.novelforge/novelforge.sqlite \
+cargo run -p novelforge-server
+```
+
+Before an upgrade, create a local backup:
+
+```bash
+NOVELFORGE_DATABASE_URL=sqlite:.novelforge/novelforge.sqlite \
+  cargo run -p novelforge-cli -- backup:.novelforge/backups/pre-upgrade
+```
+
+Rehearse restore into a fresh database path:
+
+```bash
+NOVELFORGE_DATABASE_URL=sqlite:/tmp/novelforge-restore-check.sqlite \
+  cargo run -p novelforge-cli -- restore:.novelforge/backups/pre-upgrade
+NOVELFORGE_DATABASE_URL=sqlite:/tmp/novelforge-restore-check.sqlite \
+  cargo run -p novelforge-cli -- doctor
+```
+
+#### Rollback Procedure
+
+Stop the server, restore the previous release package or binary, restore the last verified backup, run `doctor`, then start the previous release with the previous `.env` and `NOVELFORGE_SESSION_TOKEN`.
+
+#### Known Local-First Limitations
+
+NovelForge is a single-user local-first product. SQLite is the production database for local use, not a distributed high-availability datastore. The session token protects local/private deployments and is not a hosted account system.
+
 ---
 
 ## Tech Stack
@@ -274,4 +366,3 @@ frontend/                # React workbench
 ```
 
 See `docs/` for architecture details, API reference, and release checklists.
-
