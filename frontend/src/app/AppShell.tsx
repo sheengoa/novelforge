@@ -165,7 +165,7 @@ export function AppShell({ children }: AppShellProps) {
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-20 border-r border-border bg-surface md:flex md:flex-col md:items-center">
         <div className="flex h-20 w-full items-center justify-center border-b border-border">
           <div
-            aria-label="NovelForge"
+            aria-label={t("app.name")}
             className="flex h-11 w-11 items-center justify-center rounded-md border border-border bg-surface-raised text-foreground"
           >
             <BookOpenText aria-hidden="true" className="h-5 w-5" />
@@ -211,7 +211,7 @@ export function AppShell({ children }: AppShellProps) {
               <BookOpenText aria-hidden="true" className="h-5 w-5" />
             </div>
             <div className="min-w-0">
-              <p className="truncate text-sm font-semibold">NovelForge</p>
+              <p className="truncate text-sm font-semibold">{t("app.name")}</p>
               <p className="truncate text-xs text-muted-foreground">
                 {currentNovelLabel} - {activeLabel}
               </p>

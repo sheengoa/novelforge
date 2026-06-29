@@ -64,8 +64,8 @@ describe("Dashboard", () => {
 
     render(<Dashboard />);
 
-    expect((await screen.findByRole("alert")).textContent).toContain("读模型不可用：offline");
-    expect((await screen.findAllByText("投影不可用")).length).toBeGreaterThan(0);
+    expect((await screen.findByRole("alert")).textContent).toContain("故事数据不可用：offline");
+    expect((await screen.findAllByText("分析数据不可用")).length).toBeGreaterThan(0);
   });
 
   it("retries loading the read model after the backend is unavailable", async () => {

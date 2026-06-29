@@ -78,7 +78,7 @@ describe("language toggle", () => {
 
     fireEvent.click(screen.getAllByRole("button", { name: "编辑器" })[0]);
     expect(screen.getByRole("heading", { name: "编辑器" })).toBeTruthy();
-    expect(screen.getByText("第 7 章：债炉")).toBeTruthy();
+    expect(screen.getByText("第七章：债炉")).toBeTruthy();
     expect(screen.getAllByText("场景一").length).toBeGreaterThan(0);
     expectNoRepresentativeOldEnglishCopy();
 
@@ -86,7 +86,7 @@ describe("language toggle", () => {
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "设置" })).toBeTruthy();
     });
-    expect(screen.getByText("Provider 状态")).toBeTruthy();
+    expect(screen.getByText("服务状态")).toBeTruthy();
     expect(screen.getByText("自动化模式")).toBeTruthy();
     expect(screen.getByText("操作日志")).toBeTruthy();
     expectNoRepresentativeOldEnglishCopy();

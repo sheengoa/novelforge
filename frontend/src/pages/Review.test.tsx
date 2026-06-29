@@ -27,9 +27,9 @@ describe("Review", () => {
 
     expect(screen.getByRole("heading", { name: "审稿仲裁" })).toBeTruthy();
     expect(screen.getByText("正在加载风险指标")).toBeTruthy();
-    expect(screen.getByText("致命发现证据")).toBeTruthy();
-    expect(screen.getByText("首要必需操作")).toBeTruthy();
-    expect(await screen.findByText("最终结论：通过。致命发现：0。")).toBeTruthy();
+    expect(screen.getByText("致命问题证据")).toBeTruthy();
+    expect(screen.getByText("必要操作")).toBeTruthy();
+    expect(await screen.findByText("最终结论：通过，致命问题：0 项")).toBeTruthy();
   });
 
   it("renders blocked fatal reviews as pause-level risk", async () => {
@@ -43,8 +43,8 @@ describe("Review", () => {
 
     render(<Review />);
 
-    expect(await screen.findByLabelText("风险分数 90")).toBeTruthy();
-    expect(screen.getByText("暂停等待人工")).toBeTruthy();
+    expect(await screen.findByLabelText("风险：90 分")).toBeTruthy();
+    expect(screen.getByText("等待人工处理")).toBeTruthy();
   });
 
   it("renders quality report explanations", async () => {

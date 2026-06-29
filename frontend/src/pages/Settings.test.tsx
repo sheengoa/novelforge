@@ -52,7 +52,7 @@ describe("Settings", () => {
 
     expect((await screen.findByRole("alert")).textContent).toContain("设置不可用");
     expect(screen.getByText("凭据状态不可用")).toBeTruthy();
-    expect(screen.queryByText("此 Provider 未配置 API 密钥。")).toBeNull();
+    expect(screen.queryByText("尚未配置 API 密钥。")).toBeNull();
     expectNoEnglishSettingsCopy();
   });
 
@@ -83,7 +83,7 @@ describe("Settings", () => {
     expect(await screen.findByRole("button", { name: "重试" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
 
-    expect(await screen.findByText("Provider 设置")).toBeTruthy();
+    expect(await screen.findByText("AI 服务配置")).toBeTruthy();
     expectNoEnglishSettingsCopy();
   });
 
@@ -136,20 +136,20 @@ describe("Settings", () => {
 
     render(<Settings />);
 
-    expect(await screen.findByText("Provider 设置")).toBeTruthy();
+    expect(await screen.findByText("AI 服务配置")).toBeTruthy();
     expect(await screen.findByText("操作历史")).toBeTruthy();
-    expect(screen.getByText("Provider 状态")).toBeTruthy();
+    expect(screen.getByText("服务状态")).toBeTruthy();
     expect(screen.getByText("API 密钥")).toBeTruthy();
     expect(screen.getByText("自动化模式")).toBeTruthy();
-    expect(screen.getByText("运行时遥测")).toBeTruthy();
+    expect(screen.getByText("运行数据")).toBeTruthy();
     expect(screen.getByText("诊断")).toBeTruthy();
     expect(screen.getByText("操作日志")).toBeTruthy();
     expect(screen.getByText("数据导出")).toBeTruthy();
     expect(screen.getByText("备份存储")).toBeTruthy();
-    expect(screen.getByText("尚未记录操作。")).toBeTruthy();
-    expect(screen.getByText("导出前请选择小说。")).toBeTruthy();
+    expect(screen.getByText("暂无操作记录。")).toBeTruthy();
+    expect(screen.getByText("请先选择要导出的作品。")).toBeTruthy();
     expect(screen.getByText("备份与恢复")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "运行真实 Provider 检查" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "真实 API 检测" })).toBeTruthy();
     expectNoEnglishSettingsCopy();
   });
 
@@ -222,7 +222,7 @@ describe("Settings", () => {
 
     const model = await screen.findByDisplayValue("writer-v1");
     fireEvent.change(model, { target: { value: "writer-v2" } });
-    fireEvent.click(screen.getByRole("button", { name: "保存 Provider" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
@@ -291,9 +291,9 @@ describe("Settings", () => {
 
     render(<Settings />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "保存 Provider" }));
+    fireEvent.click(await screen.findByRole("button", { name: "保存配置" }));
 
-    expect((await screen.findByRole("alert")).textContent).toContain("Provider 保存失败");
+    expect((await screen.findByRole("alert")).textContent).toContain("配置保存失败");
   });
 
   it("shows provider model and can run a health check", async () => {
@@ -468,13 +468,13 @@ describe("Settings", () => {
     expect(screen.getByText("backup created")).toBeTruthy();
     expectNoEnglishSettingsCopy();
 
-    fireEvent.click(screen.getByRole("button", { name: "检查 Provider" }));
+    fireEvent.click(screen.getByRole("button", { name: "检测连接" }));
 
     expect(await screen.findByText("健康状态：正常")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "检查恢复" }));
 
-    expect(await screen.findByText("Provider 恢复需要人工处理。")).toBeTruthy();
+    expect(await screen.findByText("服务恢复需要手动处理。")).toBeTruthy();
     expect(
       screen.queryByText(
         "Set environment variable NOVELFORGE_TEST_KEY and retry provider health check.",
@@ -641,7 +641,7 @@ describe("Settings", () => {
     render(<Settings />);
 
     fireEvent.click(await screen.findByRole("button", { name: "重试" }));
-    expect(await screen.findByText("Provider 设置")).toBeTruthy();
+    expect(await screen.findByText("AI 服务配置")).toBeTruthy();
 
     await act(async () => {
       rejectAbandonedDiagnostics(new Error("abandoned diagnostics"));

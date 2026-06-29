@@ -94,14 +94,14 @@ test("shows the workbench dashboard smoke signals", async ({ page }) => {
   await expectActionUnderBudget(
     page,
     () => page.getByText("审稿", { exact: true }).click(),
-    () => expect(page.getByText("最终结论：通过。致命发现：0。")).toBeVisible(),
+    () => expect(page.getByText("最终结论：通过，致命问题：0 项")).toBeVisible(),
     500,
   );
 
   await page.reload();
   await expect(page.getByRole("heading", { name: "审稿仲裁" })).toBeVisible();
-  await expect(page.getByText("最终结论：通过。致命发现：0。")).toBeVisible();
-  await expect(page.getByText("没有致命审计发现")).toBeVisible();
+  await expect(page.getByText("最终结论：通过，致命问题：0 项")).toBeVisible();
+  await expect(page.getByText("无致命问题")).toBeVisible();
 });
 
 test("submitted safe draft clears fatal blocker", async ({ page }) => {
@@ -110,9 +110,9 @@ test("submitted safe draft clears fatal blocker", async ({ page }) => {
 
   await page.goto("/");
   await page.getByRole("button", { name: "打开审稿" }).click();
-  await expect(page.getByText("最终结论：已阻断。致命发现：1。")).toBeVisible();
+  await expect(page.getByText("最终结论：已阻断，致命问题：1 项")).toBeVisible();
 
-  await page.getByRole("button", { name: "在编辑器修复" }).click();
+  await page.getByRole("button", { name: "在编辑器中修复" }).click();
   await expect(page.getByRole("heading", { name: "编辑器" })).toBeVisible();
 
   const draft = page.getByLabel("场景草稿");
@@ -125,7 +125,7 @@ test("submitted safe draft clears fatal blocker", async ({ page }) => {
   await expectTaskStatusValue(page, "步骤", "任务已完成");
 
   await page.getByText("审稿", { exact: true }).click();
-  await expect(page.getByText("最终结论：通过。致命发现：0。")).toBeVisible();
+  await expect(page.getByText("最终结论：通过，致命问题：0 项")).toBeVisible();
 });
 
 test("creates a novel, edits a draft, and keeps state after reload", async ({ page }) => {
@@ -170,7 +170,7 @@ test("shows production recovery controls", async ({ page }) => {
   await expectActionUnderBudget(
     page,
     () => page.getByRole("button", { name: "设置" }).click(),
-    () => expect(page.getByText("Provider 设置")).toBeVisible(),
+    () => expect(page.getByText("AI 服务配置")).toBeVisible(),
     500,
   );
   await expect(page.getByText("操作历史")).toBeVisible();

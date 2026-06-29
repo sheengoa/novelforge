@@ -27,8 +27,8 @@ test("keyboard navigation reaches primary controls and labelled forms", async ({
 
   await page.getByRole("button", { name: "设置" }).first().click();
   await page.keyboard.press("Tab");
-  await expect(page.getByRole("textbox", { name: "Provider 类型" })).toBeVisible();
-  await page.getByRole("textbox", { name: "Provider 类型" }).focus();
-  await expect(page.getByRole("textbox", { name: "Provider 类型" })).toBeFocused();
+  await expect(page.getByRole("textbox", { name: "服务类型" })).toBeVisible();
+  await page.getByRole("textbox", { name: "服务类型" }).focus();
+  await expect(page.getByRole("textbox", { name: "服务类型" })).toBeFocused();
   await expect(page.getByRole("textbox", { name: "模型" })).toBeVisible();
 });

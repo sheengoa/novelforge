@@ -76,19 +76,19 @@ describe("Editor", () => {
     render(<Editor />);
 
     expect(screen.getByRole("heading", { name: "编辑器" })).toBeTruthy();
-    expect(screen.getAllByText("第 7 章：债炉").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("第七章：债炉").length).toBeGreaterThan(0);
     expect(screen.getAllByText("场景三").length).toBeGreaterThanOrEqual(3);
     expect(screen.getByText("已保存")).toBeTruthy();
     expect(screen.getByText("章节承诺")).toBeTruthy();
     expect(screen.getByText("读者契约")).toBeTruthy();
-    expect(screen.getByText("提高烬债压力")).toBeTruthy();
-    expect(screen.getByText("限制梅的知识边界")).toBeTruthy();
+    expect(screen.getByText("提升烬债压力")).toBeTruthy();
+    expect(screen.getByText("控制 Mei 的信息获取范围")).toBeTruthy();
     expect(screen.getAllByText("已兑现").length).toBeGreaterThan(0);
     expect(screen.getByText("有风险")).toBeTruthy();
-    expect(screen.getByText("场景板")).toBeTruthy();
-    expect(screen.getByText("章节接受流水线")).toBeTruthy();
-    expect(screen.getByText("4 个场景已跟踪")).toBeTruthy();
-    expect(screen.getByText("知识泄漏需要重写或补充已接受证据。")).toBeTruthy();
+    expect(screen.getByText("场景看板")).toBeTruthy();
+    expect(screen.getByText("章节验收流水线")).toBeTruthy();
+    expect(screen.getByText("4 个场景")).toBeTruthy();
+    expect(screen.getByText("存在信息泄露，需重写或引用已确认的证据。")).toBeTruthy();
 
     expect(screen.queryByText("Chapter 7: The Debt Furnace")).toBeNull();
     expect(screen.queryByText("Scene three")).toBeNull();
@@ -133,7 +133,7 @@ describe("Editor", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "提交章节" }));
 
-    expect(await screen.findByText(/Provider 超时/)).toBeTruthy();
+    expect(await screen.findByText(/AI 服务响应超时/)).toBeTruthy();
   });
 
   it("shows non-JSON provider recovery guidance", async () => {
@@ -143,7 +143,7 @@ describe("Editor", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "提交章节" }));
 
-    expect(await screen.findByText(/模型返回了非 JSON 输出/)).toBeTruthy();
+    expect(await screen.findByText(/模型返回了非 JSON 格式的输出/)).toBeTruthy();
   });
 
   it("shows job recovery controls while a job is running", async () => {
@@ -191,7 +191,7 @@ describe("Editor", () => {
     await waitFor(() => {
       expect(mockedRetryJob).toHaveBeenCalledWith("queue-job-1");
     });
-    expect(await screen.findByText("任务 重试已排队")).toBeTruthy();
+    expect(await screen.findByText("任务 等待重试")).toBeTruthy();
     expect(useSessionStore.getState().currentJobStep).toBe("retry_queued");
   });
 

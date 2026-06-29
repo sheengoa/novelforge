@@ -44,14 +44,14 @@ describe("PlotLines", () => {
 
     render(<PlotLines />);
 
-    expect(screen.getByRole("heading", { name: "情节线" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "故事线" })).toBeTruthy();
     expect(await screen.findByText("Lost flame throne")).toBeTruthy();
     expect(screen.getByText("活跃")).toBeTruthy();
-    expect(screen.getByText("主线，遗忘风险 低。")).toBeTruthy();
+    expect(screen.getByText("主线，遗忘风险：低")).toBeTruthy();
     expect(screen.getByText("第 1 场")).toBeTruthy();
-    expect(screen.getByText("事实必须存在于投影中")).toBeTruthy();
-    expect(screen.getByText("承诺需要可见推进")).toBeTruthy();
-    expect(screen.getByText("被阻断场景会停止后续情节")).toBeTruthy();
+    expect(screen.getByText("内容必须记录在当前分析中")).toBeTruthy();
+    expect(screen.getByText("承诺需要有可见的推进")).toBeTruthy();
+    expect(screen.getByText("被阻断的场景会暂停后续情节")).toBeTruthy();
   });
 
   it("renders localized fallback errors when plot lines are unavailable", async () => {
@@ -59,6 +59,6 @@ describe("PlotLines", () => {
 
     render(<PlotLines />);
 
-    expect((await screen.findByRole("alert")).textContent).toContain("情节线不可用：offline");
+    expect((await screen.findByRole("alert")).textContent).toContain("故事线不可用：offline");
   });
 });

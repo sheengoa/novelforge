@@ -151,7 +151,7 @@ export function Dashboard() {
       <section className="flex flex-col gap-5 border-b border-border pb-6 lg:flex-row lg:items-end lg:justify-between">
         <div className="min-w-0">
           <p className="text-sm font-medium text-muted-foreground">
-            {readModel?.novel.title ?? "Ember Ascendant"}
+            {readModel?.novel.title ?? ""}
           </p>
           <h1 className="mt-2 text-3xl font-semibold leading-tight sm:text-4xl">
             {t("dashboard.title")}
