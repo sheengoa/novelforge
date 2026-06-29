@@ -48,6 +48,14 @@ describe("Dashboard", () => {
                 },
               ],
             },
+            chapter_length: {
+              target_chars: 8400,
+              min_acceptable_chars: 7560,
+              actual_chars: 4200,
+              needs_continuation: true,
+              remaining_rounds: 2,
+              recommended_scene_id: "scene-1",
+            },
             scenes: [
               { id: "scene-1", purpose: "Open pressure", status: "drafted" },
               { id: "scene-2", purpose: "Leak blocker", status: "audited" },
@@ -78,6 +86,9 @@ describe("Dashboard", () => {
     expect(await screen.findByText("90")).toBeTruthy();
     expect(screen.getByText("Hidden ember path")).toBeTruthy();
     expect(await screen.findByText("完整章节正文")).toBeTruthy();
+    expect(screen.getByText("章节长度诊断")).toBeTruthy();
+    expect(screen.getByText("4200 / 8400")).toBeTruthy();
+    expect(screen.getByText("需要补写")).toBeTruthy();
     expect(screen.getByText(/Lin Chen bows under the jeers/)).toBeTruthy();
     expect(screen.getByText(/The elder announces the hidden ember secret/)).toBeTruthy();
     expect(screen.getByText("第 1 场")).toBeTruthy();

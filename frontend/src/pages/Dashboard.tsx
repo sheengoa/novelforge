@@ -139,6 +139,7 @@ export function Dashboard() {
   ];
   const chapterText = readModel?.chapter_draft?.chapter_text.trim() ?? "";
   const chapterCharCount = Array.from(chapterText).length;
+  const chapterLength = readModel?.chapter_length;
   const latestFacts = readModel?.plotlines.map((plotline) => plotline.name).slice(0, 3) ?? [];
   const blockerTitle = fatalFinding
     ? formatCategory(language, fatalFinding.category)
@@ -285,9 +286,37 @@ export function Dashboard() {
             </div>
           </div>
           {chapterText ? (
-            <div className="mt-5 max-h-80 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-surface-raised p-4 text-sm leading-7 text-foreground">
-              {chapterText}
-            </div>
+            <>
+              {chapterLength ? (
+                <div className="mt-5 grid gap-3 rounded-md border border-border bg-surface-raised p-4 text-sm sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-center">
+                  <div className="min-w-0">
+                    <div className="font-semibold">{t("dashboard.chapterLengthDiagnostics")}</div>
+                    <div className="mt-1 text-muted-foreground tabular-nums">
+                      {chapterLength.actual_chars} / {chapterLength.target_chars}
+                    </div>
+                  </div>
+                  <div
+                    className={`inline-flex h-8 items-center rounded-full border px-3 text-xs font-semibold ${
+                      chapterLength.needs_continuation
+                        ? "border-risk/30 bg-risk/10 text-risk-foreground"
+                        : "border-pass/30 bg-pass/10 text-pass"
+                    }`}
+                  >
+                    {chapterLength.needs_continuation
+                      ? t("dashboard.needsContinuation")
+                      : t("dashboard.lengthOk")}
+                  </div>
+                  <div className="text-sm text-muted-foreground">
+                    {t("dashboard.remainingContinuationRounds", {
+                      count: chapterLength.remaining_rounds,
+                    })}
+                  </div>
+                </div>
+              ) : null}
+              <div className="mt-5 max-h-80 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-surface-raised p-4 text-sm leading-7 text-foreground">
+                {chapterText}
+              </div>
+            </>
           ) : (
             <p className="mt-5 rounded-md border border-border bg-surface-raised p-4 text-sm leading-6 text-muted-foreground">
               {readModel ? t("dashboard.noChapterDraft") : t("dashboard.waitingReadModel")}
