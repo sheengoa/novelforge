@@ -29,8 +29,9 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::workflow::{
-    build_chapter_draft, build_demo_read_model, run_submitted_write_chapter,
-    run_write_chapter_with_response, SubmittedSceneDraft, SubmittedWorkflowResult, WorkflowResult,
+    build_chapter_draft, build_demo_read_model, hydrate_chapter_outputs,
+    run_submitted_write_chapter, run_write_chapter_with_response, SubmittedSceneDraft,
+    SubmittedWorkflowResult, WorkflowResult,
 };
 
 pub const READ_MODEL_PROJECTION: &str = "read_model_current";
@@ -711,7 +712,7 @@ pub fn project_demo_read_model(events: &[EventEnvelope]) -> Result<CurrentReadMo
         chapter_promise.ok_or_else(|| anyhow!("projection missing ChapterPromiseCreated event"))?;
     let chapter_draft = build_chapter_draft(chapter_promise.chapter_id, &scenes);
 
-    Ok(CurrentReadModel {
+    let read_model = CurrentReadModel {
         novel: novel.ok_or_else(|| anyhow!("projection missing NovelCreated event"))?,
         author_intent: author_intent
             .ok_or_else(|| anyhow!("projection missing AuthorIntentSet event"))?,
@@ -722,10 +723,13 @@ pub fn project_demo_read_model(events: &[EventEnvelope]) -> Result<CurrentReadMo
         plotlines,
         scenes,
         chapter_draft,
+        chapter_length: Default::default(),
         chapter_promise,
         latest_verdict,
         latest_risk,
-    })
+    };
+
+    Ok(hydrate_chapter_outputs(read_model, 7_000))
 }
 
 fn payload_field<T: DeserializeOwned>(payload: &Value, field: &str) -> Result<T> {

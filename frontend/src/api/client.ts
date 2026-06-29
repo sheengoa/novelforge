@@ -217,6 +217,15 @@ export type CurrentReadModel = {
       text: string;
     }>;
   };
+  chapter_length?: {
+    target_chars: number;
+    min_acceptable_chars: number;
+    actual_chars: number;
+    needs_continuation: boolean;
+    continuation_reason?: string | null;
+    remaining_rounds: number;
+    recommended_scene_id?: string | null;
+  };
   plotlines: Array<{
     name: string;
     kind?: string;

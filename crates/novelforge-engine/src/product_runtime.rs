@@ -20,7 +20,7 @@ use sqlx::SqlitePool;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::workflow::build_chapter_draft;
+use crate::workflow::{build_chapter_draft, hydrate_chapter_outputs};
 
 pub async fn create_novel(
     pool: &SqlitePool,
@@ -90,7 +90,7 @@ fn build_initial_read_model(
         .collect();
     let chapter_draft = build_chapter_draft(chapter_id, &scenes);
 
-    CurrentReadModel {
+    let read_model = CurrentReadModel {
         novel: Novel {
             id: novel_id,
             title: title.clone(),
@@ -139,6 +139,7 @@ fn build_initial_read_model(
         }],
         scenes,
         chapter_draft,
+        chapter_length: Default::default(),
         chapter_promise: ChapterPromise {
             chapter_id,
             opening_hook: "Define the opening hook before drafting.".to_owned(),
@@ -151,7 +152,9 @@ fn build_initial_read_model(
         },
         latest_verdict: None,
         latest_risk: None,
-    }
+    };
+
+    hydrate_chapter_outputs(read_model, 7_000)
 }
 
 pub async fn load_read_model(
@@ -207,7 +210,7 @@ pub async fn export_novel(
 fn hydrate_read_model(mut read_model: CurrentReadModel) -> CurrentReadModel {
     read_model.chapter_draft =
         build_chapter_draft(read_model.chapter_promise.chapter_id, &read_model.scenes);
-    read_model
+    hydrate_chapter_outputs(read_model, 7_000)
 }
 
 async fn record_export_manifest(
@@ -294,6 +297,8 @@ mod tests {
         }));
         assert!(read_model.chapter_draft.chapter_text.is_empty());
         assert_eq!(read_model.chapter_draft.sections.len(), 3);
+        assert_eq!(read_model.chapter_length.target_chars, 7_000);
+        assert!(read_model.chapter_length.needs_continuation);
         assert!(read_model.latest_verdict.is_none());
     }
 

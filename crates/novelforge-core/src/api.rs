@@ -47,6 +47,8 @@ pub struct CurrentReadModel {
     pub scenes: Vec<Scene>,
     #[serde(default)]
     pub chapter_draft: ChapterDraft,
+    #[serde(default)]
+    pub chapter_length: ChapterLengthDiagnostics,
     pub chapter_promise: ChapterPromise,
     pub latest_verdict: Option<AuditVerdict>,
     pub latest_risk: Option<RiskScore>,
@@ -64,6 +66,17 @@ pub struct ChapterDraftSection {
     pub scene_id: SceneId,
     pub purpose: String,
     pub text: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub struct ChapterLengthDiagnostics {
+    pub target_chars: u32,
+    pub min_acceptable_chars: u32,
+    pub actual_chars: u32,
+    pub needs_continuation: bool,
+    pub continuation_reason: Option<String>,
+    pub remaining_rounds: u8,
+    pub recommended_scene_id: Option<SceneId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -501,6 +514,7 @@ mod tests {
                 chapter_text: "legacy text".to_owned(),
                 sections: Vec::new(),
             },
+            chapter_length: ChapterLengthDiagnostics::default(),
             chapter_promise: ChapterPromise {
                 chapter_id,
                 opening_hook: "Open".to_owned(),
@@ -516,10 +530,15 @@ mod tests {
         };
         let mut json = serde_json::to_value(read_model).unwrap();
         json.as_object_mut().unwrap().remove("chapter_draft");
+        json.as_object_mut().unwrap().remove("chapter_length");
 
         let round_trip: CurrentReadModel = serde_json::from_value(json).unwrap();
 
         assert!(round_trip.chapter_draft.chapter_text.is_empty());
         assert!(round_trip.chapter_draft.sections.is_empty());
+        assert_eq!(
+            round_trip.chapter_length,
+            ChapterLengthDiagnostics::default()
+        );
     }
 }

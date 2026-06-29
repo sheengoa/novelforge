@@ -3,7 +3,9 @@ use crate::auditor::audit_scene;
 use crate::fixtures::{LONG_TERM_PROMISE, TARGET_READER, XUANHUAN_TITLE};
 use crate::risk::calculate_risk;
 use anyhow::{anyhow, bail, Context};
-use novelforge_core::api::{ChapterDraft, ChapterDraftSection, CurrentReadModel};
+use novelforge_core::api::{
+    ChapterDraft, ChapterDraftSection, ChapterLengthDiagnostics, CurrentReadModel,
+};
 use novelforge_core::ids::{AuditVerdictId, ChapterId, JobId, NovelId, PlotLineId, SceneId};
 use novelforge_core::models::{
     AuditSeverity, AuthorIntent, ChapterPromise, CurrentFocus, FinalVerdict, ForgetRisk, GenreId,
@@ -41,6 +43,8 @@ pub struct SubmittedWorkflowResult {
     pub blocked_scene_count: usize,
     pub read_model: CurrentReadModel,
 }
+
+pub const DEFAULT_CONTINUATION_ROUNDS: u8 = 2;
 
 pub fn build_demo_read_model() -> CurrentReadModel {
     let now = fixed_demo_timestamp();
@@ -109,7 +113,7 @@ pub fn build_demo_read_model() -> CurrentReadModel {
     ];
     let chapter_draft = build_chapter_draft(chapter_id, &scenes);
 
-    CurrentReadModel {
+    let read_model = CurrentReadModel {
         novel: Novel {
             id: novel_id,
             title: XUANHUAN_TITLE.to_owned(),
@@ -182,6 +186,7 @@ pub fn build_demo_read_model() -> CurrentReadModel {
         }],
         scenes,
         chapter_draft,
+        chapter_length: ChapterLengthDiagnostics::default(),
         chapter_promise: ChapterPromise {
             chapter_id,
             opening_hook:
@@ -207,7 +212,75 @@ pub fn build_demo_read_model() -> CurrentReadModel {
         },
         latest_verdict: Some(latest_verdict),
         latest_risk: Some(latest_risk),
+    };
+
+    hydrate_chapter_outputs(read_model, 7_000)
+}
+
+pub fn count_chinese_chapter_chars(text: &str) -> u32 {
+    text.chars()
+        .filter(|character| !character.is_whitespace())
+        .count() as u32
+}
+
+pub fn build_chapter_length_diagnostics(
+    read_model: &CurrentReadModel,
+    target_chars: u32,
+    remaining_rounds: u8,
+) -> ChapterLengthDiagnostics {
+    let target_chars = target_chars.clamp(7_000, 10_000);
+    let min_acceptable_chars = target_chars * 9 / 10;
+    let actual_chars = count_chinese_chapter_chars(&read_model.chapter_draft.chapter_text);
+    let needs_continuation = actual_chars < min_acceptable_chars;
+    let recommended_scene_id = if needs_continuation {
+        read_model
+            .scenes
+            .iter()
+            .filter(|scene| scene.chapter_id == read_model.chapter_promise.chapter_id)
+            .max_by_key(|scene| {
+                let actual = scene
+                    .draft
+                    .as_deref()
+                    .map(count_chinese_chapter_chars)
+                    .unwrap_or(0);
+                scene.target_words_min.saturating_sub(actual)
+            })
+            .and_then(|scene| {
+                let actual = scene
+                    .draft
+                    .as_deref()
+                    .map(count_chinese_chapter_chars)
+                    .unwrap_or(0);
+                (scene.target_words_min.saturating_sub(actual) > 0).then_some(scene.id)
+            })
+    } else {
+        None
+    };
+
+    ChapterLengthDiagnostics {
+        target_chars,
+        min_acceptable_chars,
+        actual_chars,
+        needs_continuation,
+        continuation_reason: needs_continuation.then(|| "chapter_under_minimum_length".to_owned()),
+        remaining_rounds: if needs_continuation {
+            remaining_rounds
+        } else {
+            0
+        },
+        recommended_scene_id,
     }
+}
+
+pub fn hydrate_chapter_outputs(
+    mut read_model: CurrentReadModel,
+    target_chars: u32,
+) -> CurrentReadModel {
+    read_model.chapter_draft =
+        build_chapter_draft(read_model.chapter_promise.chapter_id, &read_model.scenes);
+    read_model.chapter_length =
+        build_chapter_length_diagnostics(&read_model, target_chars, DEFAULT_CONTINUATION_ROUNDS);
+    read_model
 }
 
 pub fn run_submitted_write_chapter(
@@ -257,9 +330,6 @@ pub fn run_submitted_write_chapter(
         findings.push(finding);
     }
 
-    read_model.chapter_draft =
-        build_chapter_draft(read_model.chapter_promise.chapter_id, &read_model.scenes);
-
     let verdict = arbitrate(findings);
     let has_fatal = verdict
         .accepted_findings
@@ -267,6 +337,7 @@ pub fn run_submitted_write_chapter(
         .any(|finding| finding.severity == AuditSeverity::Fatal);
     read_model.latest_risk = Some(calculate_risk(has_fatal, false));
     read_model.latest_verdict = Some(verdict);
+    read_model = hydrate_chapter_outputs(read_model, 7_000);
 
     Ok(SubmittedWorkflowResult {
         job_id: JobId::new(),
@@ -279,6 +350,7 @@ pub fn run_submitted_write_chapter(
 pub fn build_chapter_draft(chapter_id: ChapterId, scenes: &[Scene]) -> ChapterDraft {
     let sections: Vec<ChapterDraftSection> = scenes
         .iter()
+        .filter(|scene| scene.chapter_id == chapter_id)
         .map(|scene| ChapterDraftSection {
             scene_id: scene.id,
             purpose: scene.purpose.clone(),
@@ -729,6 +801,117 @@ mod tests {
             .chapter_draft
             .chapter_text
             .contains("A coal-black page warms"));
+    }
+
+    #[test]
+    fn chapter_length_diagnostics_detects_under_target_chapter() {
+        let mut read_model = build_demo_read_model();
+        read_model.scenes[0].target_words_min = 2100;
+        read_model.scenes[0].target_words_max = 2520;
+        read_model.scenes[1].target_words_min = 2940;
+        read_model.scenes[1].target_words_max = 3360;
+        read_model.scenes[2].target_words_min = 2520;
+        read_model.scenes[2].target_words_max = 2940;
+        read_model.chapter_draft =
+            build_chapter_draft(read_model.chapter_promise.chapter_id, &read_model.scenes);
+
+        let diagnostics = build_chapter_length_diagnostics(&read_model, 8_400, 2);
+
+        assert_eq!(diagnostics.target_chars, 8_400);
+        assert!(diagnostics.actual_chars < diagnostics.min_acceptable_chars);
+        assert!(diagnostics.needs_continuation);
+        assert_eq!(diagnostics.remaining_rounds, 2);
+        assert!(diagnostics.recommended_scene_id.is_some());
+    }
+
+    #[test]
+    fn chapter_length_diagnostics_does_not_recommend_scene_without_local_shortfall() {
+        let mut read_model = build_demo_read_model();
+        for scene in read_model.scenes.iter_mut() {
+            scene.target_words_min = 1;
+            scene.draft = Some("玄".repeat(10));
+        }
+        read_model.chapter_draft =
+            build_chapter_draft(read_model.chapter_promise.chapter_id, &read_model.scenes);
+
+        let diagnostics = build_chapter_length_diagnostics(&read_model, 8_400, 2);
+
+        assert!(diagnostics.needs_continuation);
+        assert!(diagnostics.recommended_scene_id.is_none());
+    }
+
+    #[test]
+    fn chapter_draft_and_length_diagnostics_ignore_non_current_chapter_scenes() {
+        let mut read_model = build_demo_read_model();
+        let other_chapter_id = ChapterId(
+            "00000000-0000-0000-0000-000000000801"
+                .parse()
+                .expect("test UUID is valid"),
+        );
+        read_model.scenes.push(Scene {
+            id: SceneId(
+                "00000000-0000-0000-0000-000000000802"
+                    .parse()
+                    .expect("test UUID is valid"),
+            ),
+            novel_id: read_model.novel.id,
+            chapter_id: other_chapter_id,
+            plotline_id: fixed_demo_plotline_id(),
+            pov_character_id: None,
+            purpose: "Past chapter scene".to_owned(),
+            conflict_intensity: 1,
+            target_words_min: 9000,
+            target_words_max: 9500,
+            status: SceneStatus::Drafted,
+            draft: Some("异".repeat(9000)),
+        });
+
+        let hydrated = hydrate_chapter_outputs(read_model, 8_400);
+
+        assert!(!hydrated.chapter_draft.chapter_text.contains('异'));
+        assert_eq!(hydrated.chapter_draft.sections.len(), 3);
+        assert_ne!(
+            hydrated.chapter_length.recommended_scene_id,
+            Some(SceneId(
+                "00000000-0000-0000-0000-000000000802"
+                    .parse()
+                    .expect("test UUID is valid")
+            ))
+        );
+    }
+
+    #[test]
+    fn chapter_length_diagnostics_accepts_long_enough_chapter() {
+        let mut read_model = build_demo_read_model();
+        let long_text = "玄".repeat(2_900);
+        for scene in read_model.scenes.iter_mut() {
+            scene.draft = Some(long_text.clone());
+        }
+        read_model.chapter_draft =
+            build_chapter_draft(read_model.chapter_promise.chapter_id, &read_model.scenes);
+
+        let diagnostics = build_chapter_length_diagnostics(&read_model, 8_400, 2);
+
+        assert!(diagnostics.actual_chars >= diagnostics.min_acceptable_chars);
+        assert!(!diagnostics.needs_continuation);
+        assert_eq!(diagnostics.remaining_rounds, 0);
+        assert!(diagnostics.recommended_scene_id.is_none());
+    }
+
+    #[test]
+    fn submitted_write_chapter_refreshes_length_diagnostics() {
+        let result = run_submitted_write_chapter(
+            vec![SubmittedSceneDraft {
+                scene_id: Some(fixed_demo_scene_1_id()),
+                text: "短章".to_owned(),
+            }],
+            None,
+        )
+        .expect("submitted chapter workflow should accept safe scene");
+
+        assert!(result.read_model.chapter_length.actual_chars > 0);
+        assert_eq!(result.read_model.chapter_length.target_chars, 7_000);
+        assert!(result.read_model.chapter_length.needs_continuation);
     }
 
     #[test]
