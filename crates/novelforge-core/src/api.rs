@@ -54,6 +54,8 @@ pub struct CurrentReadModel {
 pub struct StartWriteChapterRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub novel_id: Option<NovelId>,
     pub scene_drafts: Vec<SceneDraftSubmission>,
 }
 
@@ -357,6 +359,7 @@ mod tests {
     fn start_write_chapter_request_round_trips_scene_drafts() {
         let request = StartWriteChapterRequest {
             idempotency_key: Some("editor-submit-scene-three-v1".to_owned()),
+            novel_id: None,
             scene_drafts: vec![SceneDraftSubmission {
                 scene_id: None,
                 text: "Lin Chen keeps the ember clue private.".to_owned(),

@@ -207,12 +207,13 @@ pub fn build_demo_read_model() -> CurrentReadModel {
 
 pub fn run_submitted_write_chapter(
     submissions: Vec<SubmittedSceneDraft>,
+    base_read_model: Option<CurrentReadModel>,
 ) -> anyhow::Result<SubmittedWorkflowResult> {
     if submissions.is_empty() {
         bail!("at least one scene draft is required");
     }
 
-    let mut read_model = build_demo_read_model();
+    let mut read_model = base_read_model.unwrap_or_else(build_demo_read_model);
     let mut findings = Vec::new();
     let mut accepted_scene_count = 0;
     let mut blocked_scene_count = 0;
@@ -497,7 +498,7 @@ mod tests {
         let result = run_submitted_write_chapter(vec![SubmittedSceneDraft {
             scene_id: Some(fixed_demo_scene_1_id()),
             text: "Lin Chen hides the ember clue and wins through discipline.".to_owned(),
-        }])
+        }], None)
         .expect("safe submitted draft should pass");
 
         assert_eq!(result.accepted_scene_count, 1);
@@ -519,7 +520,7 @@ mod tests {
         let result = run_submitted_write_chapter(vec![SubmittedSceneDraft {
             scene_id: Some(fixed_demo_scene_2_id()),
             text: "The elder announces the hidden ember secret before the whole sect.".to_owned(),
-        }])
+        }], None)
         .expect("leaking submitted draft should be audited");
 
         assert_eq!(result.accepted_scene_count, 0);
@@ -538,7 +539,7 @@ mod tests {
 
     #[test]
     fn submitted_write_chapter_rejects_empty_submissions() {
-        let err = run_submitted_write_chapter(vec![])
+        let err = run_submitted_write_chapter(vec![], None)
             .expect_err("empty submitted drafts should be rejected");
 
         assert_eq!(err.to_string(), "at least one scene draft is required");
@@ -549,7 +550,7 @@ mod tests {
         let err = run_submitted_write_chapter(vec![SubmittedSceneDraft {
             scene_id: Some(fixed_demo_scene_1_id()),
             text: "  \n\t  ".to_owned(),
-        }])
+        }], None)
         .expect_err("blank submitted draft text should be rejected");
 
         assert_eq!(

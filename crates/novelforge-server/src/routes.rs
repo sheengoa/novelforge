@@ -160,6 +160,7 @@ pub async fn write_chapter(
                     persist_submitted_write_chapter_command(
                         &state.pool,
                         SubmittedWriteChapterCommand {
+                            novel_id: request.novel_id,
                             idempotency_key: request.idempotency_key,
                             submissions,
                         },

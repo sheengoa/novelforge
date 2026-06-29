@@ -222,6 +222,7 @@ pub async fn persist_submitted_write_chapter(
     persist_submitted_write_chapter_command(
         pool,
         SubmittedWriteChapterCommand {
+            novel_id: None,
             idempotency_key: None,
             submissions,
         },
@@ -231,6 +232,7 @@ pub async fn persist_submitted_write_chapter(
 
 #[derive(Debug, Clone)]
 pub struct SubmittedWriteChapterCommand {
+    pub novel_id: Option<NovelId>,
     pub idempotency_key: Option<String>,
     pub submissions: Vec<SubmittedSceneDraft>,
 }
@@ -239,7 +241,7 @@ pub async fn persist_submitted_write_chapter_command(
     pool: &SqlitePool,
     command: SubmittedWriteChapterCommand,
 ) -> Result<SubmittedWorkflowResult> {
-    let novel_id = demo_novel_id();
+    let novel_id = command.novel_id.unwrap_or_else(demo_novel_id);
     let idempotency_key = command
         .idempotency_key
         .as_deref()
@@ -247,13 +249,27 @@ pub async fn persist_submitted_write_chapter_command(
         .filter(|key| !key.is_empty())
         .map(str::to_owned);
 
+    // 若指定了非 demo novel_id，尝试加载已有 read model 作为基础
+    let is_demo_novel = command.novel_id.is_none();
+    let base_read_model = if !is_demo_novel {
+        load_current_read_model(pool, novel_id).await?
+    } else {
+        None
+    };
+
     if let Some(key) = idempotency_key.as_deref() {
         if let Some((job_id, payload)) =
             find_completed_submitted_job_by_idempotency_key(pool, novel_id, key).await?
         {
-            let read_model = load_or_rebuild_demo_read_model(pool)
-                .await?
-                .ok_or_else(|| anyhow!("submitted duplicate missing read model"))?;
+            let read_model = if is_demo_novel {
+                load_or_rebuild_demo_read_model(pool)
+                    .await?
+                    .ok_or_else(|| anyhow!("submitted duplicate missing read model"))?
+            } else {
+                load_current_read_model(pool, novel_id)
+                    .await?
+                    .ok_or_else(|| anyhow!("submitted duplicate missing read model"))?
+            };
 
             return Ok(SubmittedWorkflowResult {
                 job_id,
@@ -266,7 +282,7 @@ pub async fn persist_submitted_write_chapter_command(
     }
 
     let submitted_matches = submitted_scene_matches(&command.submissions);
-    let result = run_submitted_write_chapter(command.submissions)?;
+    let result = run_submitted_write_chapter(command.submissions, base_read_model)?;
     let submitted_scene_indices = submitted_scene_indices(&result.read_model, &submitted_matches)?;
     let job_id = result.job_id;
     let job_key = job_id.0;
@@ -343,13 +359,17 @@ pub async fn persist_submitted_write_chapter_command(
         .await?;
     }
 
-    ensure_demo_domain_events(pool).await?;
-    append_submitted_domain_events(pool, &result, &submitted_matches).await?;
+    if is_demo_novel {
+        ensure_demo_domain_events(pool).await?;
+        append_submitted_domain_events(pool, &result, &submitted_matches).await?;
 
-    let projected = rebuild_demo_projection(pool).await?.ok_or_else(|| {
-        anyhow!("submitted projection rebuild produced no read model after appending events")
-    })?;
-    save_current_read_model(pool, novel_id, &projected).await?;
+        let projected = rebuild_demo_projection(pool).await?.ok_or_else(|| {
+            anyhow!("submitted projection rebuild produced no read model after appending events")
+        })?;
+        save_current_read_model(pool, novel_id, &projected).await?;
+    } else {
+        save_current_read_model(pool, novel_id, &result.read_model).await?;
+    }
     record_workflow_event_if_absent(
         pool,
         &format!("phase-1b-workflow-projection-updated-{job_key}"),
