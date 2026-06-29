@@ -377,12 +377,31 @@ pub async fn run_write_chapter_with_response(
     request: LlmRequest,
 ) -> anyhow::Result<ProviderWorkflowResult> {
     let response = provider.complete(request).await?;
+    ensure_provider_response_not_truncated(&response)?;
     let workflow_result = build_workflow_result_from_provider_text(&response.text)?;
 
     Ok(ProviderWorkflowResult {
         workflow_result,
         provider_response: response,
     })
+}
+
+fn ensure_provider_response_not_truncated(response: &LlmResponse) -> anyhow::Result<()> {
+    let reason = response.finish_reason.trim().to_ascii_lowercase();
+    let truncated = matches!(
+        reason.as_str(),
+        "length" | "max_tokens" | "max_output_tokens" | "model_length"
+    ) || reason.contains("max_tokens")
+        || reason.contains("max output")
+        || reason.contains("token limit");
+
+    if truncated {
+        bail!(
+            "provider response was truncated by output limits; increase the model output cap or retry with continuation"
+        );
+    }
+
+    Ok(())
 }
 
 fn build_workflow_result_from_provider_text(text: &str) -> anyhow::Result<WorkflowResult> {
@@ -438,6 +457,7 @@ mod tests {
 
     struct MalformedProvider;
     struct FencedJsonProvider;
+    struct TruncatedProvider;
 
     impl LlmProvider for MalformedProvider {
         fn complete<'life0, 'async_trait>(
@@ -505,6 +525,36 @@ mod tests {
         }
     }
 
+    impl LlmProvider for TruncatedProvider {
+        fn complete<'life0, 'async_trait>(
+            &'life0 self,
+            request: LlmRequest,
+        ) -> Pin<Box<dyn Future<Output = anyhow::Result<LlmResponse>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move {
+                assert_eq!(request.operation, "draft_scenes");
+
+                Ok(LlmResponse {
+                    text: r#"{"scene_1":"Lin Chen starts the trial.","scene_2":"The elder announces the hidden ember secret before the whole sect.","scene_3":"Lin Chen leaves."}"#
+                        .to_owned(),
+                    usage: LlmUsage {
+                        prompt_tokens: 100,
+                        completion_tokens: 12_000,
+                        total_tokens: 12_100,
+                    },
+                    finish_reason: "length".to_owned(),
+                    latency_ms: 5,
+                    retry_count: 0,
+                    status: LlmCallStatus::Ok,
+                    provider_error_kind: None,
+                })
+            })
+        }
+    }
+
     #[tokio::test]
     async fn mock_write_chapter_produces_three_scenes_with_one_blocker() {
         let provider = MockProvider;
@@ -533,6 +583,16 @@ mod tests {
 
         assert_eq!(result.accepted_scene_count, 2);
         assert_eq!(result.blocked_scene_count, 1);
+    }
+
+    #[tokio::test]
+    async fn write_chapter_rejects_truncated_provider_response() {
+        let provider = TruncatedProvider;
+        let err = run_mock_write_chapter(&provider)
+            .await
+            .expect_err("truncated provider response should not be accepted");
+
+        assert!(err.to_string().contains("truncated"));
     }
 
     #[test]

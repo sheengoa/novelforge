@@ -68,7 +68,7 @@ impl GeminiGenerateContentProvider {
                 ],
                 "generationConfig": {
                     "temperature": 0.2,
-                    "maxOutputTokens": 8192,
+                    "maxOutputTokens": 12000,
                 },
             }),
             timeout_ms: request.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS),
@@ -350,7 +350,7 @@ mod tests {
         );
         assert_eq!(prepared.body["contents"][0]["parts"][0]["text"], "写一章。");
         assert_eq!(prepared.body["generationConfig"]["temperature"], 0.2);
-        assert_eq!(prepared.body["generationConfig"]["maxOutputTokens"], 8192);
+        assert_eq!(prepared.body["generationConfig"]["maxOutputTokens"], 12000);
     }
 
     #[test]

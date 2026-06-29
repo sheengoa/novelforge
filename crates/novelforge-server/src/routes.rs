@@ -35,7 +35,11 @@ use novelforge_llm::{
 };
 use serde::Serialize;
 use sqlx::SqlitePool;
-use std::{future::Future, pin::Pin};
+use std::{
+    future::Future,
+    pin::Pin,
+    time::{SystemTime, UNIX_EPOCH},
+};
 use uuid::Uuid;
 
 use crate::app::AppState;
@@ -566,13 +570,9 @@ async fn persist_configured_write_chapter(pool: &SqlitePool) -> anyhow::Result<W
     let settings = novelforge_store::settings::load_provider_settings(pool)
         .await?
         .unwrap_or_else(default_provider_settings);
-    let request = build_agent_request(
-        pool,
-        AgentKind::Writer,
-        "draft_scenes",
-        writer_provider_prompt(),
-    )
-    .await?;
+    let writer_prompt = writer_provider_prompt();
+    let request =
+        build_agent_request(pool, AgentKind::Writer, "draft_scenes", &writer_prompt).await?;
     let telemetry_operation = request.operation.clone();
     let telemetry_model = request
         .model_override
@@ -1582,13 +1582,33 @@ fn settings_response(settings: ProviderSettingsRequest) -> SettingsResponse {
     }
 }
 
-fn writer_provider_prompt() -> &'static str {
-    r#"Draft one full xuanhuan chapter in three scenes.
-Target 7000-8000 Chinese characters total for the whole chapter.
+fn writer_provider_prompt() -> String {
+    writer_provider_prompt_for_target(random_chapter_character_target())
+}
+
+fn random_chapter_character_target() -> u32 {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+
+    7_000 + (nanos % 3_001) as u32
+}
+
+fn writer_provider_prompt_for_target(target_chars: u32) -> String {
+    let target_chars = target_chars.clamp(7_000, 10_000);
+    let scene_midpoint = target_chars / 3;
+    let scene_min = scene_midpoint.saturating_sub(150);
+    let scene_max = scene_midpoint + 150;
+
+    format!(
+        r#"Draft one full xuanhuan chapter in three scenes.
+Target {target_chars} Chinese characters total for the whole chapter.
 Return only compact JSON with this exact shape:
-{"scene_1":"...","scene_2":"...","scene_3":"..."}
-Each value must be a non-empty scene section around 2300-2700 Chinese characters.
-Keep the three scenes continuous, and do not wrap the JSON in markdown."#
+{{"scene_1":"...","scene_2":"...","scene_3":"..."}}
+Each value must be a non-empty scene section around {scene_min}-{scene_max} Chinese characters.
+Keep the three scenes continuous, vary the chapter length naturally, and do not wrap the JSON in markdown."#
+    )
 }
 
 #[cfg(test)]
@@ -1617,12 +1637,20 @@ mod tests {
 
     #[test]
     fn writer_provider_prompt_requires_scene_json_contract() {
-        let prompt = writer_provider_prompt();
+        let prompt = writer_provider_prompt_for_target(8_500);
         assert!(prompt.contains("\"scene_1\""));
         assert!(prompt.contains("\"scene_2\""));
         assert!(prompt.contains("\"scene_3\""));
-        assert!(prompt.contains("7000-8000 Chinese characters"));
-        assert!(prompt.contains("2300-2700 Chinese characters"));
+        assert!(prompt.contains("8500 Chinese characters"));
+        assert!(prompt.contains("2683-2983 Chinese characters"));
         assert!(prompt.contains("Return only compact JSON"));
+    }
+
+    #[test]
+    fn random_chapter_character_target_stays_in_natural_length_range() {
+        for _ in 0..100 {
+            let target = random_chapter_character_target();
+            assert!((7_000..=10_000).contains(&target));
+        }
     }
 }

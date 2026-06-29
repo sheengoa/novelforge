@@ -19,7 +19,7 @@ use crate::{
 };
 
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
-const DEFAULT_MAX_TOKENS: u32 = 8192;
+const DEFAULT_MAX_TOKENS: u32 = 12000;
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -364,7 +364,7 @@ mod tests {
             ))
             .expect("request should prepare");
 
-        assert_eq!(prepared.body["max_tokens"], 8192);
+        assert_eq!(prepared.body["max_tokens"], 12000);
     }
 
     #[test]

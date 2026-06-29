@@ -79,7 +79,7 @@ impl OpenAiCompatibleProvider {
                 ],
                 "temperature": 0.2,
                 "response_format": { "type": "json_object" },
-                "max_tokens": 8192,
+                "max_tokens": 12000,
             }),
             timeout_ms: request.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS),
             max_retries: request.max_retries,
@@ -109,7 +109,7 @@ impl OpenAiCompatibleProvider {
             ],
             "temperature": 0.2,
             "stream": true,
-            "max_tokens": 8192,
+            "max_tokens": 12000,
         });
         if request.operation == "draft_scenes" {
             body["response_format"] = json!({ "type": "json_object" });
@@ -631,7 +631,7 @@ mod tests {
         assert_eq!(prepared.max_retries, 1);
         assert_eq!(prepared.body["model"], "writer-model");
         assert_eq!(prepared.body["stream"], true);
-        assert_eq!(prepared.body["max_tokens"], 8192);
+        assert_eq!(prepared.body["max_tokens"], 12000);
         assert!(prepared.body.get("stream_options").is_none());
         assert!(prepared.body.get("response_format").is_none());
     }

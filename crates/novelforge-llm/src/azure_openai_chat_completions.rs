@@ -71,7 +71,7 @@ impl AzureOpenAiChatCompletionsProvider {
             ],
             "temperature": 0.2,
             "stream": true,
-            "max_tokens": 8192,
+            "max_tokens": 12000,
         });
         if request.operation == "draft_scenes" {
             body["response_format"] = json!({ "type": "json_object" });
@@ -258,7 +258,7 @@ mod tests {
             "https://example-resource.openai.azure.com/openai/deployments/writer-deployment/chat/completions?api-version=2024-06-01"
         );
         assert_eq!(prepared.body["stream"], true);
-        assert_eq!(prepared.body["max_tokens"], 8192);
+        assert_eq!(prepared.body["max_tokens"], 12000);
         assert!(prepared.body.get("model").is_none());
     }
 
