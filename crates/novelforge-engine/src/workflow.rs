@@ -29,6 +29,7 @@ pub struct ProviderWorkflowResult {
     pub workflow_result: WorkflowResult,
     pub provider_response: LlmResponse,
     pub chapter_length: ChapterLengthDiagnostics,
+    pub scenes: ProviderScenes,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -517,6 +518,7 @@ pub async fn run_write_chapter_with_target(
         workflow_result,
         provider_response: response,
         chapter_length,
+        scenes,
     })
 }
 
@@ -539,10 +541,10 @@ fn ensure_provider_response_not_truncated(response: &LlmResponse) -> anyhow::Res
 }
 
 #[derive(Debug, Clone)]
-struct ProviderScenes {
-    scene_1: String,
-    scene_2: String,
-    scene_3: String,
+pub struct ProviderScenes {
+    pub scene_1: String,
+    pub scene_2: String,
+    pub scene_3: String,
 }
 
 fn parse_provider_scenes(text: &str) -> anyhow::Result<ProviderScenes> {
@@ -598,21 +600,34 @@ fn build_provider_chapter_length_diagnostics(
     scenes: &ProviderScenes,
     target_chars: u32,
 ) -> ChapterLengthDiagnostics {
-    let mut read_model = build_demo_read_model();
-    let chapter_id = read_model.chapter_promise.chapter_id;
-    let scene_texts = [&scenes.scene_1, &scenes.scene_2, &scenes.scene_3];
+    let read_model = build_provider_read_model(scenes, target_chars);
+    build_chapter_length_diagnostics(&read_model, target_chars, DEFAULT_CONTINUATION_ROUNDS)
+}
 
-    for (scene, text) in read_model
+pub fn build_provider_read_model(scenes: &ProviderScenes, target_chars: u32) -> CurrentReadModel {
+    let mut read_model = build_demo_read_model();
+    let target_chars = target_chars.clamp(7_000, 10_000);
+    let scene_texts = [&scenes.scene_1, &scenes.scene_2, &scenes.scene_3];
+    let scene_targets = [
+        (target_chars * 25 / 100, target_chars * 30 / 100),
+        (target_chars * 35 / 100, target_chars * 40 / 100),
+        (target_chars * 30 / 100, target_chars * 35 / 100),
+    ];
+    let chapter_id = read_model.chapter_promise.chapter_id;
+
+    for ((scene, text), (target_min, target_max)) in read_model
         .scenes
         .iter_mut()
         .filter(|scene| scene.chapter_id == chapter_id)
         .zip(scene_texts)
+        .zip(scene_targets)
     {
         scene.draft = Some(text.to_owned());
+        scene.target_words_min = target_min;
+        scene.target_words_max = target_max;
     }
 
-    read_model.chapter_draft = build_chapter_draft(chapter_id, &read_model.scenes);
-    build_chapter_length_diagnostics(&read_model, target_chars, DEFAULT_CONTINUATION_ROUNDS)
+    hydrate_chapter_outputs(read_model, target_chars)
 }
 
 fn scene_text(payload: &serde_json::Value, key: &str) -> anyhow::Result<String> {
@@ -816,6 +831,24 @@ mod tests {
         assert_eq!(
             result.chapter_length.continuation_reason.as_deref(),
             Some("chapter_under_minimum_length")
+        );
+    }
+
+    #[test]
+    fn provider_read_model_uses_structural_scene_targets_for_recommendation() {
+        let scenes = ProviderScenes {
+            scene_1: "玄".repeat(2_200),
+            scene_2: "玄".repeat(100),
+            scene_3: "玄".repeat(2_700),
+        };
+
+        let read_model = build_provider_read_model(&scenes, 8_400);
+
+        assert_eq!(read_model.scenes[0].target_words_min, 2_100);
+        assert_eq!(read_model.scenes[1].target_words_min, 2_940);
+        assert_eq!(
+            read_model.chapter_length.recommended_scene_id,
+            Some(read_model.scenes[1].id)
         );
     }
 

@@ -29,7 +29,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::workflow::{
-    build_chapter_draft, build_demo_read_model, hydrate_chapter_outputs,
+    build_chapter_draft, build_demo_read_model, build_provider_read_model, hydrate_chapter_outputs,
     run_submitted_write_chapter, run_write_chapter_with_target, SubmittedSceneDraft,
     SubmittedWorkflowResult, WorkflowResult,
 };
@@ -110,8 +110,9 @@ pub async fn persist_write_chapter_with_provider_metadata_target(
     target_chars: u32,
 ) -> Result<PersistedWriteChapterResult> {
     let result = run_write_chapter_with_target(provider, request, target_chars).await?;
-    let mut read_model = build_demo_read_model();
-    read_model.chapter_length = result.chapter_length.clone();
+    let mut read_model = build_provider_read_model(&result.scenes, target_chars);
+    read_model.latest_verdict = build_demo_read_model().latest_verdict;
+    read_model.latest_risk = build_demo_read_model().latest_risk;
     let novel_id = read_model.novel.id;
     let job_id = demo_job_id();
 
@@ -192,10 +193,9 @@ pub async fn persist_write_chapter_with_provider_metadata_target(
             })?;
     }
 
-    let mut projected = rebuild_demo_projection(pool).await?.ok_or_else(|| {
+    let projected = rebuild_demo_projection(pool).await?.ok_or_else(|| {
         anyhow!("demo projection rebuild produced no read model after seeding events")
     })?;
-    projected.chapter_length = result.chapter_length.clone();
     save_current_read_model(pool, novel_id, &projected).await?;
     record_workflow_event_if_absent(
         pool,
@@ -674,6 +674,7 @@ pub fn project_demo_read_model(events: &[EventEnvelope]) -> Result<CurrentReadMo
     let mut chapter_promise: Option<novelforge_core::models::ChapterPromise> = None;
     let mut latest_verdict = None;
     let mut latest_risk = None;
+    let mut chapter_length_target_chars = 7_000;
 
     for event in events {
         match event.event_type {
@@ -694,6 +695,12 @@ pub fn project_demo_read_model(events: &[EventEnvelope]) -> Result<CurrentReadMo
             }
             DomainEventType::ChapterPromiseCreated => {
                 chapter_promise = Some(payload_field(&event.payload_json, "chapter_promise")?);
+                chapter_length_target_chars = event
+                    .payload_json
+                    .get("chapter_length_target_chars")
+                    .and_then(Value::as_u64)
+                    .and_then(|value| u32::try_from(value).ok())
+                    .unwrap_or(7_000);
             }
             DomainEventType::ScenePlanned
             | DomainEventType::SceneDrafted
@@ -743,7 +750,10 @@ pub fn project_demo_read_model(events: &[EventEnvelope]) -> Result<CurrentReadMo
         latest_risk,
     };
 
-    Ok(hydrate_chapter_outputs(read_model, 7_000))
+    Ok(hydrate_chapter_outputs(
+        read_model,
+        chapter_length_target_chars,
+    ))
 }
 
 fn payload_field<T: DeserializeOwned>(payload: &Value, field: &str) -> Result<T> {
@@ -839,7 +849,10 @@ fn demo_domain_events(read_model: &CurrentReadModel) -> Result<Vec<(EventEnvelop
             AggregateId(chapter_id.0),
             1,
             DomainEventType::ChapterPromiseCreated,
-            json!({ "chapter_promise": read_model.chapter_promise }),
+            json!({
+                "chapter_promise": read_model.chapter_promise,
+                "chapter_length_target_chars": read_model.chapter_length.target_chars
+            }),
             "phase-1a:chapter-promise-created",
         ),
         scene_event(
@@ -1137,6 +1150,26 @@ mod tests {
             .unwrap()
             .expect("projection should be saved");
         assert_eq!(projected.chapter_length.target_chars, 8_400);
+        assert!(projected
+            .chapter_draft
+            .chapter_text
+            .contains("夜雨压在青岚城外"));
+        assert_eq!(projected.scenes[0].target_words_min, 2_100);
+
+        sqlx::query("DELETE FROM read_model_current WHERE novel_id = ?")
+            .bind(demo_novel_id().0.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let rebuilt = load_or_rebuild_demo_read_model(&pool)
+            .await
+            .unwrap()
+            .expect("projection should rebuild from events");
+        assert_eq!(rebuilt.chapter_length.target_chars, 8_400);
+        assert!(rebuilt
+            .chapter_draft
+            .chapter_text
+            .contains("夜雨压在青岚城外"));
     }
 
     #[tokio::test]
