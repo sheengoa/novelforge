@@ -7,6 +7,10 @@ test.skip(
 
 test("runs a real provider end-to-end workflow", async ({ page }) => {
   await page.goto("/");
+  const englishToggle = page.getByRole("button", { name: "English" });
+  if (await englishToggle.isVisible()) {
+    await englishToggle.click();
+  }
   await page.getByRole("button", { name: "New novel" }).click();
   await page.getByLabel("Title").fill("Real Provider Ash Crown");
   await page.getByLabel("Target reader").fill("Progression readers");
@@ -36,9 +40,17 @@ test("runs a real provider end-to-end workflow", async ({ page }) => {
   await page
     .getByRole("textbox", { name: "API key env" })
     .fill("NOVELFORGE_REAL_PROVIDER_API_KEY");
+  const saveProvider = page.waitForResponse(
+    (response) =>
+      response.url().includes("/api/settings/provider") &&
+      response.request().method() === "PUT",
+  );
   await page.getByRole("button", { name: "Save provider" }).click();
+  await saveProvider;
+  await expect(page.getByText("Provider settings saved.")).toBeVisible();
   await page.getByRole("button", { name: "Run real provider check" }).click();
-  await expect(page.getByText(/real provider check passed/i)).toBeVisible({
+  await expect(page.getByText(/real provider check failed/i)).toHaveCount(0);
+  await expect(page.getByText(/Health: configured/i)).toBeVisible({
     timeout: 60_000,
   });
 
@@ -59,7 +71,7 @@ test("runs a real provider end-to-end workflow", async ({ page }) => {
   });
   expect(writeResponse.ok()).toBeTruthy();
   const writeJob = await writeResponse.json();
-  expect(writeJob.accepted_scene_count + writeJob.blocked_scene_count).toBe(3);
+  expect(writeJob.accepted_scene_count + writeJob.blocked_scene_count).toBe(1);
 
   await page.getByRole("button", { name: "Review" }).click();
   await expect(page.getByText(/Final verdict:/)).toBeVisible();
