@@ -570,7 +570,7 @@ async fn persist_configured_write_chapter(pool: &SqlitePool) -> anyhow::Result<W
     let settings = novelforge_store::settings::load_provider_settings(pool)
         .await?
         .unwrap_or_else(default_provider_settings);
-    let target_chars = random_chapter_character_target();
+    let target_chars = configured_chapter_character_target(pool).await?;
     let writer_prompt = writer_provider_prompt_for_target(target_chars);
     let request =
         build_agent_request(pool, AgentKind::Writer, "draft_scenes", &writer_prompt).await?;
@@ -637,6 +637,16 @@ async fn persist_configured_write_chapter(pool: &SqlitePool) -> anyhow::Result<W
         }
         provider_kind => anyhow::bail!("unsupported provider kind: {provider_kind}"),
     }
+}
+
+async fn configured_chapter_character_target(pool: &SqlitePool) -> anyhow::Result<u32> {
+    Ok(load_or_rebuild_demo_read_model(pool)
+        .await?
+        .and_then(|model| {
+            let target = model.chapter_length.target_chars;
+            (7_000..=10_000).contains(&target).then_some(target)
+        })
+        .unwrap_or_else(random_chapter_character_target))
 }
 
 fn build_provider_from_settings(

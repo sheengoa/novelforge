@@ -2013,6 +2013,16 @@ mod tests {
             .unwrap();
 
         assert_eq!(replay_event_count, event_count);
+
+        let read_model: Value =
+            sqlx::query_scalar("SELECT model_json FROM read_model_current LIMIT 1")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let target_chars = read_model["chapter_length"]["target_chars"]
+            .as_u64()
+            .expect("chapter length target should be persisted");
+        assert!((7_000..=10_000).contains(&target_chars));
     }
 
     #[tokio::test]
