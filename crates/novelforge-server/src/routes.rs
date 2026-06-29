@@ -1595,18 +1595,56 @@ fn random_chapter_character_target() -> u32 {
     7_000 + (nanos % 3_001) as u32
 }
 
+struct SceneTarget {
+    scene_key: &'static str,
+    structural_role: &'static str,
+    min_chars: u32,
+    max_chars: u32,
+}
+
+fn scene_targets_for_chapter(target_chars: u32) -> [SceneTarget; 3] {
+    [
+        SceneTarget {
+            scene_key: "scene_1",
+            structural_role: "setup",
+            min_chars: target_chars * 25 / 100,
+            max_chars: target_chars * 30 / 100,
+        },
+        SceneTarget {
+            scene_key: "scene_2",
+            structural_role: "escalation",
+            min_chars: target_chars * 35 / 100,
+            max_chars: target_chars * 40 / 100,
+        },
+        SceneTarget {
+            scene_key: "scene_3",
+            structural_role: "payoff",
+            min_chars: target_chars * 30 / 100,
+            max_chars: target_chars * 35 / 100,
+        },
+    ]
+}
+
 fn writer_provider_prompt_for_target(target_chars: u32) -> String {
     let target_chars = target_chars.clamp(7_000, 10_000);
-    let scene_midpoint = target_chars / 3;
-    let scene_min = scene_midpoint.saturating_sub(150);
-    let scene_max = scene_midpoint + 150;
+    let scene_targets = scene_targets_for_chapter(target_chars)
+        .into_iter()
+        .map(|target| {
+            format!(
+                "{} {}: {}-{} Chinese characters",
+                target.scene_key, target.structural_role, target.min_chars, target.max_chars
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
 
     format!(
         r#"Draft one full xuanhuan chapter in three scenes.
 Target {target_chars} Chinese characters total for the whole chapter.
 Return only compact JSON with this exact shape:
 {{"scene_1":"...","scene_2":"...","scene_3":"..."}}
-Each value must be a non-empty scene section around {scene_min}-{scene_max} Chinese characters.
+Each value must be a non-empty scene section matching its structural target:
+{scene_targets}
 Keep the three scenes continuous, vary the chapter length naturally, and do not wrap the JSON in markdown."#
     )
 }
@@ -1642,8 +1680,19 @@ mod tests {
         assert!(prompt.contains("\"scene_2\""));
         assert!(prompt.contains("\"scene_3\""));
         assert!(prompt.contains("8500 Chinese characters"));
-        assert!(prompt.contains("2683-2983 Chinese characters"));
+        assert!(prompt.contains("scene_1 setup: 2125-2550 Chinese characters"));
+        assert!(prompt.contains("scene_2 escalation: 2975-3400 Chinese characters"));
+        assert!(prompt.contains("scene_3 payoff: 2550-2975 Chinese characters"));
         assert!(prompt.contains("Return only compact JSON"));
+    }
+
+    #[test]
+    fn writer_provider_prompt_uses_structural_scene_targets() {
+        let prompt = writer_provider_prompt_for_target(8_400);
+
+        assert!(prompt.contains("scene_1 setup: 2100-2520 Chinese characters"));
+        assert!(prompt.contains("scene_2 escalation: 2940-3360 Chinese characters"));
+        assert!(prompt.contains("scene_3 payoff: 2520-2940 Chinese characters"));
     }
 
     #[test]
