@@ -111,6 +111,21 @@ export type DiagnosticsResponse = {
   failure_classes: FailureClassSummary[];
   cost_by_novel: CostSummary[];
   cost_by_agent: CostSummary[];
+  quality_metrics: BusinessQualityMetrics;
+};
+
+export type BusinessQualityMetrics = {
+  current_read_model_count: number;
+  chapter_length_ok_count: number;
+  chapter_length_ok_rate_percent: number;
+  chapter_continuation_count: number;
+  average_continuation_rounds: number;
+  blocked_verdict_count: number;
+  blocked_verdict_rate_percent: number;
+  quality_confirmation_count: number;
+  false_positive_confirmation_count: number;
+  human_confirmation_count: number;
+  human_confirmation_rate_percent: number;
 };
 
 export type LatencyBucketSummary = {
@@ -204,6 +219,8 @@ export type NovelExportResponse = {
   plotlines: unknown[];
 };
 
+export type NovelExportFormat = "json" | "txt" | "md";
+
 export type CurrentReadModel = {
   novel: {
     title: string;
@@ -223,6 +240,7 @@ export type CurrentReadModel = {
     actual_chars: number;
     needs_continuation: boolean;
     continuation_reason?: string | null;
+    continuation_rounds_used: number;
     remaining_rounds: number;
     recommended_scene_id?: string | null;
   };
@@ -609,8 +627,11 @@ export async function recoverBackupRestore(): Promise<RecoveryActionResponse> {
   );
 }
 
-export async function exportNovel(novelId: string): Promise<NovelExportResponse> {
-  const response = await fetch(`/api/novels/${novelId}/export`, {
+export async function exportNovel(
+  novelId: string,
+  format: NovelExportFormat = "json",
+): Promise<NovelExportResponse | string> {
+  const response = await fetch(`/api/novels/${novelId}/export?format=${format}`, {
     headers: apiHeaders(),
   });
 
@@ -618,5 +639,7 @@ export async function exportNovel(novelId: string): Promise<NovelExportResponse>
     throw await readError(response, "Failed to export novel");
   }
 
-  return response.json() as Promise<NovelExportResponse>;
+  return format === "json"
+    ? (response.json() as Promise<NovelExportResponse>)
+    : response.text();
 }

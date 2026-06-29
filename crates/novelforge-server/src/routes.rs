@@ -6,10 +6,10 @@ use axum::{
 };
 use novelforge_core::api::{
     CreateNovelRequest, CurrentReadModel, GeneratePreviewRequest, GeneratePreviewResponse,
-    JobRequest, JobResponse, JobStatusResponse, ListNovelsResponse, ProviderHealthResponse,
-    ProviderSettingsRequest, QualityConfirmationRequest, QualityConfirmationResponse,
-    RecoveryActionResponse, SaveSceneDraftRequest, SceneDraftResponse, SettingsResponse,
-    StartWriteChapterRequest, ValidationError,
+    JobRequest, JobResponse, JobStatusResponse, ListNovelsResponse, NovelExportFormat,
+    ProviderHealthResponse, ProviderSettingsRequest, QualityConfirmationRequest,
+    QualityConfirmationResponse, RecoveryActionResponse, SaveSceneDraftRequest, SceneDraftResponse,
+    SettingsResponse, StartWriteChapterRequest, ValidationError,
 };
 use novelforge_core::events::WorkflowEventType;
 use novelforge_core::ids::{JobId, NovelId, SceneId};
@@ -1100,13 +1100,39 @@ pub async fn confirm_novel_quality_report(
     }
 }
 
-pub async fn export_novel(State(state): State<AppState>, Path(novel_id): Path<String>) -> Response {
+pub async fn export_novel(
+    State(state): State<AppState>,
+    Path(novel_id): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
     let Ok(uuid) = novel_id.parse() else {
         return bad_request("invalid_novel_id");
     };
 
     match novelforge_engine::product_runtime::export_novel(&state.pool, NovelId(uuid)).await {
-        Ok(Some(export)) => (StatusCode::OK, Json(export)).into_response(),
+        Ok(Some(export)) => {
+            match NovelExportFormat::from_query(query.get("format").map(String::as_str)) {
+                NovelExportFormat::Json => (StatusCode::OK, Json(export)).into_response(),
+                NovelExportFormat::Txt => (
+                    StatusCode::OK,
+                    [(
+                        axum::http::header::CONTENT_TYPE,
+                        HeaderValue::from_static("text/plain; charset=utf-8"),
+                    )],
+                    novelforge_engine::product_runtime::render_novel_export_txt(&export),
+                )
+                    .into_response(),
+                NovelExportFormat::Md => (
+                    StatusCode::OK,
+                    [(
+                        axum::http::header::CONTENT_TYPE,
+                        HeaderValue::from_static("text/markdown; charset=utf-8"),
+                    )],
+                    novelforge_engine::product_runtime::render_novel_export_md(&export),
+                )
+                    .into_response(),
+            }
+        }
         Ok(None) => (
             StatusCode::NOT_FOUND,
             Json(ErrorResponse {

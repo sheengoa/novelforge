@@ -2,7 +2,10 @@
 
 use anyhow::Result;
 use novelforge_core::{
-    api::{CostSummary, DiagnosticsResponse, FailureClassSummary, LatencyBucketSummary},
+    api::{
+        BusinessQualityMetrics, CostSummary, DiagnosticsResponse, FailureClassSummary,
+        LatencyBucketSummary,
+    },
     ids::NovelId,
 };
 use sqlx::SqlitePool;
@@ -97,6 +100,7 @@ pub async fn load_diagnostics(pool: &SqlitePool) -> Result<DiagnosticsResponse> 
         sqlx::query_scalar("SELECT COUNT(NULLIF(trace_id, '')) FROM llm_call_telemetry")
             .fetch_one(pool)
             .await?;
+    let quality_metrics = load_quality_metrics(pool).await?;
 
     Ok(DiagnosticsResponse {
         total_llm_calls: total_llm_calls as u64,
@@ -112,6 +116,87 @@ pub async fn load_diagnostics(pool: &SqlitePool) -> Result<DiagnosticsResponse> 
         failure_classes: load_failure_classes(pool).await?,
         cost_by_novel: load_cost_by_novel(pool).await?,
         cost_by_agent: load_cost_by_agent(pool).await?,
+        quality_metrics,
+    })
+}
+
+async fn load_quality_metrics(pool: &SqlitePool) -> Result<BusinessQualityMetrics> {
+    let (
+        current_read_model_count,
+        chapter_length_ok_count,
+        chapter_continuation_count,
+        continuation_rounds_total,
+        blocked_verdict_count,
+    ) = sqlx::query_as::<_, (i64, i64, i64, i64, i64)>(
+        r#"
+        SELECT
+            COUNT(*) AS current_read_model_count,
+            COALESCE(SUM(
+                CASE WHEN COALESCE(
+                    CAST(json_extract(model_json, '$.chapter_length.needs_continuation') AS INTEGER),
+                    0
+                ) = 0 THEN 1 ELSE 0 END
+            ), 0) AS chapter_length_ok_count,
+            COALESCE(SUM(
+                CASE WHEN COALESCE(
+                    CAST(json_extract(model_json, '$.chapter_length.needs_continuation') AS INTEGER),
+                    0
+                ) = 1 THEN 1 ELSE 0 END
+            ), 0) AS chapter_continuation_count,
+            COALESCE(SUM(
+                COALESCE(
+                    CAST(json_extract(model_json, '$.chapter_length.continuation_rounds_used') AS INTEGER),
+                    0
+                )
+            ), 0) AS continuation_rounds_total,
+            COALESCE(SUM(CASE WHEN json_extract(model_json, '$.latest_verdict.final_verdict') = 'blocked'
+                THEN 1 ELSE 0 END), 0) AS blocked_verdict_count
+        FROM read_model_current
+        "#,
+    )
+    .fetch_one(pool)
+    .await?;
+
+    let (
+        quality_confirmation_count,
+        false_positive_confirmation_count,
+        human_confirmation_count,
+    ) = sqlx::query_as::<_, (i64, i64, i64)>(
+        r#"
+        SELECT
+            COUNT(*) AS quality_confirmation_count,
+            COALESCE(SUM(CASE WHEN false_positive_state = 'marked_false_positive' THEN 1 ELSE 0 END), 0)
+                AS false_positive_confirmation_count,
+            COALESCE(SUM(CASE WHEN human_confirmation_state = 'confirmed' THEN 1 ELSE 0 END), 0)
+                AS human_confirmation_count
+        FROM quality_confirmations
+        "#,
+    )
+    .fetch_one(pool)
+    .await?;
+
+    let chapter_length_ok_rate_percent = percent(chapter_length_ok_count, current_read_model_count);
+    let blocked_verdict_rate_percent = percent(blocked_verdict_count, current_read_model_count);
+    let human_confirmation_rate_percent =
+        percent(human_confirmation_count, quality_confirmation_count);
+    let average_continuation_rounds = if current_read_model_count == 0 {
+        0
+    } else {
+        ((continuation_rounds_total as f64 / current_read_model_count as f64).round()) as u64
+    };
+
+    Ok(BusinessQualityMetrics {
+        current_read_model_count: current_read_model_count as u64,
+        chapter_length_ok_count: chapter_length_ok_count as u64,
+        chapter_length_ok_rate_percent,
+        chapter_continuation_count: chapter_continuation_count as u64,
+        average_continuation_rounds,
+        blocked_verdict_count: blocked_verdict_count as u64,
+        blocked_verdict_rate_percent,
+        quality_confirmation_count: quality_confirmation_count as u64,
+        false_positive_confirmation_count: false_positive_confirmation_count as u64,
+        human_confirmation_count: human_confirmation_count as u64,
+        human_confirmation_rate_percent,
     })
 }
 

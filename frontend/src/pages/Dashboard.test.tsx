@@ -53,6 +53,7 @@ describe("Dashboard", () => {
               min_acceptable_chars: 7560,
               actual_chars: 4200,
               needs_continuation: true,
+              continuation_rounds_used: 1,
               remaining_rounds: 2,
               recommended_scene_id: "scene-1",
             },
@@ -89,6 +90,7 @@ describe("Dashboard", () => {
     expect(screen.getByText("章节长度诊断")).toBeTruthy();
     expect(screen.getByText("4200 / 8400")).toBeTruthy();
     expect(screen.getByText("需要补写")).toBeTruthy();
+    expect(screen.getByText("已补写轮次：1")).toBeTruthy();
     expect(screen.getByText(/Lin Chen bows under the jeers/)).toBeTruthy();
     expect(screen.getByText(/The elder announces the hidden ember secret/)).toBeTruthy();
     expect(screen.getByText("第 1 场")).toBeTruthy();
@@ -97,6 +99,52 @@ describe("Dashboard", () => {
     expect(screen.getByText("已规划")).toBeTruthy();
     expect(screen.getByText("42 分钟")).toBeTruthy();
     expect(screen.getByText("3 个场景")).toBeTruthy();
+  });
+
+  it("collapses long chapter text until the user expands it", async () => {
+    useSessionStore.setState({
+      currentNovelId: "00000000-0000-0000-0000-000000000201",
+      currentNovelName: "Ember Ascendant",
+    });
+    const longChapterText = `${"青岚城的雨声压过演武场。".repeat(160)}\n\nUNIQUE_LONG_CHAPTER_TAIL`;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            novel: { title: "Ember Ascendant" },
+            plotlines: [{ name: "Hidden ember path" }],
+            chapter_draft: {
+              chapter_id: "chapter-1",
+              chapter_text: longChapterText,
+              sections: [],
+            },
+            chapter_length: {
+              target_chars: 8400,
+              min_acceptable_chars: 7560,
+              actual_chars: longChapterText.length,
+              needs_continuation: false,
+              continuation_rounds_used: 0,
+              remaining_rounds: 0,
+              recommended_scene_id: null,
+            },
+            scenes: [{ id: "scene-1", purpose: "Open pressure", status: "drafted" }],
+            latest_verdict: null,
+            latest_risk: { score: 10, action: null },
+          }),
+      }),
+    );
+
+    render(<Dashboard />);
+
+    expect(await screen.findByText("章节预览")).toBeTruthy();
+    expect(screen.queryByText(/UNIQUE_LONG_CHAPTER_TAIL/)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "展开全文" }));
+
+    expect(screen.getByText(/UNIQUE_LONG_CHAPTER_TAIL/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "收起正文" })).toBeTruthy();
   });
 
   it("shows an empty product state instead of loading demo data without a selected novel", () => {

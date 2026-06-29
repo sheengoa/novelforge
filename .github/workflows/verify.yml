@@ -29,5 +29,11 @@ jobs:
       - name: Install cargo-audit
         run: cargo install cargo-audit --locked
 
+      - name: Install cargo-deny
+        run: cargo install cargo-deny --locked
+
+      - name: Dependency check
+        run: ./scripts/dependency-check.sh
+
       - name: Release check
         run: ./scripts/release-check.sh

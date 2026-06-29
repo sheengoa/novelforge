@@ -16,6 +16,39 @@ const englishUiCopy = [
   "No operations have been recorded yet.",
 ];
 
+const emptyQualityMetrics = {
+  current_read_model_count: 0,
+  chapter_length_ok_count: 0,
+  chapter_length_ok_rate_percent: 0,
+  chapter_continuation_count: 0,
+  average_continuation_rounds: 0,
+  blocked_verdict_count: 0,
+  blocked_verdict_rate_percent: 0,
+  quality_confirmation_count: 0,
+  false_positive_confirmation_count: 0,
+  human_confirmation_count: 0,
+  human_confirmation_rate_percent: 0,
+};
+
+function emptyDiagnostics() {
+  return {
+    total_llm_calls: 0,
+    total_tokens: 0,
+    average_latency_ms: 0,
+    error_count: 0,
+    blocked_call_count: 0,
+    human_intervention_count: 0,
+    blocker_rate_percent: 0,
+    human_intervention_rate_percent: 0,
+    trace_id_count: 0,
+    latency_buckets: [],
+    failure_classes: [],
+    cost_by_novel: [],
+    cost_by_agent: [],
+    quality_metrics: emptyQualityMetrics,
+  };
+}
+
 function expectNoEnglishSettingsCopy() {
   for (const copy of englishUiCopy) {
     expect(screen.queryByText(copy)).toBeNull();
@@ -94,22 +127,7 @@ describe("Settings", () => {
         if (url === "/api/diagnostics") {
           return Promise.resolve({
             ok: true,
-            json: () =>
-              Promise.resolve({
-                total_llm_calls: 0,
-                total_tokens: 0,
-                average_latency_ms: 0,
-                error_count: 0,
-                blocked_call_count: 0,
-                human_intervention_count: 0,
-                blocker_rate_percent: 0,
-                human_intervention_rate_percent: 0,
-                trace_id_count: 0,
-                latency_buckets: [],
-                failure_classes: [],
-                cost_by_novel: [],
-                cost_by_agent: [],
-              }),
+            json: () => Promise.resolve(emptyDiagnostics()),
           });
         }
 
@@ -158,22 +176,7 @@ describe("Settings", () => {
       if (url === "/api/diagnostics") {
         return Promise.resolve({
           ok: true,
-          json: () =>
-            Promise.resolve({
-              total_llm_calls: 0,
-              total_tokens: 0,
-              average_latency_ms: 0,
-              error_count: 0,
-              blocked_call_count: 0,
-              human_intervention_count: 0,
-              blocker_rate_percent: 0,
-              human_intervention_rate_percent: 0,
-              trace_id_count: 0,
-              latency_buckets: [],
-              failure_classes: [],
-              cost_by_novel: [],
-              cost_by_agent: [],
-            }),
+          json: () => Promise.resolve(emptyDiagnostics()),
         });
       }
 
@@ -233,6 +236,52 @@ describe("Settings", () => {
     expect(await screen.findByText("配置已保存。")).toBeTruthy();
   });
 
+  it("blocks suspicious secrets from being saved as api key env", async () => {
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url === "/api/diagnostics") {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve(emptyDiagnostics()),
+        });
+      }
+
+      if (url === "/api/operations") {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ operations: [] }),
+        });
+      }
+
+      return Promise.resolve({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            provider_kind: "mock",
+            base_url: null,
+            model: "mock-three-scenes",
+            api_key_env: "",
+            api_key_configured: false,
+            allow_local_base_url: false,
+          }),
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<Settings />);
+
+    const apiKeyEnv = await screen.findByLabelText("API 密钥环境变量名");
+    fireEvent.change(apiKeyEnv, { target: { value: "AKIAIOSFODNN7EXAMPLE" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
+
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "请填写环境变量名，不要粘贴真实密钥。",
+    );
+    expect(fetchMock).not.toHaveBeenCalledWith(
+      "/api/settings/provider",
+      expect.anything(),
+    );
+  });
+
   it("shows action errors when provider save fails", async () => {
     vi.stubGlobal(
       "fetch",
@@ -240,22 +289,7 @@ describe("Settings", () => {
         if (url === "/api/diagnostics") {
           return Promise.resolve({
             ok: true,
-            json: () =>
-              Promise.resolve({
-                total_llm_calls: 0,
-                total_tokens: 0,
-                average_latency_ms: 0,
-                error_count: 0,
-                blocked_call_count: 0,
-                human_intervention_count: 0,
-                blocker_rate_percent: 0,
-                human_intervention_rate_percent: 0,
-                trace_id_count: 0,
-                latency_buckets: [],
-                failure_classes: [],
-                cost_by_novel: [],
-                cost_by_agent: [],
-              }),
+            json: () => Promise.resolve(emptyDiagnostics()),
           });
         }
 
@@ -377,6 +411,19 @@ describe("Settings", () => {
                 { scope: "writer", total_calls: 1, total_tokens: 30 },
                 { scope: "reviewer", total_calls: 1, total_tokens: 10 },
               ],
+              quality_metrics: {
+                current_read_model_count: 2,
+                chapter_length_ok_count: 1,
+                chapter_length_ok_rate_percent: 50,
+                chapter_continuation_count: 1,
+                average_continuation_rounds: 1,
+                blocked_verdict_count: 1,
+                blocked_verdict_rate_percent: 50,
+                quality_confirmation_count: 1,
+                false_positive_confirmation_count: 0,
+                human_confirmation_count: 1,
+                human_confirmation_rate_percent: 100,
+              },
             }),
         });
       }
@@ -482,7 +529,7 @@ describe("Settings", () => {
       ),
     ).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "导出小说" }));
+    fireEvent.click(screen.getByRole("button", { name: "导出小说 JSON" }));
 
     await waitFor(() => {
       expect(createObjectURL).toHaveBeenCalled();
@@ -514,22 +561,7 @@ describe("Settings", () => {
       if (url === "/api/diagnostics") {
         return Promise.resolve({
           ok: true,
-          json: () =>
-            Promise.resolve({
-              total_llm_calls: 0,
-              total_tokens: 0,
-              average_latency_ms: 0,
-              error_count: 0,
-              blocked_call_count: 0,
-              human_intervention_count: 0,
-              blocker_rate_percent: 0,
-              human_intervention_rate_percent: 0,
-              trace_id_count: 0,
-              latency_buckets: [],
-              failure_classes: [],
-              cost_by_novel: [],
-              cost_by_agent: [],
-            }),
+          json: () => Promise.resolve(emptyDiagnostics()),
         });
       }
 
@@ -588,22 +620,7 @@ describe("Settings", () => {
 
         return Promise.resolve({
           ok: true,
-          json: () =>
-            Promise.resolve({
-              total_llm_calls: 0,
-              total_tokens: 0,
-              average_latency_ms: 0,
-              error_count: 0,
-              blocked_call_count: 0,
-              human_intervention_count: 0,
-              blocker_rate_percent: 0,
-              human_intervention_rate_percent: 0,
-              trace_id_count: 0,
-              latency_buckets: [],
-              failure_classes: [],
-              cost_by_novel: [],
-              cost_by_agent: [],
-            }),
+          json: () => Promise.resolve(emptyDiagnostics()),
         });
       }
 
@@ -664,22 +681,7 @@ describe("Settings", () => {
         if (url === "/api/diagnostics") {
           return Promise.resolve({
             ok: true,
-            json: () =>
-              Promise.resolve({
-                total_llm_calls: 0,
-                total_tokens: 0,
-                average_latency_ms: 0,
-                error_count: 0,
-                blocked_call_count: 0,
-                human_intervention_count: 0,
-                blocker_rate_percent: 0,
-                human_intervention_rate_percent: 0,
-                trace_id_count: 0,
-                latency_buckets: [],
-                failure_classes: [],
-                cost_by_novel: [],
-                cost_by_agent: [],
-              }),
+            json: () => Promise.resolve(emptyDiagnostics()),
           });
         }
 
@@ -690,7 +692,7 @@ describe("Settings", () => {
           });
         }
 
-        if (url === "/api/novels/00000000-0000-0000-0000-000000000201/export") {
+        if (url === "/api/novels/00000000-0000-0000-0000-000000000201/export?format=json") {
           return Promise.resolve({
             ok: false,
             status: 500,
@@ -715,7 +717,7 @@ describe("Settings", () => {
 
     render(<Settings />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "导出小说" }));
+    fireEvent.click(await screen.findByRole("button", { name: "导出小说 JSON" }));
 
     expect((await screen.findByRole("alert")).textContent).toContain("导出不可用");
     expect(screen.getByText("备份与恢复")).toBeTruthy();

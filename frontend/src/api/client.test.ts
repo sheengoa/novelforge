@@ -196,6 +196,23 @@ describe("api client", () => {
     });
   });
 
+  it("exports novels as txt when requested", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      text: vi.fn().mockResolvedValue("第 1 章 破晓\n正文"),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(exportNovel("novel-1", "txt")).resolves.toBe("第 1 章 破晓\n正文");
+
+    expect(fetchMock).toHaveBeenCalledWith("/api/novels/novel-1/export?format=txt", {
+      headers: expect.objectContaining({
+        Accept: "application/json",
+        "x-novelforge-session": "local-dev-token",
+      }),
+    });
+  });
+
   it("posts submitted scene drafts when starting chapter writing", async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
@@ -385,7 +402,7 @@ describe("api client", () => {
     await exportNovel("00000000-0000-0000-0000-000000000201");
 
     expect(fetchMock).toHaveBeenCalledWith(
-      "/api/novels/00000000-0000-0000-0000-000000000201/export",
+      "/api/novels/00000000-0000-0000-0000-000000000201/export?format=json",
       {
         headers: expect.objectContaining({
           Accept: "application/json",

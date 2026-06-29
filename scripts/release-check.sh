@@ -8,6 +8,7 @@ fi
 
 ./scripts/verify.sh
 ./scripts/security-check.sh
+./scripts/dependency-check.sh
 ./scripts/perf-check.sh
 
 readme_required_markers=(

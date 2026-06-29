@@ -68,6 +68,41 @@ mod phase_2_schema_tests {
     }
 
     #[tokio::test]
+    async fn roadmap_high_frequency_indexes_exist_after_migration() {
+        let pool = crate::db::connect_memory().await.unwrap();
+
+        for (index_name, expected_columns) in [
+            (
+                "idx_event_store_novel_sequence",
+                vec!["novel_id", "sequence"],
+            ),
+            (
+                "idx_workflow_events_job_created_id",
+                vec!["job_id", "created_at", "workflow_event_id"],
+            ),
+            (
+                "idx_candidate_artifacts_job_type",
+                vec!["job_id", "artifact_type"],
+            ),
+            (
+                "idx_llm_call_telemetry_created_provider_operation",
+                vec!["created_at", "provider_kind", "operation"],
+            ),
+        ] {
+            let rows = sqlx::query(&format!("PRAGMA index_info({index_name})"))
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+            let columns = rows
+                .iter()
+                .map(|row| row.get::<String, _>("name"))
+                .collect::<Vec<_>>();
+
+            assert_eq!(columns, expected_columns, "unexpected index {index_name}");
+        }
+    }
+
+    #[tokio::test]
     async fn migrations_upgrade_legacy_nullable_idempotency_rows() {
         let options = SqliteConnectOptions::from_str("sqlite::memory:")
             .unwrap()

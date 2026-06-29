@@ -22,6 +22,8 @@ import {
 } from "../i18n";
 import { useSessionStore } from "../stores/sessionStore";
 
+const CHAPTER_PREVIEW_CHAR_LIMIT = 1200;
+
 function toneClass(tone: string) {
   if (tone === "pass") {
     return "border-pass/30 bg-pass/10 text-pass";
@@ -54,6 +56,7 @@ export function Dashboard() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [chapterExpanded, setChapterExpanded] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -139,6 +142,11 @@ export function Dashboard() {
   ];
   const chapterText = readModel?.chapter_draft?.chapter_text.trim() ?? "";
   const chapterCharCount = Array.from(chapterText).length;
+  const chapterNeedsPreview = chapterCharCount > CHAPTER_PREVIEW_CHAR_LIMIT;
+  const visibleChapterText =
+    chapterNeedsPreview && !chapterExpanded
+      ? Array.from(chapterText).slice(0, CHAPTER_PREVIEW_CHAR_LIMIT).join("")
+      : chapterText;
   const chapterLength = readModel?.chapter_length;
   const latestFacts = readModel?.plotlines.map((plotline) => plotline.name).slice(0, 3) ?? [];
   const blockerTitle = fatalFinding
@@ -288,7 +296,7 @@ export function Dashboard() {
           {chapterText ? (
             <>
               {chapterLength ? (
-                <div className="mt-5 grid gap-3 rounded-md border border-border bg-surface-raised p-4 text-sm sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-center">
+                <div className="mt-5 grid gap-3 rounded-md border border-border bg-surface-raised p-4 text-sm sm:grid-cols-[minmax(0,1fr)_auto] lg:grid-cols-[minmax(0,1fr)_auto_auto_auto] lg:items-center">
                   <div className="min-w-0">
                     <div className="font-semibold">{t("dashboard.chapterLengthDiagnostics")}</div>
                     <div className="mt-1 text-muted-foreground tabular-nums">
@@ -307,14 +315,37 @@ export function Dashboard() {
                       : t("dashboard.lengthOk")}
                   </div>
                   <div className="text-sm text-muted-foreground">
+                    {t("dashboard.usedContinuationRounds", {
+                      count: chapterLength.continuation_rounds_used ?? 0,
+                    })}
+                  </div>
+                  <div className="text-sm text-muted-foreground">
                     {t("dashboard.remainingContinuationRounds", {
                       count: chapterLength.remaining_rounds,
                     })}
                   </div>
                 </div>
               ) : null}
-              <div className="mt-5 max-h-80 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-surface-raised p-4 text-sm leading-7 text-foreground">
-                {chapterText}
+              <div className="mt-5 flex items-center justify-between gap-3">
+                <div className="text-sm font-semibold text-muted-foreground">
+                  {chapterNeedsPreview && !chapterExpanded
+                    ? t("dashboard.chapterPreview")
+                    : t("dashboard.chapterFullText")}
+                </div>
+                {chapterNeedsPreview ? (
+                  <button
+                    type="button"
+                    onClick={() => setChapterExpanded((expanded) => !expanded)}
+                    className="focus-ring inline-flex h-9 items-center justify-center rounded-md border border-border bg-surface px-3 text-sm font-semibold transition hover:bg-surface-raised"
+                  >
+                    {chapterExpanded
+                      ? t("dashboard.collapseChapter")
+                      : t("dashboard.expandChapter")}
+                  </button>
+                ) : null}
+              </div>
+              <div className="mt-3 max-h-80 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-surface-raised p-4 text-sm leading-7 text-foreground">
+                {visibleChapterText}
               </div>
             </>
           ) : (

@@ -1609,6 +1609,61 @@ mod tests {
         assert!(!json["plotlines"].as_array().unwrap().is_empty());
     }
 
+    #[tokio::test]
+    async fn exports_created_novel_as_txt() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool);
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/novels")
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"title":"Ash Crown","target_reader":"Progression readers","long_term_promise":"A fallen heir rebuilds a flame empire."}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("create novel request should succeed");
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let created: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let novel_id = created["novel_id"].as_str().expect("novel_id should exist");
+
+        let export_response = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/novels/{novel_id}/export?format=txt"))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("export request should succeed");
+
+        assert_eq!(export_response.status(), StatusCode::OK);
+        assert_eq!(
+            export_response
+                .headers()
+                .get(axum::http::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some("text/plain; charset=utf-8")
+        );
+
+        let body = to_bytes(export_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let text = String::from_utf8(body.to_vec()).expect("body should be text");
+
+        assert!(text.contains("Ash Crown"));
+        assert!(text.contains("第 1 章"));
+    }
+
     async fn assert_error_response(
         response: axum::response::Response,
         status: StatusCode,

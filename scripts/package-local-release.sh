@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-./scripts/verify.sh
+if [[ "${NOVELFORGE_SKIP_RELEASE_VERIFY:-0}" != "1" ]]; then
+  ./scripts/verify.sh
+fi
 npm --prefix frontend run build
 cargo build --release --workspace
 
@@ -9,6 +11,10 @@ timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
 release_root=".novelforge-release"
 release_dir="${release_root}/${timestamp}"
 release_notes="${release_dir}/RELEASE-NOTES.md"
+commit_hash="$(git rev-parse HEAD)"
+build_time_utc="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+rust_version="$(rustc --version)"
+node_version="$(node --version)"
 
 rm -rf "${release_dir}"
 mkdir -p "${release_dir}/bin" "${release_dir}/frontend"
@@ -68,12 +74,37 @@ MARKDOWN
 
 chmod +x "${release_dir}/run-production.sh"
 
+frontend_asset_hash="$(
+  find "${release_dir}/frontend/dist" -type f | sort | xargs sha256sum | sha256sum | awk '{print $1}'
+)"
+
+cat > "${release_dir}/RELEASE-MANIFEST.json" <<MANIFEST
+{
+  "schema_version": 1,
+  "created_at": "${timestamp}",
+  "build_time_utc": "${build_time_utc}",
+  "commit_hash": "${commit_hash}",
+  "rust_version": "${rust_version}",
+  "node_version": "${node_version}",
+  "frontend_asset_hash": "${frontend_asset_hash}",
+  "release_directory": "${release_dir}",
+  "release_tarball": "${release_root}/${timestamp}.tar.gz"
+}
+MANIFEST
+
+release_tarball="${release_root}/${timestamp}.tar.gz"
+release_checksum="${release_tarball}.sha256"
+
+tar -C "${release_root}" -czf "${release_tarball}" "${timestamp}"
+sha256sum "${release_tarball}" > "${release_checksum}"
+
 required_paths=(
   "${release_dir}/bin/novelforge-server"
   "${release_dir}/bin/novelforge-cli"
   "${release_dir}/frontend/dist/index.html"
   "${release_dir}/run-production.sh"
   "${release_dir}/LOCAL-RELEASE.md"
+  "${release_dir}/RELEASE-MANIFEST.json"
   "${release_notes}"
 )
 
@@ -83,5 +114,8 @@ for path in "${required_paths[@]}"; do
     exit 1
   fi
 done
+
+printf 'Release archive ready: %s\n' "${release_tarball}"
+printf 'Release checksum ready: %s\n' "${release_checksum}"
 
 printf 'Release package ready: %s\n' "${release_dir}"

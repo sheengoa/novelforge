@@ -31,7 +31,7 @@ use uuid::Uuid;
 use crate::workflow::{
     build_chapter_draft, build_demo_read_model, build_provider_read_model, hydrate_chapter_outputs,
     run_submitted_write_chapter, run_write_chapter_with_target, SubmittedSceneDraft,
-    SubmittedWorkflowResult, WorkflowResult,
+    SubmittedWorkflowResult, WorkflowResult, DEFAULT_CONTINUATION_ROUNDS,
 };
 use novelforge_core::api::ChapterLengthDiagnostics;
 
@@ -111,6 +111,7 @@ pub async fn persist_write_chapter_with_provider_metadata_target(
 ) -> Result<PersistedWriteChapterResult> {
     let result = run_write_chapter_with_target(provider, request, target_chars).await?;
     let mut read_model = build_provider_read_model(&result.scenes, target_chars);
+    read_model.chapter_length = result.chapter_length.clone();
     read_model.latest_verdict = build_demo_read_model().latest_verdict;
     read_model.latest_risk = build_demo_read_model().latest_risk;
     let novel_id = read_model.novel.id;
@@ -675,6 +676,7 @@ pub fn project_demo_read_model(events: &[EventEnvelope]) -> Result<CurrentReadMo
     let mut latest_verdict = None;
     let mut latest_risk = None;
     let mut chapter_length_target_chars = 7_000;
+    let mut continuation_rounds_used = 0;
 
     for event in events {
         match event.event_type {
@@ -701,6 +703,37 @@ pub fn project_demo_read_model(events: &[EventEnvelope]) -> Result<CurrentReadMo
                     .and_then(Value::as_u64)
                     .and_then(|value| u32::try_from(value).ok())
                     .unwrap_or(7_000);
+                continuation_rounds_used = event
+                    .payload_json
+                    .get("continuation_rounds_used")
+                    .and_then(Value::as_u64)
+                    .and_then(|value| u8::try_from(value).ok())
+                    .unwrap_or(0);
+            }
+            DomainEventType::ChapterLengthTargetSet => {
+                chapter_length_target_chars = event
+                    .payload_json
+                    .get("target_chars")
+                    .and_then(Value::as_u64)
+                    .and_then(|value| u32::try_from(value).ok())
+                    .unwrap_or(chapter_length_target_chars);
+            }
+            DomainEventType::ChapterDraftGenerated => {
+                for scene in payload_field::<Vec<Scene>>(&event.payload_json, "scenes")? {
+                    upsert_scene(&mut scenes, scene);
+                }
+            }
+            DomainEventType::ChapterContinuationRequested => {}
+            DomainEventType::ChapterContinuationApplied => {
+                for scene in payload_field::<Vec<Scene>>(&event.payload_json, "scenes")? {
+                    upsert_scene(&mut scenes, scene);
+                }
+                continuation_rounds_used = event
+                    .payload_json
+                    .get("continuation_rounds_used")
+                    .and_then(Value::as_u64)
+                    .and_then(|value| u8::try_from(value).ok())
+                    .unwrap_or(continuation_rounds_used);
             }
             DomainEventType::ScenePlanned
             | DomainEventType::SceneDrafted
@@ -750,10 +783,15 @@ pub fn project_demo_read_model(events: &[EventEnvelope]) -> Result<CurrentReadMo
         latest_risk,
     };
 
-    Ok(hydrate_chapter_outputs(
-        read_model,
-        chapter_length_target_chars,
-    ))
+    let mut read_model = hydrate_chapter_outputs(read_model, chapter_length_target_chars);
+    read_model.chapter_length.continuation_rounds_used = continuation_rounds_used;
+    read_model.chapter_length.remaining_rounds = if read_model.chapter_length.needs_continuation {
+        DEFAULT_CONTINUATION_ROUNDS.saturating_sub(continuation_rounds_used)
+    } else {
+        0
+    };
+
+    Ok(read_model)
 }
 
 fn payload_field<T: DeserializeOwned>(payload: &Value, field: &str) -> Result<T> {
@@ -801,7 +839,7 @@ fn demo_domain_events(read_model: &CurrentReadModel) -> Result<Vec<(EventEnvelop
         .as_ref()
         .ok_or_else(|| anyhow!("demo read model missing risk score"))?;
 
-    Ok(vec![
+    let mut events = vec![
         novel_event(
             0x201,
             novel_id,
@@ -851,9 +889,36 @@ fn demo_domain_events(read_model: &CurrentReadModel) -> Result<Vec<(EventEnvelop
             DomainEventType::ChapterPromiseCreated,
             json!({
                 "chapter_promise": read_model.chapter_promise,
-                "chapter_length_target_chars": read_model.chapter_length.target_chars
+                "chapter_length_target_chars": read_model.chapter_length.target_chars,
+                "continuation_rounds_used": read_model.chapter_length.continuation_rounds_used
             }),
             "phase-1a:chapter-promise-created",
+        ),
+        aggregate_event(
+            0x214,
+            novel_id,
+            AggregateId(chapter_id.0),
+            2,
+            DomainEventType::ChapterLengthTargetSet,
+            json!({
+                "chapter_id": chapter_id,
+                "target_chars": read_model.chapter_length.target_chars,
+                "min_acceptable_chars": read_model.chapter_length.min_acceptable_chars,
+                "max_continuation_rounds": DEFAULT_CONTINUATION_ROUNDS
+            }),
+            "phase-1a:chapter-length-target-set",
+        ),
+        aggregate_event(
+            0x215,
+            novel_id,
+            AggregateId(chapter_id.0),
+            3,
+            DomainEventType::ChapterDraftGenerated,
+            json!({
+                "chapter_id": chapter_id,
+                "scenes": read_model.scenes
+            }),
+            "phase-1a:chapter-draft-generated",
         ),
         scene_event(
             0x207,
@@ -968,7 +1033,40 @@ fn demo_domain_events(read_model: &CurrentReadModel) -> Result<Vec<(EventEnvelop
             json!({ "items": read_model.chapter_promise.delivered_payoff }),
             "phase-1a:payoff-recorded",
         ),
-    ])
+    ];
+
+    if read_model.chapter_length.continuation_rounds_used > 0 {
+        events.push(aggregate_event(
+            0x216,
+            novel_id,
+            AggregateId(chapter_id.0),
+            4,
+            DomainEventType::ChapterContinuationRequested,
+            json!({
+                "chapter_id": chapter_id,
+                "target_chars": read_model.chapter_length.target_chars,
+                "actual_chars": read_model.chapter_length.actual_chars,
+                "recommended_scene_id": read_model.chapter_length.recommended_scene_id,
+                "rounds_requested": read_model.chapter_length.continuation_rounds_used
+            }),
+            "phase-1a:chapter-continuation-requested",
+        ));
+        events.push(aggregate_event(
+            0x217,
+            novel_id,
+            AggregateId(chapter_id.0),
+            5,
+            DomainEventType::ChapterContinuationApplied,
+            json!({
+                "chapter_id": chapter_id,
+                "scenes": read_model.scenes,
+                "continuation_rounds_used": read_model.chapter_length.continuation_rounds_used
+            }),
+            "phase-1a:chapter-continuation-applied",
+        ));
+    }
+
+    Ok(events)
 }
 
 fn novel_event(
@@ -1086,6 +1184,22 @@ mod tests {
     use novelforge_core::events::WorkflowEventType;
     use novelforge_core::models::FinalVerdict;
 
+    fn assert_provider_chapter_invariants(model: &CurrentReadModel) {
+        assert_eq!(
+            model.chapter_draft.chapter_id,
+            model.chapter_promise.chapter_id
+        );
+        assert_eq!(
+            model.chapter_length.actual_chars,
+            crate::workflow::count_chinese_chapter_chars(&model.chapter_draft.chapter_text)
+        );
+        assert!(model.chapter_draft.sections.iter().all(|section| {
+            model.scenes.iter().any(|scene| {
+                scene.id == section.scene_id && scene.chapter_id == model.chapter_promise.chapter_id
+            })
+        }));
+    }
+
     #[test]
     fn demo_projection_rebuilds_full_current_read_model_from_events() {
         let model = build_demo_read_model();
@@ -1145,11 +1259,17 @@ mod tests {
         .expect("provider write should persist");
 
         assert_eq!(result.chapter_length.target_chars, 8_400);
+        assert!(result.chapter_length.continuation_rounds_used > 0);
         let projected = load_or_rebuild_demo_read_model(&pool)
             .await
             .unwrap()
             .expect("projection should be saved");
         assert_eq!(projected.chapter_length.target_chars, 8_400);
+        assert_eq!(
+            projected.chapter_length.continuation_rounds_used,
+            result.chapter_length.continuation_rounds_used
+        );
+        assert_provider_chapter_invariants(&projected);
         assert!(projected
             .chapter_draft
             .chapter_text
@@ -1166,10 +1286,208 @@ mod tests {
             .unwrap()
             .expect("projection should rebuild from events");
         assert_eq!(rebuilt.chapter_length.target_chars, 8_400);
+        assert_eq!(
+            rebuilt.chapter_length.continuation_rounds_used,
+            result.chapter_length.continuation_rounds_used
+        );
+        assert_provider_chapter_invariants(&rebuilt);
         assert!(rebuilt
             .chapter_draft
             .chapter_text
             .contains("夜雨压在青岚城外"));
+    }
+
+    #[tokio::test]
+    async fn provider_projection_rebuilds_after_projection_rows_are_lost() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let provider = MockProvider;
+
+        let result = persist_write_chapter_with_provider_metadata_target(
+            &pool,
+            &provider,
+            LlmRequest::new("draft_scenes", "Draft three xuanhuan progression scenes."),
+            8_400,
+        )
+        .await
+        .expect("provider write should persist");
+
+        sqlx::query("DELETE FROM read_model_current WHERE novel_id = ?")
+            .bind(demo_novel_id().0.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM projection_status WHERE novel_id = ?")
+            .bind(demo_novel_id().0.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let rebuilt = load_or_rebuild_demo_read_model(&pool)
+            .await
+            .unwrap()
+            .expect("projection should rebuild from events");
+
+        assert_eq!(rebuilt.chapter_length.target_chars, 8_400);
+        assert_eq!(
+            rebuilt.chapter_length.continuation_rounds_used,
+            result.chapter_length.continuation_rounds_used
+        );
+        assert_eq!(
+            rebuilt.chapter_draft.chapter_id,
+            rebuilt.chapter_promise.chapter_id
+        );
+        assert_eq!(
+            rebuilt.chapter_length.actual_chars,
+            crate::workflow::count_chinese_chapter_chars(&rebuilt.chapter_draft.chapter_text)
+        );
+    }
+
+    #[tokio::test]
+    async fn duplicate_provider_write_does_not_append_domain_events() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let provider = MockProvider;
+        let event_store = EventStore::new(pool.clone());
+
+        persist_write_chapter_with_provider_metadata_target(
+            &pool,
+            &provider,
+            LlmRequest::new("draft_scenes", "Draft three xuanhuan progression scenes."),
+            8_400,
+        )
+        .await
+        .expect("first provider write should persist");
+        let first_count = event_store.count_events(demo_novel_id()).await.unwrap();
+
+        persist_write_chapter_with_provider_metadata_target(
+            &pool,
+            &provider,
+            LlmRequest::new("draft_scenes", "Draft three xuanhuan progression scenes."),
+            8_400,
+        )
+        .await
+        .expect("duplicate provider write should be idempotent");
+        let second_count = event_store.count_events(demo_novel_id()).await.unwrap();
+
+        assert_eq!(second_count, first_count);
+    }
+
+    #[tokio::test]
+    async fn provider_write_emits_explicit_chapter_generation_events() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let provider = MockProvider;
+
+        persist_write_chapter_with_provider_metadata_target(
+            &pool,
+            &provider,
+            LlmRequest::new("draft_scenes", "Draft three xuanhuan progression scenes."),
+            8_400,
+        )
+        .await
+        .expect("provider write should persist");
+
+        let events = EventStore::new(pool.clone())
+            .load_all(demo_novel_id())
+            .await
+            .unwrap();
+        let event_types = events
+            .iter()
+            .map(|event| serde_json::to_value(&event.event_type).unwrap())
+            .collect::<Vec<_>>();
+
+        assert!(event_types.contains(&json!("chapter_length_target_set")));
+        assert!(event_types.contains(&json!("chapter_draft_generated")));
+        assert!(event_types.contains(&json!("chapter_continuation_requested")));
+        assert!(event_types.contains(&json!("chapter_continuation_applied")));
+    }
+
+    #[tokio::test]
+    async fn explicit_chapter_events_rebuild_provider_projection_without_legacy_payload_fields() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let provider = MockProvider;
+
+        let result = persist_write_chapter_with_provider_metadata_target(
+            &pool,
+            &provider,
+            LlmRequest::new("draft_scenes", "Draft three xuanhuan progression scenes."),
+            8_400,
+        )
+        .await
+        .expect("provider write should persist");
+        let expected = load_or_rebuild_demo_read_model(&pool)
+            .await
+            .unwrap()
+            .expect("projection should exist");
+
+        let mut events = EventStore::new(pool.clone())
+            .load_all(demo_novel_id())
+            .await
+            .unwrap();
+        for event in events.iter_mut() {
+            if event.event_type == DomainEventType::ChapterPromiseCreated {
+                event
+                    .payload_json
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("chapter_length_target_chars");
+                event
+                    .payload_json
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("continuation_rounds_used");
+            }
+        }
+
+        let projected = project_demo_read_model(&events).unwrap();
+
+        assert_eq!(projected.chapter_length.target_chars, 8_400);
+        assert_eq!(
+            projected.chapter_length.continuation_rounds_used,
+            result.chapter_length.continuation_rounds_used
+        );
+        assert_eq!(
+            projected.chapter_draft.chapter_text,
+            expected.chapter_draft.chapter_text
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_chapter_promise_payload_still_rebuilds_provider_projection() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let provider = MockProvider;
+
+        let result = persist_write_chapter_with_provider_metadata_target(
+            &pool,
+            &provider,
+            LlmRequest::new("draft_scenes", "Draft three xuanhuan progression scenes."),
+            8_400,
+        )
+        .await
+        .expect("provider write should persist");
+
+        let events = EventStore::new(pool.clone())
+            .load_all(demo_novel_id())
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|event| {
+                !matches!(
+                    event.event_type,
+                    DomainEventType::ChapterLengthTargetSet
+                        | DomainEventType::ChapterDraftGenerated
+                        | DomainEventType::ChapterContinuationRequested
+                        | DomainEventType::ChapterContinuationApplied
+                )
+            })
+            .collect::<Vec<_>>();
+
+        let projected = project_demo_read_model(&events).unwrap();
+
+        assert_eq!(projected.chapter_length.target_chars, 8_400);
+        assert_eq!(
+            projected.chapter_length.continuation_rounds_used,
+            result.chapter_length.continuation_rounds_used
+        );
+        assert_provider_chapter_invariants(&projected);
     }
 
     #[tokio::test]

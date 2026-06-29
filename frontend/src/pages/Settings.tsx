@@ -12,7 +12,6 @@ import {
 import {
   checkProviderHealth,
   exportDiagnostics,
-  exportNovel,
   getDiagnostics,
   getOperations,
   getSettings,
@@ -25,7 +24,18 @@ import {
 } from "../api/client";
 import { TaskStatusBar } from "../components/TaskStatusBar";
 import { formatStatus, useI18n } from "../i18n";
+import { exportNovel as fetchNovelExport, type NovelExportFormat } from "../api/client";
 import { useSessionStore } from "../stores/sessionStore";
+
+function looksLikeSecret(value: string): boolean {
+  const trimmed = value.trim();
+
+  return (
+    /^sk-[A-Za-z0-9_-]{16,}$/i.test(trimmed) ||
+    /^AKIA[0-9A-Z]{16}$/i.test(trimmed) ||
+    /^(?:[A-Za-z0-9+/]{20,}={0,2})$/.test(trimmed)
+  );
+}
 
 export function Settings() {
   const { language, t } = useI18n();
@@ -133,6 +143,7 @@ export function Settings() {
     : isLoading
       ? t("common.checking")
       : providerKind;
+  const qualityMetrics = diagnostics?.quality_metrics;
   const credentialText = error
     ? t("settings.credentialUnavailable")
     : isLoading
@@ -148,7 +159,19 @@ export function Settings() {
       ? t("common.maskedCredential")
       : t("common.notConfigured");
 
-  async function handleExportNovel() {
+  function triggerDownload(filename: string, content: string, mimeType: string) {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  async function handleExportNovel(format: NovelExportFormat = "json") {
     if (!currentNovelId) {
       setExportStatus(t("settings.selectNovelBeforeExporting"));
       return;
@@ -158,18 +181,16 @@ export function Settings() {
     setExportError(null);
 
     try {
-      const exported = await exportNovel(currentNovelId);
-      const blob = new Blob([JSON.stringify(exported, null, 2)], {
-        type: "application/json",
-      });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `${exported.title || currentNovelName || "novel"}-export.json`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      URL.revokeObjectURL(url);
+      const exported = await fetchNovelExport(currentNovelId, format);
+      const title = typeof exported === "string" ? currentNovelName || "novel" : exported.title || currentNovelName || "novel";
+
+      if (format === "json" && typeof exported !== "string") {
+        triggerDownload(`${title}-export.json`, JSON.stringify(exported, null, 2), "application/json");
+      } else if (format === "txt" && typeof exported === "string") {
+        triggerDownload(`${title}-export.txt`, exported, "text/plain;charset=utf-8");
+      } else if (format === "md" && typeof exported === "string") {
+        triggerDownload(`${title}-export.md`, exported, "text/markdown;charset=utf-8");
+      }
       setExportStatus(t("settings.exportReady"));
     } catch (error) {
       setExportError(
@@ -244,6 +265,12 @@ export function Settings() {
     try {
       setActionError(null);
       setProviderSaveMessage(null);
+
+      if (apiKeyEnv.trim() && looksLikeSecret(apiKeyEnv)) {
+        setActionError(t("settings.apiKeyEnvLooksLikeSecret"));
+        return;
+      }
+
       setIsSavingProvider(true);
       const saved = await saveProviderSettings({
         provider_kind: providerKind,
@@ -506,6 +533,62 @@ export function Settings() {
                   .join(", ") || t("settings.noNovelCost")}
               </p>
             </div>
+            <div className="rounded-md border border-border bg-surface-raised p-4 lg:col-span-3">
+              <p className="text-xs font-medium uppercase text-muted-foreground">
+                {t("settings.qualityMetrics")}
+              </p>
+              <div className="mt-2 grid gap-2 text-sm leading-6 sm:grid-cols-2 xl:grid-cols-3">
+                <span>
+                  {qualityMetrics
+                    ? t("settings.readModelCount", {
+                        count: qualityMetrics.current_read_model_count,
+                      })
+                    : t("common.loading")}
+                </span>
+                <span>
+                  {qualityMetrics
+                    ? t("settings.chapterLengthOkRate", {
+                        percent: qualityMetrics.chapter_length_ok_rate_percent,
+                      })
+                    : t("common.loading")}
+                </span>
+                <span>
+                  {qualityMetrics
+                    ? t("settings.chapterContinuationCount", {
+                        count: qualityMetrics.chapter_continuation_count,
+                      })
+                    : t("common.loading")}
+                </span>
+                <span>
+                  {qualityMetrics
+                    ? t("settings.averageContinuationRounds", {
+                        count: qualityMetrics.average_continuation_rounds,
+                      })
+                    : t("common.loading")}
+                </span>
+                <span>
+                  {qualityMetrics
+                    ? t("settings.blockedVerdictRate", {
+                        percent: qualityMetrics.blocked_verdict_rate_percent,
+                      })
+                    : t("common.loading")}
+                </span>
+                <span>
+                  {qualityMetrics
+                    ? t("settings.humanConfirmationRate", {
+                        percent: qualityMetrics.human_confirmation_rate_percent,
+                      })
+                    : t("common.loading")}
+                </span>
+                <span className="sm:col-span-2 xl:col-span-1">
+                  {qualityMetrics
+                    ? t("settings.qualityConfirmationCount", {
+                        count: qualityMetrics.quality_confirmation_count,
+                      })
+                    : t("common.loading")}
+                </span>
+              </div>
+            </div>
           </div>
         ) : null}
       </section>
@@ -552,21 +635,39 @@ export function Settings() {
               {t("settings.novelArchive")}
             </h2>
           </div>
-          <button
-            type="button"
-            disabled={!currentNovelId}
-            onClick={handleExportNovel}
-            className="focus-ring inline-flex h-10 items-center justify-center rounded-md border border-border px-3 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {t("settings.exportNovel")}
-          </button>
-          <button
-            type="button"
-            onClick={handleExportDiagnostics}
-            className="focus-ring inline-flex h-10 items-center justify-center rounded-md border border-border px-3 text-sm font-semibold"
-          >
-            {t("settings.exportDiagnostics")}
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={!currentNovelId}
+              onClick={() => handleExportNovel("json")}
+              className="focus-ring inline-flex h-10 items-center justify-center rounded-md border border-border px-3 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {t("settings.exportNovelJson")}
+            </button>
+            <button
+              type="button"
+              disabled={!currentNovelId}
+              onClick={() => handleExportNovel("txt")}
+              className="focus-ring inline-flex h-10 items-center justify-center rounded-md border border-border px-3 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {t("settings.exportNovelTxt")}
+            </button>
+            <button
+              type="button"
+              disabled={!currentNovelId}
+              onClick={() => handleExportNovel("md")}
+              className="focus-ring inline-flex h-10 items-center justify-center rounded-md border border-border px-3 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {t("settings.exportNovelMd")}
+            </button>
+            <button
+              type="button"
+              onClick={handleExportDiagnostics}
+              className="focus-ring inline-flex h-10 items-center justify-center rounded-md border border-border px-3 text-sm font-semibold"
+            >
+              {t("settings.exportDiagnostics")}
+            </button>
+          </div>
         </div>
         {exportStatus ? (
           <p className="mt-3 text-sm font-semibold text-pass">{exportStatus}</p>

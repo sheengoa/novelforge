@@ -207,6 +207,36 @@ pub async fn export_novel(
     Ok(Some(export))
 }
 
+pub fn render_novel_export_txt(export: &NovelExportResponse) -> String {
+    let mut output = String::new();
+
+    output.push_str(&format!("{}\n", export.title));
+    output.push('\n');
+
+    for (index, chapter) in export.chapters.iter().enumerate() {
+        output.push_str(&format!("第 {} 章\n", index + 1));
+        output.push_str(&chapter.chapter_text);
+        output.push('\n');
+        output.push('\n');
+    }
+
+    output.trim_end().to_owned()
+}
+
+pub fn render_novel_export_md(export: &NovelExportResponse) -> String {
+    let mut output = String::new();
+
+    output.push_str(&format!("# {}\n\n", export.title));
+
+    for (index, chapter) in export.chapters.iter().enumerate() {
+        output.push_str(&format!("## 第 {} 章\n\n", index + 1));
+        output.push_str(&chapter.chapter_text);
+        output.push_str("\n\n");
+    }
+
+    output.trim_end().to_owned()
+}
+
 fn hydrate_read_model(mut read_model: CurrentReadModel) -> CurrentReadModel {
     read_model.chapter_draft =
         build_chapter_draft(read_model.chapter_promise.chapter_id, &read_model.scenes);
@@ -337,5 +367,45 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(manifest_count, 1);
+    }
+
+    #[test]
+    fn renders_novel_export_txt_with_chapter_numbering() {
+        let export = NovelExportResponse {
+            novel_id: NovelId::new(),
+            title: "Ash Crown".to_owned(),
+            chapters: vec![ExportedChapter {
+                chapter_id: ChapterId::new(),
+                chapter_text: "第一段".to_owned(),
+                scenes: Vec::new(),
+            }],
+            audit_records: Vec::new(),
+            plotlines: Vec::new(),
+        };
+
+        let text = render_novel_export_txt(&export);
+        assert!(text.contains("Ash Crown"));
+        assert!(text.contains("第 1 章"));
+        assert!(text.contains("第一段"));
+    }
+
+    #[test]
+    fn renders_novel_export_md_with_heading_structure() {
+        let export = NovelExportResponse {
+            novel_id: NovelId::new(),
+            title: "Ash Crown".to_owned(),
+            chapters: vec![ExportedChapter {
+                chapter_id: ChapterId::new(),
+                chapter_text: "第一段".to_owned(),
+                scenes: Vec::new(),
+            }],
+            audit_records: Vec::new(),
+            plotlines: Vec::new(),
+        };
+
+        let text = render_novel_export_md(&export);
+        assert!(text.contains("# Ash Crown"));
+        assert!(text.contains("## 第 1 章"));
+        assert!(text.contains("第一段"));
     }
 }

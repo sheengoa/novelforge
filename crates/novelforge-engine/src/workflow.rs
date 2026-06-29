@@ -30,6 +30,7 @@ pub struct ProviderWorkflowResult {
     pub provider_response: LlmResponse,
     pub chapter_length: ChapterLengthDiagnostics,
     pub scenes: ProviderScenes,
+    pub continuation_rounds_used: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -230,6 +231,15 @@ pub fn build_chapter_length_diagnostics(
     target_chars: u32,
     remaining_rounds: u8,
 ) -> ChapterLengthDiagnostics {
+    build_chapter_length_diagnostics_with_rounds(read_model, target_chars, 0, remaining_rounds)
+}
+
+fn build_chapter_length_diagnostics_with_rounds(
+    read_model: &CurrentReadModel,
+    target_chars: u32,
+    continuation_rounds_used: u8,
+    remaining_rounds: u8,
+) -> ChapterLengthDiagnostics {
     let target_chars = target_chars.clamp(7_000, 10_000);
     let min_acceptable_chars = target_chars * 9 / 10;
     let actual_chars = count_chinese_chapter_chars(&read_model.chapter_draft.chapter_text);
@@ -265,6 +275,7 @@ pub fn build_chapter_length_diagnostics(
         actual_chars,
         needs_continuation,
         continuation_reason: needs_continuation.then(|| "chapter_under_minimum_length".to_owned()),
+        continuation_rounds_used,
         remaining_rounds: if needs_continuation {
             remaining_rounds
         } else {
@@ -508,17 +519,52 @@ pub async fn run_write_chapter_with_target(
     request: LlmRequest,
     target_chars: u32,
 ) -> anyhow::Result<ProviderWorkflowResult> {
-    let response = provider.complete(request).await?;
+    let response = provider.complete(request.clone()).await?;
     ensure_provider_response_not_truncated(&response)?;
-    let scenes = parse_provider_scenes(&response.text)?;
+    let mut scenes = parse_provider_scenes(&response.text)?;
     let workflow_result = build_workflow_result_from_provider_scenes(&scenes)?;
-    let chapter_length = build_provider_chapter_length_diagnostics(&scenes, target_chars);
+    let mut read_model = build_provider_read_model(&scenes, target_chars);
+    let mut chapter_length = read_model.chapter_length.clone();
+    let mut continuation_rounds_used = 0;
+
+    while chapter_length.needs_continuation
+        && continuation_rounds_used < DEFAULT_CONTINUATION_ROUNDS
+    {
+        let Some(scene_id) = chapter_length.recommended_scene_id else {
+            break;
+        };
+        let Some(scene_key) = provider_scene_key_for_id(&read_model, scene_id) else {
+            break;
+        };
+
+        let continuation_request = build_continuation_request(
+            &request,
+            &read_model,
+            &chapter_length,
+            scene_id,
+            scene_key,
+        )?;
+        let continuation_response = provider.complete(continuation_request).await?;
+        ensure_provider_response_not_truncated(&continuation_response)?;
+        let continuation = parse_provider_continuation(&continuation_response.text)?;
+        append_continuation_to_scene(&mut scenes, scene_key, &continuation)?;
+        continuation_rounds_used += 1;
+
+        read_model = build_provider_read_model(&scenes, target_chars);
+        chapter_length = build_chapter_length_diagnostics_with_rounds(
+            &read_model,
+            target_chars,
+            continuation_rounds_used,
+            DEFAULT_CONTINUATION_ROUNDS.saturating_sub(continuation_rounds_used),
+        );
+    }
 
     Ok(ProviderWorkflowResult {
         workflow_result,
         provider_response: response,
         chapter_length,
         scenes,
+        continuation_rounds_used,
     })
 }
 
@@ -562,6 +608,101 @@ fn parse_provider_scenes(text: &str) -> anyhow::Result<ProviderScenes> {
     })
 }
 
+fn parse_provider_continuation(text: &str) -> anyhow::Result<String> {
+    let text = repair_structured_json(text);
+    let payload: serde_json::Value =
+        serde_json::from_str(&text).context("provider returned malformed continuation JSON")?;
+    payload
+        .get("continuation")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| anyhow!("provider payload missing non-empty continuation field"))
+}
+
+fn provider_scene_key_for_id(
+    read_model: &CurrentReadModel,
+    scene_id: SceneId,
+) -> Option<&'static str> {
+    read_model
+        .scenes
+        .iter()
+        .filter(|scene| scene.chapter_id == read_model.chapter_promise.chapter_id)
+        .position(|scene| scene.id == scene_id)
+        .and_then(|index| match index {
+            0 => Some("scene_1"),
+            1 => Some("scene_2"),
+            2 => Some("scene_3"),
+            _ => None,
+        })
+}
+
+fn append_continuation_to_scene(
+    scenes: &mut ProviderScenes,
+    scene_key: &str,
+    continuation: &str,
+) -> anyhow::Result<()> {
+    let target = match scene_key {
+        "scene_1" => &mut scenes.scene_1,
+        "scene_2" => &mut scenes.scene_2,
+        "scene_3" => &mut scenes.scene_3,
+        _ => bail!("unsupported provider scene key: {scene_key}"),
+    };
+
+    if !target.ends_with('\n') {
+        target.push('\n');
+    }
+    target.push_str(continuation.trim());
+    Ok(())
+}
+
+fn build_continuation_request(
+    base_request: &LlmRequest,
+    read_model: &CurrentReadModel,
+    diagnostics: &ChapterLengthDiagnostics,
+    scene_id: SceneId,
+    scene_key: &str,
+) -> anyhow::Result<LlmRequest> {
+    let scene = read_model
+        .scenes
+        .iter()
+        .find(|scene| scene.id == scene_id)
+        .ok_or_else(|| anyhow!("recommended continuation scene is missing from read model"))?;
+    let existing_text = scene.draft.as_deref().unwrap_or("");
+    let missing_chars = diagnostics
+        .min_acceptable_chars
+        .saturating_sub(diagnostics.actual_chars);
+    let prompt = format!(
+        r#"Continue only {scene_key} for the current xuanhuan chapter.
+Return only compact JSON with this exact shape:
+{{"continuation":"..."}}
+Do not rewrite previous text. Do not include markdown.
+Chapter target: {target_chars} Chinese characters.
+Current chapter characters: {actual_chars}.
+Minimum acceptable characters: {min_acceptable_chars}.
+Approximate missing characters: {missing_chars}.
+Scene target range: {scene_min}-{scene_max} Chinese characters.
+Scene purpose: {scene_purpose}
+Existing scene text:
+{existing_text}"#,
+        target_chars = diagnostics.target_chars,
+        actual_chars = diagnostics.actual_chars,
+        min_acceptable_chars = diagnostics.min_acceptable_chars,
+        scene_min = scene.target_words_min,
+        scene_max = scene.target_words_max,
+        scene_purpose = scene.purpose,
+    );
+
+    Ok(LlmRequest {
+        operation: "continue_scene".to_owned(),
+        prompt,
+        model_override: base_request.model_override.clone(),
+        timeout_ms: base_request.timeout_ms,
+        max_retries: base_request.max_retries,
+    })
+}
+
 fn build_workflow_result_from_provider_scenes(
     scenes: &ProviderScenes,
 ) -> anyhow::Result<WorkflowResult> {
@@ -594,14 +735,6 @@ fn build_workflow_result_from_provider_scenes(
         accepted_scene_count,
         blocked_scene_count,
     })
-}
-
-fn build_provider_chapter_length_diagnostics(
-    scenes: &ProviderScenes,
-    target_chars: u32,
-) -> ChapterLengthDiagnostics {
-    let read_model = build_provider_read_model(scenes, target_chars);
-    build_chapter_length_diagnostics(&read_model, target_chars, DEFAULT_CONTINUATION_ROUNDS)
 }
 
 pub fn build_provider_read_model(scenes: &ProviderScenes, target_chars: u32) -> CurrentReadModel {
@@ -645,9 +778,9 @@ mod tests {
     use novelforge_llm::provider::{LlmCallStatus, LlmProvider, LlmRequest, LlmResponse, LlmUsage};
     use std::future::Future;
     use std::pin::Pin;
+    use std::sync::{Arc, Mutex};
 
     struct MalformedProvider;
-    struct FencedJsonProvider;
     struct TruncatedProvider;
 
     impl LlmProvider for MalformedProvider {
@@ -672,42 +805,6 @@ mod tests {
                     },
                     finish_reason: "stop".to_owned(),
                     latency_ms: 0,
-                    retry_count: 0,
-                    status: LlmCallStatus::Ok,
-                    provider_error_kind: None,
-                })
-            })
-        }
-    }
-
-    impl LlmProvider for FencedJsonProvider {
-        fn complete<'life0, 'async_trait>(
-            &'life0 self,
-            request: LlmRequest,
-        ) -> Pin<Box<dyn Future<Output = anyhow::Result<LlmResponse>> + Send + 'async_trait>>
-        where
-            'life0: 'async_trait,
-            Self: 'async_trait,
-        {
-            Box::pin(async move {
-                assert_eq!(request.operation, "draft_scenes");
-
-                Ok(LlmResponse {
-                    text: r#"```json
-{
-  "scene_1": "Lin Chen studies sword forms in the rain.",
-  "scene_2": "Lin Chen keeps the ember clue private during the duel.",
-  "scene_3": "Lin Chen wins a place in the outer sect."
-}
-```"#
-                        .to_owned(),
-                    usage: LlmUsage {
-                        prompt_tokens: 10,
-                        completion_tokens: 20,
-                        total_tokens: 30,
-                    },
-                    finish_reason: "stop".to_owned(),
-                    latency_ms: 5,
                     retry_count: 0,
                     status: LlmCallStatus::Ok,
                     provider_error_kind: None,
@@ -748,6 +845,67 @@ mod tests {
 
     struct ShortChapterProvider;
 
+    #[derive(Clone)]
+    struct ScriptedProvider {
+        responses: Arc<Mutex<Vec<LlmResponse>>>,
+    }
+
+    impl ScriptedProvider {
+        fn new(responses: Vec<LlmResponse>) -> Self {
+            let mut responses = responses;
+            responses.reverse();
+            Self {
+                responses: Arc::new(Mutex::new(responses)),
+            }
+        }
+
+        fn remaining(&self) -> usize {
+            self.responses.lock().unwrap().len()
+        }
+    }
+
+    impl LlmProvider for ScriptedProvider {
+        fn complete<'life0, 'async_trait>(
+            &'life0 self,
+            _request: LlmRequest,
+        ) -> Pin<Box<dyn Future<Output = anyhow::Result<LlmResponse>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move {
+                self.responses
+                    .lock()
+                    .unwrap()
+                    .pop()
+                    .ok_or_else(|| anyhow!("scripted provider has no response left"))
+            })
+        }
+    }
+
+    fn ok_response(text: impl Into<String>) -> LlmResponse {
+        LlmResponse {
+            text: text.into(),
+            usage: LlmUsage {
+                prompt_tokens: 1,
+                completion_tokens: 1,
+                total_tokens: 2,
+            },
+            finish_reason: "stop".to_owned(),
+            latency_ms: 1,
+            retry_count: 0,
+            status: LlmCallStatus::Ok,
+            provider_error_kind: None,
+        }
+    }
+
+    fn truncated_response(text: impl Into<String>) -> LlmResponse {
+        LlmResponse {
+            finish_reason: "length".to_owned(),
+            ..ok_response(text)
+        }
+    }
+
     impl LlmProvider for ShortChapterProvider {
         fn complete<'life0, 'async_trait>(
             &'life0 self,
@@ -758,7 +916,25 @@ mod tests {
             Self: 'async_trait,
         {
             Box::pin(async move {
-                assert_eq!(request.operation, "draft_scenes");
+                assert!(
+                    request.operation == "draft_scenes" || request.operation == "continue_scene"
+                );
+
+                if request.operation == "continue_scene" {
+                    return Ok(LlmResponse {
+                        text: r#"{"continuation":"仍短"}"#.to_owned(),
+                        usage: LlmUsage {
+                            prompt_tokens: 10,
+                            completion_tokens: 10,
+                            total_tokens: 20,
+                        },
+                        finish_reason: "stop".to_owned(),
+                        latency_ms: 1,
+                        retry_count: 0,
+                        status: LlmCallStatus::Ok,
+                        provider_error_kind: None,
+                    });
+                }
 
                 Ok(LlmResponse {
                     text: r#"{"scene_1":"短一","scene_2":"短二","scene_3":"短三"}"#.to_owned(),
@@ -798,7 +974,14 @@ mod tests {
 
     #[tokio::test]
     async fn write_chapter_accepts_repaired_provider_json_fence() {
-        let provider = FencedJsonProvider;
+        let payload = format!(
+            r#"{{"scene_1":"{}","scene_2":"{}","scene_3":"{}"}}"#,
+            "玄".repeat(2_100),
+            "玄".repeat(2_500),
+            "玄".repeat(1_800)
+        );
+        let provider =
+            ScriptedProvider::new(vec![ok_response(format!("```json\n{}\n```", payload))]);
         let result = run_mock_write_chapter(&provider)
             .await
             .expect("fenced provider JSON should be repaired before workflow parsing");
@@ -832,6 +1015,132 @@ mod tests {
             result.chapter_length.continuation_reason.as_deref(),
             Some("chapter_under_minimum_length")
         );
+        assert_eq!(result.continuation_rounds_used, DEFAULT_CONTINUATION_ROUNDS);
+    }
+
+    #[tokio::test]
+    async fn write_chapter_does_not_continue_acceptable_chapter() {
+        let provider = ScriptedProvider::new(vec![ok_response(format!(
+            r#"{{"scene_1":"{}","scene_2":"{}","scene_3":"{}"}}"#,
+            "玄".repeat(2_100),
+            "玄".repeat(2_500),
+            "玄".repeat(1_800)
+        ))]);
+
+        let result = run_write_chapter_with_target(
+            &provider,
+            LlmRequest::new("draft_scenes", "Draft three scenes."),
+            7_000,
+        )
+        .await
+        .expect("acceptable chapter should not continue");
+
+        assert!(!result.chapter_length.needs_continuation);
+        assert_eq!(result.continuation_rounds_used, 0);
+        assert_eq!(provider.remaining(), 0);
+    }
+
+    #[tokio::test]
+    async fn write_chapter_continues_short_provider_chapter_until_acceptable() {
+        let provider = ScriptedProvider::new(vec![
+            ok_response(format!(
+                r#"{{"scene_1":"{}","scene_2":"{}","scene_3":"{}"}}"#,
+                "玄".repeat(2_000),
+                "玄".repeat(100),
+                "玄".repeat(2_400)
+            )),
+            ok_response(format!(r#"{{"continuation":"{}"}}"#, "补".repeat(2_500))),
+        ]);
+
+        let result = run_write_chapter_with_target(
+            &provider,
+            LlmRequest::new("draft_scenes", "Draft three scenes."),
+            7_000,
+        )
+        .await
+        .expect("short chapter should continue to acceptable length");
+
+        assert!(!result.chapter_length.needs_continuation);
+        assert_eq!(result.continuation_rounds_used, 1);
+        assert_eq!(result.chapter_length.continuation_rounds_used, 1);
+        assert_eq!(provider.remaining(), 0);
+    }
+
+    #[tokio::test]
+    async fn write_chapter_appends_continuation_only_to_recommended_scene() {
+        let scene_1 = "一".repeat(2_100);
+        let scene_2 = "二".repeat(100);
+        let scene_3 = "三".repeat(2_400);
+        let continuation = "续".repeat(2_500);
+        let provider = ScriptedProvider::new(vec![
+            ok_response(format!(
+                r#"{{"scene_1":"{}","scene_2":"{}","scene_3":"{}"}}"#,
+                scene_1, scene_2, scene_3
+            )),
+            ok_response(format!(r#"{{"continuation":"{}"}}"#, continuation)),
+        ]);
+
+        let result = run_write_chapter_with_target(
+            &provider,
+            LlmRequest::new("draft_scenes", "Draft three scenes."),
+            7_000,
+        )
+        .await
+        .expect("continuation should append to the shortest recommended scene");
+
+        assert_eq!(result.scenes.scene_1, scene_1);
+        assert_eq!(result.scenes.scene_3, scene_3);
+        assert!(result.scenes.scene_2.starts_with(&scene_2));
+        assert!(result.scenes.scene_2.contains(&continuation));
+    }
+
+    #[tokio::test]
+    async fn write_chapter_rejects_truncated_continuation_response() {
+        let provider = ScriptedProvider::new(vec![
+            ok_response(format!(
+                r#"{{"scene_1":"{}","scene_2":"{}","scene_3":"{}"}}"#,
+                "玄".repeat(2_000),
+                "玄".repeat(100),
+                "玄".repeat(2_400)
+            )),
+            truncated_response(r#"{"continuation":"截断"}"#),
+        ]);
+
+        let err = run_write_chapter_with_target(
+            &provider,
+            LlmRequest::new("draft_scenes", "Draft three scenes."),
+            7_000,
+        )
+        .await
+        .expect_err("truncated continuation should be rejected");
+
+        assert!(err.to_string().contains("truncated"));
+    }
+
+    #[tokio::test]
+    async fn write_chapter_stops_after_max_continuation_rounds_when_still_short() {
+        let provider = ScriptedProvider::new(vec![
+            ok_response(format!(
+                r#"{{"scene_1":"{}","scene_2":"{}","scene_3":"{}"}}"#,
+                "一".repeat(200),
+                "二".repeat(100),
+                "三".repeat(200)
+            )),
+            ok_response(r#"{"continuation":"仍短"}"#),
+            ok_response(r#"{"continuation":"还是短"}"#),
+        ]);
+
+        let result = run_write_chapter_with_target(
+            &provider,
+            LlmRequest::new("draft_scenes", "Draft three scenes."),
+            7_000,
+        )
+        .await
+        .expect("chapter should stop with a clear short state after continuation rounds are used");
+
+        assert!(result.chapter_length.needs_continuation);
+        assert_eq!(result.continuation_rounds_used, DEFAULT_CONTINUATION_ROUNDS);
+        assert_eq!(provider.remaining(), 0);
     }
 
     #[test]

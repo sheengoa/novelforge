@@ -75,6 +75,7 @@ pub struct ChapterLengthDiagnostics {
     pub actual_chars: u32,
     pub needs_continuation: bool,
     pub continuation_reason: Option<String>,
+    pub continuation_rounds_used: u8,
     pub remaining_rounds: u8,
     pub recommended_scene_id: Option<SceneId>,
 }
@@ -160,6 +161,22 @@ pub struct DiagnosticsResponse {
     pub failure_classes: Vec<FailureClassSummary>,
     pub cost_by_novel: Vec<CostSummary>,
     pub cost_by_agent: Vec<CostSummary>,
+    pub quality_metrics: BusinessQualityMetrics,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct BusinessQualityMetrics {
+    pub current_read_model_count: u64,
+    pub chapter_length_ok_count: u64,
+    pub chapter_length_ok_rate_percent: u64,
+    pub chapter_continuation_count: u64,
+    pub average_continuation_rounds: u64,
+    pub blocked_verdict_count: u64,
+    pub blocked_verdict_rate_percent: u64,
+    pub quality_confirmation_count: u64,
+    pub false_positive_confirmation_count: u64,
+    pub human_confirmation_count: u64,
+    pub human_confirmation_rate_percent: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -396,6 +413,23 @@ pub struct NovelExportResponse {
     pub chapters: Vec<ExportedChapter>,
     pub audit_records: Vec<AuditVerdict>,
     pub plotlines: Vec<PlotLine>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NovelExportFormat {
+    Json,
+    Txt,
+    Md,
+}
+
+impl NovelExportFormat {
+    pub fn from_query(value: Option<&str>) -> Self {
+        match value.unwrap_or("json").trim().to_ascii_lowercase().as_str() {
+            "txt" => Self::Txt,
+            "md" => Self::Md,
+            _ => Self::Json,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
