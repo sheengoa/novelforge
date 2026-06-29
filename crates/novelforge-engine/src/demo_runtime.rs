@@ -30,9 +30,10 @@ use uuid::Uuid;
 
 use crate::workflow::{
     build_chapter_draft, build_demo_read_model, hydrate_chapter_outputs,
-    run_submitted_write_chapter, run_write_chapter_with_response, SubmittedSceneDraft,
+    run_submitted_write_chapter, run_write_chapter_with_target, SubmittedSceneDraft,
     SubmittedWorkflowResult, WorkflowResult,
 };
+use novelforge_core::api::ChapterLengthDiagnostics;
 
 pub const READ_MODEL_PROJECTION: &str = "read_model_current";
 
@@ -91,6 +92,7 @@ pub async fn persist_write_chapter_with_provider(
 pub struct PersistedWriteChapterResult {
     pub workflow_result: WorkflowResult,
     pub provider_response: LlmResponse,
+    pub chapter_length: ChapterLengthDiagnostics,
 }
 
 pub async fn persist_write_chapter_with_provider_metadata(
@@ -98,8 +100,18 @@ pub async fn persist_write_chapter_with_provider_metadata(
     provider: &dyn LlmProvider,
     request: LlmRequest,
 ) -> Result<PersistedWriteChapterResult> {
-    let result = run_write_chapter_with_response(provider, request).await?;
-    let read_model = build_demo_read_model();
+    persist_write_chapter_with_provider_metadata_target(pool, provider, request, 7_000).await
+}
+
+pub async fn persist_write_chapter_with_provider_metadata_target(
+    pool: &SqlitePool,
+    provider: &dyn LlmProvider,
+    request: LlmRequest,
+    target_chars: u32,
+) -> Result<PersistedWriteChapterResult> {
+    let result = run_write_chapter_with_target(provider, request, target_chars).await?;
+    let mut read_model = build_demo_read_model();
+    read_model.chapter_length = result.chapter_length.clone();
     let novel_id = read_model.novel.id;
     let job_id = demo_job_id();
 
@@ -180,9 +192,10 @@ pub async fn persist_write_chapter_with_provider_metadata(
             })?;
     }
 
-    let projected = rebuild_demo_projection(pool).await?.ok_or_else(|| {
+    let mut projected = rebuild_demo_projection(pool).await?.ok_or_else(|| {
         anyhow!("demo projection rebuild produced no read model after seeding events")
     })?;
+    projected.chapter_length = result.chapter_length.clone();
     save_current_read_model(pool, novel_id, &projected).await?;
     record_workflow_event_if_absent(
         pool,
@@ -205,6 +218,7 @@ pub async fn persist_write_chapter_with_provider_metadata(
 
     Ok(PersistedWriteChapterResult {
         provider_response: result.provider_response,
+        chapter_length: result.chapter_length,
         workflow_result: WorkflowResult {
             job_id,
             accepted_scene_count: result.workflow_result.accepted_scene_count,
@@ -1101,6 +1115,28 @@ mod tests {
 
         assert_eq!(projected.novel.title, "Ember Ascendant");
         assert!(demo_projection_is_current(&pool).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn provider_write_persists_requested_chapter_length_target() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let provider = MockProvider;
+
+        let result = persist_write_chapter_with_provider_metadata_target(
+            &pool,
+            &provider,
+            LlmRequest::new("draft_scenes", "Draft three xuanhuan progression scenes."),
+            8_400,
+        )
+        .await
+        .expect("provider write should persist");
+
+        assert_eq!(result.chapter_length.target_chars, 8_400);
+        let projected = load_or_rebuild_demo_read_model(&pool)
+            .await
+            .unwrap()
+            .expect("projection should be saved");
+        assert_eq!(projected.chapter_length.target_chars, 8_400);
     }
 
     #[tokio::test]

@@ -18,7 +18,7 @@ use novelforge_engine::{
     agent_runtime::{build_agent_request, record_agent_call, AgentCallTelemetry, AgentKind},
     demo_runtime::{
         load_or_rebuild_demo_read_model, persist_submitted_write_chapter_command,
-        persist_write_chapter_with_provider_metadata, PersistedWriteChapterResult,
+        persist_write_chapter_with_provider_metadata_target, PersistedWriteChapterResult,
         SubmittedWriteChapterCommand,
     },
     workflow::{SubmittedSceneDraft, WorkflowResult},
@@ -570,7 +570,8 @@ async fn persist_configured_write_chapter(pool: &SqlitePool) -> anyhow::Result<W
     let settings = novelforge_store::settings::load_provider_settings(pool)
         .await?
         .unwrap_or_else(default_provider_settings);
-    let writer_prompt = writer_provider_prompt();
+    let target_chars = random_chapter_character_target();
+    let writer_prompt = writer_provider_prompt_for_target(target_chars);
     let request =
         build_agent_request(pool, AgentKind::Writer, "draft_scenes", &writer_prompt).await?;
     let telemetry_operation = request.operation.clone();
@@ -589,7 +590,13 @@ async fn persist_configured_write_chapter(pool: &SqlitePool) -> anyhow::Result<W
                 &telemetry_provider_kind,
                 &telemetry_model,
                 &telemetry_operation,
-                persist_write_chapter_with_provider_metadata(pool, &provider, request).await,
+                persist_write_chapter_with_provider_metadata_target(
+                    pool,
+                    &provider,
+                    request,
+                    target_chars,
+                )
+                .await,
             )
             .await
         }
@@ -618,8 +625,13 @@ async fn persist_configured_write_chapter(pool: &SqlitePool) -> anyhow::Result<W
                 &telemetry_provider_kind,
                 &telemetry_model,
                 &telemetry_operation,
-                persist_write_chapter_with_provider_metadata(pool, provider.as_ref(), request)
-                    .await,
+                persist_write_chapter_with_provider_metadata_target(
+                    pool,
+                    provider.as_ref(),
+                    request,
+                    target_chars,
+                )
+                .await,
             )
             .await
         }
@@ -1580,10 +1592,6 @@ fn settings_response(settings: ProviderSettingsRequest) -> SettingsResponse {
         api_key_configured,
         allow_local_base_url: settings.allow_local_base_url,
     }
-}
-
-fn writer_provider_prompt() -> String {
-    writer_provider_prompt_for_target(random_chapter_character_target())
 }
 
 fn random_chapter_character_target() -> u32 {

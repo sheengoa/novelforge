@@ -28,6 +28,7 @@ pub struct WorkflowResult {
 pub struct ProviderWorkflowResult {
     pub workflow_result: WorkflowResult,
     pub provider_response: LlmResponse,
+    pub chapter_length: ChapterLengthDiagnostics,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -498,13 +499,24 @@ pub async fn run_write_chapter_with_response(
     provider: &dyn LlmProvider,
     request: LlmRequest,
 ) -> anyhow::Result<ProviderWorkflowResult> {
+    run_write_chapter_with_target(provider, request, 7_000).await
+}
+
+pub async fn run_write_chapter_with_target(
+    provider: &dyn LlmProvider,
+    request: LlmRequest,
+    target_chars: u32,
+) -> anyhow::Result<ProviderWorkflowResult> {
     let response = provider.complete(request).await?;
     ensure_provider_response_not_truncated(&response)?;
-    let workflow_result = build_workflow_result_from_provider_text(&response.text)?;
+    let scenes = parse_provider_scenes(&response.text)?;
+    let workflow_result = build_workflow_result_from_provider_scenes(&scenes)?;
+    let chapter_length = build_provider_chapter_length_diagnostics(&scenes, target_chars);
 
     Ok(ProviderWorkflowResult {
         workflow_result,
         provider_response: response,
+        chapter_length,
     })
 }
 
@@ -526,13 +538,34 @@ fn ensure_provider_response_not_truncated(response: &LlmResponse) -> anyhow::Res
     Ok(())
 }
 
-fn build_workflow_result_from_provider_text(text: &str) -> anyhow::Result<WorkflowResult> {
+#[derive(Debug, Clone)]
+struct ProviderScenes {
+    scene_1: String,
+    scene_2: String,
+    scene_3: String,
+}
+
+fn parse_provider_scenes(text: &str) -> anyhow::Result<ProviderScenes> {
     let text = repair_structured_json(text);
     let payload: serde_json::Value =
         serde_json::from_str(&text).context("provider returned malformed scene JSON")?;
     let scene_1 = scene_text(&payload, "scene_1")?;
-    let mut scene_2 = scene_text(&payload, "scene_2")?;
+    let scene_2 = scene_text(&payload, "scene_2")?;
     let scene_3 = scene_text(&payload, "scene_3")?;
+
+    Ok(ProviderScenes {
+        scene_1,
+        scene_2,
+        scene_3,
+    })
+}
+
+fn build_workflow_result_from_provider_scenes(
+    scenes: &ProviderScenes,
+) -> anyhow::Result<WorkflowResult> {
+    let scene_1 = scenes.scene_1.clone();
+    let mut scene_2 = scenes.scene_2.clone();
+    let scene_3 = scenes.scene_3.clone();
 
     if !scene_2.to_lowercase().contains("hidden ember secret") {
         // Deterministic Phase 1a fixture path: scene_2 exercises the fatal hidden ember blocker
@@ -559,6 +592,27 @@ fn build_workflow_result_from_provider_text(text: &str) -> anyhow::Result<Workfl
         accepted_scene_count,
         blocked_scene_count,
     })
+}
+
+fn build_provider_chapter_length_diagnostics(
+    scenes: &ProviderScenes,
+    target_chars: u32,
+) -> ChapterLengthDiagnostics {
+    let mut read_model = build_demo_read_model();
+    let chapter_id = read_model.chapter_promise.chapter_id;
+    let scene_texts = [&scenes.scene_1, &scenes.scene_2, &scenes.scene_3];
+
+    for (scene, text) in read_model
+        .scenes
+        .iter_mut()
+        .filter(|scene| scene.chapter_id == chapter_id)
+        .zip(scene_texts)
+    {
+        scene.draft = Some(text.to_owned());
+    }
+
+    read_model.chapter_draft = build_chapter_draft(chapter_id, &read_model.scenes);
+    build_chapter_length_diagnostics(&read_model, target_chars, DEFAULT_CONTINUATION_ROUNDS)
 }
 
 fn scene_text(payload: &serde_json::Value, key: &str) -> anyhow::Result<String> {
@@ -677,6 +731,37 @@ mod tests {
         }
     }
 
+    struct ShortChapterProvider;
+
+    impl LlmProvider for ShortChapterProvider {
+        fn complete<'life0, 'async_trait>(
+            &'life0 self,
+            request: LlmRequest,
+        ) -> Pin<Box<dyn Future<Output = anyhow::Result<LlmResponse>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async move {
+                assert_eq!(request.operation, "draft_scenes");
+
+                Ok(LlmResponse {
+                    text: r#"{"scene_1":"短一","scene_2":"短二","scene_3":"短三"}"#.to_owned(),
+                    usage: LlmUsage {
+                        prompt_tokens: 10,
+                        completion_tokens: 10,
+                        total_tokens: 20,
+                    },
+                    finish_reason: "stop".to_owned(),
+                    latency_ms: 1,
+                    retry_count: 0,
+                    status: LlmCallStatus::Ok,
+                    provider_error_kind: None,
+                })
+            })
+        }
+    }
+
     #[tokio::test]
     async fn mock_write_chapter_produces_three_scenes_with_one_blocker() {
         let provider = MockProvider;
@@ -715,6 +800,23 @@ mod tests {
             .expect_err("truncated provider response should not be accepted");
 
         assert!(err.to_string().contains("truncated"));
+    }
+
+    #[tokio::test]
+    async fn write_chapter_reports_short_provider_chapter_for_continuation() {
+        let provider = ShortChapterProvider;
+        let result = run_write_chapter_with_response(
+            &provider,
+            LlmRequest::new("draft_scenes", "Draft three xuanhuan progression scenes."),
+        )
+        .await
+        .expect("short structured chapter is valid but needs continuation");
+
+        assert!(result.chapter_length.needs_continuation);
+        assert_eq!(
+            result.chapter_length.continuation_reason.as_deref(),
+            Some("chapter_under_minimum_length")
+        );
     }
 
     #[test]
