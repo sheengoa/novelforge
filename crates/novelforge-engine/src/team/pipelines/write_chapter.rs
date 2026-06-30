@@ -6,13 +6,15 @@
 
 use anyhow::Result;
 use novelforge_core::api::CurrentReadModel;
-use novelforge_core::ids::AuditVerdictId;
+use novelforge_core::ids::{AuditVerdictId, SceneId};
 use novelforge_core::models::{
-    AuditFinding, AuditSeverity, AuditVerdict, FinalVerdict, ForgetRisk,
+    AuditFinding, AuditSeverity, AuditVerdict, EvidenceRef, FinalVerdict, ForgetRisk,
 };
 use novelforge_llm::provider::{LlmProvider, LlmRequest};
 
+use crate::agent_runtime::configured_timeout_ms;
 use crate::auditor::audit_scene;
+use crate::manuscript_quality::{check_chapters, ChapterInput, QualityThresholds};
 use crate::risk::calculate_risk;
 use crate::team::agents::{self, AgentBackend};
 use crate::team::artifacts::{
@@ -27,7 +29,6 @@ use crate::workflow::{
     count_chinese_chapter_chars, hydrate_chapter_outputs, run_write_chapter_with_target,
     ProviderScenes,
 };
-use crate::agent_runtime::configured_timeout_ms;
 
 /// 写章 pipeline 的最终产出。
 pub struct WriteChapterOutcome {
@@ -105,7 +106,9 @@ async fn run_write_chapter_inner(
         let continuity_required = router.route_continuity(&ctx).required;
         let audit_backend = backend.filter(|_| auditor_required);
         let continuity_backend = backend.filter(|_| continuity_required);
-        let audit = agents::audit(audit_backend, provider, &ctx, &read_model, run_auditor).await;
+        let mut audit =
+            agents::audit(audit_backend, provider, &ctx, &read_model, run_auditor).await;
+        append_quality_findings(&mut audit, &read_model);
         let continuity = agents::check_continuity(
             continuity_backend,
             provider,
@@ -503,6 +506,60 @@ fn run_auditor(read_model: &CurrentReadModel) -> AuditArtifact {
     }
 }
 
+fn append_quality_findings(audit: &mut AuditArtifact, read_model: &CurrentReadModel) {
+    let report = check_chapters(
+        &[ChapterInput {
+            title: "当前章节".to_owned(),
+            text: read_model.chapter_draft.chapter_text.clone(),
+        }],
+        QualityThresholds {
+            expected_chapters: Some(1),
+            min_chars: read_model.chapter_length.min_acceptable_chars as usize,
+            max_chars: read_model.chapter_length.target_chars as usize * 12 / 10,
+            max_paragraph_chars: 180,
+            duplicate_prefix_similarity: 0.92,
+        },
+    );
+
+    let chapter_id = read_model.chapter_promise.chapter_id;
+    let scene_id = read_model
+        .scenes
+        .iter()
+        .find(|scene| scene.chapter_id == chapter_id)
+        .map(|scene| scene.id)
+        .unwrap_or_else(SceneId::new);
+
+    for finding in report.findings.into_iter().filter(|finding| finding.blocking) {
+        audit.findings.push(AuditFinding {
+            id: format!("quality:{}", finding.code),
+            severity: AuditSeverity::Fatal,
+            category: finding.code.clone(),
+            evidence: vec![EvidenceRef {
+                scene_id,
+                quote: finding.message,
+                source_hash: format!("chars:{}", read_model.chapter_length.actual_chars),
+            }],
+            confidence: 1.0,
+            blocking: true,
+            suggested_action: quality_suggested_action(&finding.code),
+        });
+    }
+}
+
+fn quality_suggested_action(code: &str) -> String {
+    match code {
+        "chapter_length_out_of_range" => {
+            "按原剧情节奏补足场景细节，扩写到硬性字数范围内，不新增多个主线事件。".to_owned()
+        }
+        "english_sequences" => "删除英文残留，改成自然中文叙述。".to_owned(),
+        "long_paragraphs" => "拆分超长段落，保持段落层次清晰。".to_owned(),
+        "chapter_similarity_too_high" => {
+            "删除跨章复读内容，承接上一章结尾推进新情节。".to_owned()
+        }
+        _ => "修复稿件质量门禁指出的问题。".to_owned(),
+    }
+}
+
 /// Continuity：第一阶段规则化检查承诺与故事线遗忘风险。
 fn run_continuity(ctx: &TeamContext, _read_model: &CurrentReadModel) -> ContinuityArtifact {
     let promise_statuses = ctx
@@ -639,6 +696,16 @@ mod tests {
         }
     }
 
+    fn repeated_scene(seed: &str, repeat: usize) -> String {
+        (0..repeat)
+            .map(|index| {
+                let variation = "又".repeat(index % 37);
+                let sentence = format!("{}{variation}，压力仍在细处变化。", seed);
+                format!("{sentence}\n")
+            })
+            .collect()
+    }
+
     /// 干净写章 provider：不泄密，用于验证 Pass 路径。
     struct CleanProvider;
 
@@ -646,7 +713,24 @@ mod tests {
     impl LlmProvider for CleanProvider {
         async fn complete(&self, request: LlmRequest) -> anyhow::Result<LlmResponse> {
             let text = if request.operation == "draft_scenes" {
-                r#"{"scene_1":"普通开场，主角隐忍前行。","scene_2":"试炼压力升级，主角靠克制与判断取胜。","scene_3":"私下钩子，残页线索浮现。"}"#
+                return Ok(LlmResponse {
+                    text: serde_json::json!({
+                        "scene_1": repeated_scene("林辰在试炼台边压住火种，听雨声盖过众人的嘲笑，只用断剑守住第一步", 35),
+                        "scene_2": repeated_scene("沈秋逼近时暗藏后手，林辰借每一次退让观察破绽，让同门误以为他只是勉强支撑", 38),
+                        "scene_3": repeated_scene("守阁老人留下的冷茶仍有余温，玄铁令在袖中微沉，把未解的黑莲线索推到他面前", 35),
+                    })
+                    .to_string(),
+                    usage: LlmUsage {
+                        prompt_tokens: 10,
+                        completion_tokens: 20,
+                        total_tokens: 30,
+                    },
+                    finish_reason: "stop".to_owned(),
+                    latency_ms: 1,
+                    retry_count: 0,
+                    status: LlmCallStatus::Ok,
+                    provider_error_kind: None,
+                });
             } else {
                 r#"{"continuation":"补写的试炼压力继续升级。"}"#
             };
@@ -671,7 +755,12 @@ mod tests {
         let outcome = run_write_chapter(&CleanProvider, base_ctx(), 7_000, RouterMode::default())
             .await
             .unwrap();
-        assert!(matches!(outcome.publish.final_verdict, FinalVerdict::Pass));
+        assert!(
+            matches!(outcome.publish.final_verdict, FinalVerdict::Pass),
+            "verdict={:?} latest={:?}",
+            outcome.publish.final_verdict,
+            outcome.publish.read_model.latest_verdict
+        );
         assert_eq!(outcome.context.state, PipelineState::Completed);
         // Publish 产生兼容的 read model。
         assert!(!outcome
@@ -893,6 +982,49 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(outcome.publish.final_verdict, FinalVerdict::Pass));
+    }
+
+    #[tokio::test]
+    async fn short_provider_output_triggers_chapter_length_revise_focus() {
+        struct ShortProvider;
+
+        #[async_trait::async_trait]
+        impl LlmProvider for ShortProvider {
+            async fn complete(&self, request: LlmRequest) -> anyhow::Result<LlmResponse> {
+                let text = if request.operation == "draft_scenes" {
+                    r#"{"scene_1":"太短。","scene_2":"仍短。","scene_3":"结束。"}"#
+                } else {
+                    r#"{"continuation":"补写仍然很短。"}"#
+                };
+                Ok(LlmResponse {
+                    text: text.to_owned(),
+                    usage: LlmUsage {
+                        prompt_tokens: 10,
+                        completion_tokens: 20,
+                        total_tokens: 30,
+                    },
+                    finish_reason: "stop".to_owned(),
+                    latency_ms: 1,
+                    retry_count: 0,
+                    status: LlmCallStatus::Ok,
+                    provider_error_kind: None,
+                })
+            }
+        }
+
+        let outcome = run_write_chapter(&ShortProvider, base_ctx(), 7_000, RouterMode::default())
+            .await
+            .unwrap();
+
+        assert!(outcome.context.round > 0);
+        let director = match outcome.context.artifact(StageName::Adjudicate).unwrap() {
+            StageArtifact::Director(director) => director,
+            _ => panic!("expected director artifact"),
+        };
+        assert!(director
+            .revise_focus
+            .iter()
+            .any(|focus| focus.category == "chapter_length_out_of_range"));
     }
 
     #[test]
