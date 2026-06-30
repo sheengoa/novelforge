@@ -175,10 +175,16 @@ pub async fn write_chapter(
                     idempotency_key: request.idempotency_key,
                     submissions,
                 };
-                let outcome = if novelforge_engine::team_runtime::team_pipeline_enabled() {
-                    run_team_write_chapter_command(&state.pool, command).await
-                } else {
-                    persist_submitted_write_chapter_command(&state.pool, command).await
+                let outcome = match novelforge_engine::team_runtime::team_pipeline_mode() {
+                    novelforge_engine::team_runtime::TeamPipelineMode::Off => {
+                        persist_submitted_write_chapter_command(&state.pool, command).await
+                    }
+                    novelforge_engine::team_runtime::TeamPipelineMode::Shadow => {
+                        run_team_write_chapter_command(&state.pool, command, false).await
+                    }
+                    novelforge_engine::team_runtime::TeamPipelineMode::Primary => {
+                        run_team_write_chapter_command(&state.pool, command, true).await
+                    }
                 };
                 write_chapter_response(outcome.map(|result| WorkflowResult {
                     job_id: result.job_id,
@@ -569,6 +575,7 @@ fn job_status_response(job: novelforge_store::job_queue::QueueJob) -> JobStatusR
 async fn run_team_write_chapter_command(
     pool: &SqlitePool,
     command: SubmittedWriteChapterCommand,
+    primary: bool,
 ) -> anyhow::Result<novelforge_engine::workflow::SubmittedWorkflowResult> {
     let settings = novelforge_store::settings::load_provider_settings(pool)
         .await?
@@ -578,14 +585,25 @@ async fn run_team_write_chapter_command(
 
     match provider_kind.as_str() {
         "mock" => {
-            novelforge_engine::team_runtime::persist_team_write_chapter_command(
-                pool,
-                &MockProvider,
-                &provider_kind,
-                target_chars,
-                command,
-            )
-            .await
+            if primary {
+                novelforge_engine::team_runtime::persist_team_write_chapter_primary_command(
+                    pool,
+                    &MockProvider,
+                    &provider_kind,
+                    target_chars,
+                    command,
+                )
+                .await
+            } else {
+                novelforge_engine::team_runtime::persist_team_write_chapter_command(
+                    pool,
+                    &MockProvider,
+                    &provider_kind,
+                    target_chars,
+                    command,
+                )
+                .await
+            }
         }
         "openai_compatible"
         | "anthropic_messages"
@@ -593,14 +611,25 @@ async fn run_team_write_chapter_command(
         | "ollama_chat"
         | "azure_openai_chat_completions" => {
             let provider = build_provider_from_settings(settings)?;
-            novelforge_engine::team_runtime::persist_team_write_chapter_command(
-                pool,
-                provider.as_ref(),
-                &provider_kind,
-                target_chars,
-                command,
-            )
-            .await
+            if primary {
+                novelforge_engine::team_runtime::persist_team_write_chapter_primary_command(
+                    pool,
+                    provider.as_ref(),
+                    &provider_kind,
+                    target_chars,
+                    command,
+                )
+                .await
+            } else {
+                novelforge_engine::team_runtime::persist_team_write_chapter_command(
+                    pool,
+                    provider.as_ref(),
+                    &provider_kind,
+                    target_chars,
+                    command,
+                )
+                .await
+            }
         }
         other => anyhow::bail!("unsupported provider kind: {other}"),
     }

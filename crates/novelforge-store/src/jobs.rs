@@ -70,6 +70,29 @@ pub async fn update_job_status(pool: &SqlitePool, job_id: JobId, status: JobStat
     Ok(())
 }
 
+pub async fn update_job_status_and_payload(
+    pool: &SqlitePool,
+    job_id: JobId,
+    status: JobStatus,
+    payload: &Value,
+) -> Result<()> {
+    sqlx::query(
+        r#"
+        UPDATE jobs
+        SET status = ?, payload_json = ?, updated_at = ?
+        WHERE job_id = ?
+        "#,
+    )
+    .bind(status.as_str())
+    .bind(serde_json::to_string(payload)?)
+    .bind(now_nanos())
+    .bind(job_id.0.to_string())
+    .execute(pool)
+    .await?;
+
+    Ok(())
+}
+
 pub async fn load_job_status(pool: &SqlitePool, job_id: JobId) -> Result<Option<String>> {
     sqlx::query_scalar(
         r#"
@@ -283,7 +306,9 @@ pub async fn find_completed_submitted_job_by_idempotency_key(
     for (job_id, payload_json) in rows {
         let payload: Value = serde_json::from_str(&payload_json)?;
         let matches_submitted_workflow = payload.get("workflow").and_then(Value::as_str)
-            == Some("phase_1b_submitted_write_chapter");
+            == Some("phase_1b_submitted_write_chapter")
+            || payload.get("engine").and_then(Value::as_str)
+                == Some("agent_team_primary_write_chapter");
         let matches_key =
             payload.get("idempotency_key").and_then(Value::as_str) == Some(idempotency_key);
 
@@ -376,5 +401,44 @@ mod tests {
             load_job_status(&pool, job_id).await.unwrap().as_deref(),
             Some("completed")
         );
+    }
+
+    #[tokio::test]
+    async fn update_job_status_and_payload_persists_terminal_payload() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let novel_id = NovelId(Uuid::now_v7());
+        let job_id = JobId(Uuid::now_v7());
+
+        create_job_if_absent(
+            &pool,
+            job_id,
+            novel_id,
+            JobStatus::Running,
+            &serde_json::json!({ "workflow": "agent_team_primary_write_chapter" }),
+        )
+        .await
+        .unwrap();
+        update_job_status_and_payload(
+            &pool,
+            job_id,
+            JobStatus::Completed,
+            &serde_json::json!({
+                "workflow": "agent_team_primary_write_chapter",
+                "accepted_scene_count": 1
+            }),
+        )
+        .await
+        .unwrap();
+
+        let row: (String, String) =
+            sqlx::query_as("SELECT status, payload_json FROM jobs WHERE job_id = ?")
+                .bind(job_id.0.to_string())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let payload: serde_json::Value = serde_json::from_str(&row.1).unwrap();
+
+        assert_eq!(row.0, "completed");
+        assert_eq!(payload["accepted_scene_count"], 1);
     }
 }

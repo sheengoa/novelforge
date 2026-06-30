@@ -42,8 +42,7 @@ impl ArtifactDescriptor {
 pub enum StageArtifact {
     Outline(OutlineArtifact),
     Draft(DraftArtifact),
-    Audit(AuditArtifact),
-    Continuity(ContinuityArtifact),
+    Verify(VerifyArtifact),
     Director(DirectorArtifact),
     Polish(PolishArtifact),
     /// `PublishArtifact` 内嵌完整 `CurrentReadModel`，体积大，装箱避免膨胀枚举。
@@ -56,7 +55,7 @@ impl StageArtifact {
         match self {
             Self::Outline(_) => StageName::Plan,
             Self::Draft(_) => StageName::Draft,
-            Self::Audit(_) | Self::Continuity(_) => StageName::Verify,
+            Self::Verify(_) => StageName::Verify,
             Self::Director(_) => StageName::Adjudicate,
             Self::Polish(_) => StageName::Polish,
             Self::Publish(_) => StageName::Publish,
@@ -114,6 +113,12 @@ pub struct DraftScene {
 pub struct AuditArtifact {
     pub findings: Vec<AuditFinding>,
     pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerifyArtifact {
+    pub audit: AuditArtifact,
+    pub continuity: ContinuityArtifact,
 }
 
 // ---------- Continuity ----------
@@ -335,5 +340,25 @@ mod tests {
         let json = serde_json::to_string(&artifact).unwrap();
         let restored: StageArtifact = serde_json::from_str(&json).unwrap();
         assert_eq!(json, serde_json::to_string(&restored).unwrap());
+    }
+
+    #[test]
+    fn verify_artifact_roundtrips_and_maps_to_verify_stage() {
+        let artifact = StageArtifact::Verify(VerifyArtifact {
+            audit: AuditArtifact {
+                findings: vec![],
+                summary: "audit ok".to_owned(),
+            },
+            continuity: ContinuityArtifact {
+                promise_statuses: vec![],
+                plotline_progress: vec![],
+                forget_risks: vec![],
+                summary: "continuity ok".to_owned(),
+            },
+        });
+        let json = serde_json::to_string(&artifact).unwrap();
+        let restored: StageArtifact = serde_json::from_str(&json).unwrap();
+        assert_eq!(json, serde_json::to_string(&restored).unwrap());
+        assert_eq!(restored.stage(), StageName::Verify);
     }
 }

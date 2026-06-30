@@ -56,8 +56,7 @@ fn artifact_kind_str(artifact: &StageArtifact) -> &'static str {
     match artifact {
         StageArtifact::Outline(_) => "outline",
         StageArtifact::Draft(_) => "draft",
-        StageArtifact::Audit(_) => "audit",
-        StageArtifact::Continuity(_) => "continuity",
+        StageArtifact::Verify(_) => "verify",
         StageArtifact::Director(_) => "director",
         StageArtifact::Polish(_) => "polish",
         StageArtifact::Publish(_) => "publish",

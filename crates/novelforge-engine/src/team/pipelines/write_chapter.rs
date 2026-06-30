@@ -18,7 +18,7 @@ use crate::team::agents::{self, AgentBackend};
 use crate::team::artifacts::{
     AuditArtifact, ContinuityArtifact, DirectorArtifact, DirectorDecision, DraftArtifact,
     DraftScene, ForgetRiskFinding, OutlineArtifact, PlotlineProgress, PolishArtifact, PromiseState,
-    PromiseStatus, PublishArtifact, SceneAllocation, StageArtifact,
+    PromiseStatus, PublishArtifact, SceneAllocation, StageArtifact, VerifyArtifact,
 };
 use crate::team::context::{PipelineState, StageName, TeamContext};
 use crate::team::orchestrator::StageController;
@@ -100,30 +100,34 @@ async fn run_write_chapter_inner(
         let draft_text = read_model.chapter_draft.chapter_text.clone();
 
         // ---- Verify：Auditor + Continuity（barrier）----
-        let audit = agents::audit(backend, provider, &ctx, &read_model, run_auditor).await;
-        let continuity =
-            agents::check_continuity(backend, provider, &ctx, &read_model, run_continuity).await;
         let auditor_required = router.route_auditor(&ctx, had_previous_fatal).required;
         let continuity_required = router.route_continuity(&ctx).required;
+        let audit_backend = backend.filter(|_| auditor_required);
+        let continuity_backend = backend.filter(|_| continuity_required);
+        let audit = agents::audit(audit_backend, provider, &ctx, &read_model, run_auditor).await;
+        let continuity = agents::check_continuity(
+            continuity_backend,
+            provider,
+            &ctx,
+            &read_model,
+            run_continuity,
+        )
+        .await;
 
         {
             let mut controller = StageController::new(&mut ctx);
             controller.set_state(PipelineState::Verifying);
-            let audit_clone = audit.clone();
-            if auditor_required {
+            let verify_required = auditor_required || continuity_required;
+            if verify_required {
+                let verify = VerifyArtifact {
+                    audit: audit.clone(),
+                    continuity: continuity.clone(),
+                };
                 controller.run_stage(StageName::Verify, round, |_| {
-                    Ok(Some(StageArtifact::Audit(audit_clone)))
+                    Ok(Some(StageArtifact::Verify(verify)))
                 })?;
             } else {
-                controller
-                    .context_mut()
-                    .put_artifact(StageArtifact::Audit(audit_clone));
                 controller.skip_stage(StageName::Verify, round);
-            }
-            if continuity_required {
-                controller
-                    .context_mut()
-                    .put_artifact(StageArtifact::Continuity(continuity.clone()));
             }
         }
         let _ = draft_text;
@@ -322,12 +326,14 @@ fn build_writer_request(
     revise_focus: &[crate::team::artifacts::ReviseFocus],
 ) -> LlmRequest {
     let mut prompt = String::from("Draft three xuanhuan progression scenes.");
-    if !revise_focus.is_empty() {
+    let outline = match ctx.artifact(StageName::Plan) {
+        Some(StageArtifact::Outline(outline)) => Some(outline),
+        _ => None,
+    };
+    let writer_context = crate::team::prompts::render_writer_context(ctx, outline, revise_focus);
+    if !writer_context.trim().is_empty() {
         prompt.push_str("\n\n");
-        prompt.push_str(&crate::team::prompts::render_revise_focus(revise_focus));
-    }
-    if !ctx.author_scene_drafts.is_empty() {
-        prompt.push_str("\n\n用户草稿优先。");
+        prompt.push_str(&writer_context);
     }
     LlmRequest::new("draft_scenes", prompt)
         .with_timeout_ms(30_000)
@@ -763,6 +769,35 @@ mod tests {
         assert!(matches!(outcome.publish.final_verdict, FinalVerdict::Pass));
     }
 
+    #[test]
+    fn writer_request_includes_outline_and_author_draft_text() {
+        let mut ctx = base_ctx();
+        ctx.put_artifact(StageArtifact::Outline(OutlineArtifact {
+            narrative_structure: "三幕递进".to_owned(),
+            chapter_target_chars: 7_000,
+            conflict_intensity: 7,
+            scene_allocations: vec![SceneAllocation {
+                scene_index: 0,
+                purpose: "公开羞辱开场".to_owned(),
+                target_chars_min: 1_800,
+                target_chars_max: 2_200,
+                required_payoff: vec!["主角守住秘密".to_owned()],
+            }],
+            promises_to_make: vec![],
+            promises_to_payoff: vec![],
+            constraints: vec![],
+        }));
+        ctx.author_scene_drafts.push(SubmittedSceneDraft {
+            scene_id: None,
+            text: "主角在试炼台前隐忍".to_owned(),
+        });
+
+        let request = build_writer_request(&ctx, &[]);
+
+        assert!(request.prompt.contains("公开羞辱开场"));
+        assert!(request.prompt.contains("主角在试炼台前隐忍"));
+    }
+
     /// 真实 provider 路径：Verify 经 AgentRunner 真正调用 LLM，产生 auditor:/continuity: telemetry。
     struct LlmAuditProvider;
 
@@ -798,6 +833,16 @@ mod tests {
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         let mut ctx = base_ctx();
         ctx.job_id = Some(novelforge_core::ids::JobId::new());
+        ctx.active_plotlines.push(PlotLine {
+            id: PlotLineId::new(),
+            novel_id: ctx.novel_id,
+            name: "主线".to_owned(),
+            kind: PlotLineKind::Main,
+            priority: 1,
+            status: PlotLineStatus::Active,
+            last_progressed_chapter: Some(1),
+            reader_forget_risk: ForgetRisk::Low,
+        });
 
         let outcome = run_write_chapter_persisted(
             &pool,
@@ -822,6 +867,66 @@ mod tests {
             .cost_by_agent
             .iter()
             .any(|cost| cost.scope == "continuity"));
+    }
+
+    struct OptionalAuditProvider {
+        audit_calls: AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl LlmProvider for OptionalAuditProvider {
+        async fn complete(&self, request: LlmRequest) -> anyhow::Result<LlmResponse> {
+            let text = match request.operation.as_str() {
+                "draft_scenes" => {
+                    r#"{"scene_1":"普通开场，主角隐忍。","scene_2":"试炼压力升级，主角克制取胜。","scene_3":"私下钩子，残页线索。"}"#
+                }
+                "audit" => {
+                    self.audit_calls.fetch_add(1, Ordering::SeqCst);
+                    r#"{"summary":"llm 审查通过","findings":[]}"#
+                }
+                "check" => r#"{"summary":"llm 连续性通过","high_forget_risk_reasons":[]}"#,
+                _ => r#"{"continuation":"补写。"}"#,
+            };
+            Ok(LlmResponse {
+                text: text.to_owned(),
+                usage: LlmUsage {
+                    prompt_tokens: 10,
+                    completion_tokens: 20,
+                    total_tokens: 30,
+                },
+                finish_reason: "stop".to_owned(),
+                latency_ms: 1,
+                retry_count: 0,
+                status: LlmCallStatus::Ok,
+                provider_error_kind: None,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn optional_auditor_does_not_call_llm_backend() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let mut ctx = base_ctx();
+        ctx.job_id = Some(novelforge_core::ids::JobId::new());
+        ctx.author_intent.must_avoid.clear();
+        ctx.opening_pack.taboo_checks.clear();
+        let provider = OptionalAuditProvider {
+            audit_calls: AtomicUsize::new(0),
+        };
+
+        let outcome = run_write_chapter_persisted(
+            &pool,
+            &provider,
+            "openai-compatible",
+            ctx,
+            7_000,
+            RouterMode::default(),
+        )
+        .await
+        .unwrap();
+
+        assert!(matches!(outcome.publish.final_verdict, FinalVerdict::Pass));
+        assert_eq!(provider.audit_calls.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

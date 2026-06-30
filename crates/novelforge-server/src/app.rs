@@ -371,7 +371,16 @@ mod tests {
         http::{Request, StatusCode},
     };
     use serde_json::Value;
+    use std::sync::{Mutex, MutexGuard};
     use tower::ServiceExt;
+
+    static TEAM_PIPELINE_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    fn with_team_pipeline_env_lock() -> MutexGuard<'static, ()> {
+        let guard = TEAM_PIPELINE_ENV_LOCK.lock().unwrap();
+        std::env::remove_var(novelforge_engine::team_runtime::TEAM_PIPELINE_FLAG);
+        guard
+    }
 
     #[test]
     fn production_config_rejects_default_session_token() {
@@ -1000,6 +1009,7 @@ mod tests {
 
     #[tokio::test]
     async fn write_chapter_uses_configured_openai_provider() {
+        let _guard = with_team_pipeline_env_lock();
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         novelforge_store::settings::save_provider_settings(
             &pool,
@@ -1032,6 +1042,7 @@ mod tests {
 
     #[tokio::test]
     async fn write_chapter_accepts_native_streaming_provider_kinds() {
+        let _guard = with_team_pipeline_env_lock();
         for provider_kind in [
             "anthropic_messages",
             "gemini_generate_content",
@@ -1409,6 +1420,7 @@ mod tests {
 
     #[tokio::test]
     async fn write_chapter_records_provider_telemetry() {
+        let _guard = with_team_pipeline_env_lock();
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         let app = super::app_with_pool(pool);
 
@@ -1450,6 +1462,7 @@ mod tests {
 
     #[tokio::test]
     async fn write_chapter_route_returns_scene_counts() {
+        let _guard = with_team_pipeline_env_lock();
         let pool = novelforge_store::db::connect_memory().await.unwrap();
 
         let response = super::app_with_pool(pool)
@@ -1791,6 +1804,7 @@ mod tests {
 
     #[tokio::test]
     async fn write_chapter_route_accepts_submitted_scene_drafts() {
+        let _guard = with_team_pipeline_env_lock();
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         let app = super::app_with_pool(pool);
 
@@ -1821,7 +1835,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn write_chapter_route_primary_mode_uses_team_publish_kernel() {
+        let _guard = with_team_pipeline_env_lock();
+        std::env::set_var(
+            novelforge_engine::team_runtime::TEAM_PIPELINE_FLAG,
+            "primary",
+        );
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/jobs/write-chapter")
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"idempotency_key":"primary-route-1","scene_drafts":[{"scene_id":null,"text":"Lin Chen hides the ember clue."}]}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("write chapter request should succeed");
+
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let json: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let job_id = json["job_id"].as_str().expect("job_id should exist");
+
+        let artifact_type: String = sqlx::query_scalar(
+            "SELECT artifact_type FROM candidate_artifacts WHERE job_id = ? AND artifact_type = 'TeamPublish'",
+        )
+        .bind(job_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(artifact_type, "TeamPublish");
+
+        let read_model_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM read_model_current")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(read_model_count, 1);
+
+        let stage_count: i64 = sqlx::query_scalar(
+            r#"
+            SELECT COUNT(*)
+            FROM workflow_events
+            WHERE job_id = ?
+              AND json_extract(payload_json, '$.stage') IN ('plan', 'publish')
+            "#,
+        )
+        .bind(job_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(stage_count >= 2);
+    }
+
+    #[tokio::test]
     async fn write_chapter_route_reuses_duplicate_submitted_idempotency_key() {
+        let _guard = with_team_pipeline_env_lock();
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         let app = super::app_with_pool(pool.clone());
         let body = r#"{"idempotency_key":"repeat-safe-submit","scene_drafts":[{"scene_id":null,"text":"Lin Chen hides the ember clue."}]}"#;
@@ -1856,6 +1935,7 @@ mod tests {
 
     #[tokio::test]
     async fn write_chapter_route_rejects_blank_submitted_drafts_as_empty() {
+        let _guard = with_team_pipeline_env_lock();
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         let app = super::app_with_pool(pool.clone());
 
@@ -1886,6 +1966,7 @@ mod tests {
 
     #[tokio::test]
     async fn write_chapter_route_rejects_empty_submitted_scene_drafts() {
+        let _guard = with_team_pipeline_env_lock();
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         let app = super::app_with_pool(pool.clone());
 
@@ -1914,6 +1995,7 @@ mod tests {
 
     #[tokio::test]
     async fn write_chapter_route_rejects_malformed_submitted_json() {
+        let _guard = with_team_pipeline_env_lock();
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         let app = super::app_with_pool(pool.clone());
 
@@ -1943,6 +2025,7 @@ mod tests {
 
     #[tokio::test]
     async fn write_chapter_route_ignores_blank_drafts_when_submitted_with_valid_drafts() {
+        let _guard = with_team_pipeline_env_lock();
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         let app = super::app_with_pool(pool);
 
@@ -1974,6 +2057,7 @@ mod tests {
 
     #[tokio::test]
     async fn write_chapter_route_blocks_submitted_scene_drafts_with_fatal_findings() {
+        let _guard = with_team_pipeline_env_lock();
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         let app = super::app_with_pool(pool);
 
@@ -2005,6 +2089,7 @@ mod tests {
 
     #[tokio::test]
     async fn write_chapter_persists_artifacts_events_and_read_model_idempotently() {
+        let _guard = with_team_pipeline_env_lock();
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         let app = super::app_with_pool(pool.clone());
 
