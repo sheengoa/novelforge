@@ -750,15 +750,15 @@ mod tests {
         .await
         .unwrap();
 
-        for key in ["created-primary-1", "created-primary-2"] {
-            persist_team_write_chapter_primary_command(
+        for chapter_index in 1..=10 {
+            let result = persist_team_write_chapter_primary_command(
                 &pool,
                 &MockProvider,
                 "mock",
                 7_000,
                 SubmittedWriteChapterCommand {
                     novel_id: Some(created.novel_id),
-                    idempotency_key: Some(key.to_owned()),
+                    idempotency_key: Some(format!("created-primary-{chapter_index}")),
                     submissions: vec![crate::workflow::SubmittedSceneDraft {
                         scene_id: None,
                         text: "主角在试炼台前隐忍，未暴露火种。".to_owned(),
@@ -767,6 +767,8 @@ mod tests {
             )
             .await
             .unwrap();
+            assert_eq!(result.accepted_scene_count, 3);
+            assert_eq!(result.blocked_scene_count, 0);
         }
 
         let event_count = novelforge_store::EventStore::new(pool.clone())

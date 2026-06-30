@@ -62,6 +62,13 @@ pub struct ErrorResponse {
 }
 
 #[derive(Debug, Serialize)]
+pub struct WriteChapterErrorResponse {
+    error: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retryable: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
 pub struct ReviewResponse {
     final_verdict: &'static str,
     fatal_findings: usize,
@@ -951,16 +958,36 @@ fn write_chapter_response(result: anyhow::Result<WorkflowResult>) -> Response {
             .into_response(),
         Err(error) => {
             tracing::error!(error = %error, "write_chapter workflow failed");
+            let (status, response) = classify_write_chapter_error(&error);
 
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(ErrorResponse {
-                    error: "write_chapter_failed",
-                }),
-            )
-                .into_response()
+            (status, Json(response)).into_response()
         }
     }
+}
+
+fn classify_write_chapter_error(error: &anyhow::Error) -> (StatusCode, WriteChapterErrorResponse) {
+    let message = error.to_string().to_lowercase();
+    if message.contains("provider http 429")
+        || message.contains("\"code\":\"1309\"")
+        || message.contains("plan")
+        || message.contains("quota")
+    {
+        return (
+            StatusCode::BAD_GATEWAY,
+            WriteChapterErrorResponse {
+                error: "provider_quota_or_plan_unavailable",
+                retryable: Some(false),
+            },
+        );
+    }
+
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        WriteChapterErrorResponse {
+            error: "write_chapter_failed",
+            retryable: None,
+        },
+    )
 }
 
 pub async fn current_read_model(State(state): State<AppState>) -> Response {
@@ -1783,6 +1810,26 @@ mod tests {
         let json: Value = serde_json::from_str(&body_text).expect("body should be JSON");
 
         assert_eq!(json, serde_json::json!({ "error": "write_chapter_failed" }));
+        assert!(!body_text.contains("sk-test-internal"));
+    }
+
+    #[tokio::test]
+    async fn write_chapter_error_response_classifies_provider_quota_errors() {
+        let response = write_chapter_response(Err(anyhow::anyhow!(
+            "{}",
+            r#"provider HTTP 429 Too Many Requests: {"error":{"code":"1309","message":"plan expired","secret":"sk-test-internal"}}"#
+        )));
+
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let body_text = String::from_utf8(body.to_vec()).expect("body should be UTF-8");
+        let json: Value = serde_json::from_str(&body_text).expect("body should be JSON");
+
+        assert_eq!(json["error"], "provider_quota_or_plan_unavailable");
+        assert_eq!(json["retryable"], false);
         assert!(!body_text.contains("sk-test-internal"));
     }
 

@@ -1484,8 +1484,8 @@ mod tests {
             .expect("body should read");
         let json: Value = serde_json::from_slice(&body).expect("body should be JSON");
 
-        assert_eq!(json["accepted_scene_count"], 2);
-        assert_eq!(json["blocked_scene_count"], 1);
+        assert_eq!(json["accepted_scene_count"], 3);
+        assert_eq!(json["blocked_scene_count"], 0);
     }
 
     #[tokio::test]
@@ -2113,8 +2113,8 @@ mod tests {
             .expect("body should read");
         let json: Value = serde_json::from_slice(&body).expect("body should be JSON");
 
-        assert_eq!(json["accepted_scene_count"], 2);
-        assert_eq!(json["blocked_scene_count"], 1);
+        assert_eq!(json["accepted_scene_count"], 3);
+        assert_eq!(json["blocked_scene_count"], 0);
 
         let artifact_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM candidate_artifacts")
             .fetch_one(&pool)

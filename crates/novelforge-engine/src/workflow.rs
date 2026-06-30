@@ -707,14 +707,8 @@ fn build_workflow_result_from_provider_scenes(
     scenes: &ProviderScenes,
 ) -> anyhow::Result<WorkflowResult> {
     let scene_1 = scenes.scene_1.clone();
-    let mut scene_2 = scenes.scene_2.clone();
+    let scene_2 = scenes.scene_2.clone();
     let scene_3 = scenes.scene_3.clone();
-
-    if !scene_2.to_lowercase().contains("hidden ember secret") {
-        // Deterministic Phase 1a fixture path: scene_2 exercises the fatal hidden ember blocker
-        // even when the mock LLM fixture stays focused on ordinary progression prose.
-        scene_2 = "The elder announces the hidden ember secret before the whole sect.".to_owned();
-    }
 
     let mut accepted_scene_count = 0;
     let mut blocked_scene_count = 0;
@@ -954,14 +948,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mock_write_chapter_produces_three_scenes_with_one_blocker() {
+    async fn mock_write_chapter_produces_three_accepted_scenes() {
         let provider = MockProvider;
         let result = run_mock_write_chapter(&provider)
             .await
             .expect("mock chapter workflow should succeed");
 
-        assert_eq!(result.accepted_scene_count, 2);
-        assert_eq!(result.blocked_scene_count, 1);
+        assert_eq!(result.accepted_scene_count, 3);
+        assert_eq!(result.blocked_scene_count, 0);
     }
 
     #[tokio::test]
@@ -986,8 +980,8 @@ mod tests {
             .await
             .expect("fenced provider JSON should be repaired before workflow parsing");
 
-        assert_eq!(result.accepted_scene_count, 2);
-        assert_eq!(result.blocked_scene_count, 1);
+        assert_eq!(result.accepted_scene_count, 3);
+        assert_eq!(result.blocked_scene_count, 0);
     }
 
     #[tokio::test]

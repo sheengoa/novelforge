@@ -557,7 +557,7 @@ mod tests {
     use novelforge_core::models::{
         AuthorIntent, CurrentFocus, OpeningPack, PlotLine, PlotLineKind, PlotLineStatus,
     };
-    use novelforge_llm::mock::MockProvider;
+    use novelforge_llm::mock::{LeakingMockProvider, MockProvider};
     use novelforge_llm::provider::{LlmCallStatus, LlmResponse, LlmUsage};
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -665,23 +665,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mock_fixture_leak_escalates_to_human_review() {
-        // Mock fixture 的 scene_2 故意泄密，复刻旧路径的致命阻塞场景。
-        // 每轮都泄密，超过轮次后转 HumanReview。
+    async fn mock_fixture_passes_default_write_path() {
         let outcome = run_write_chapter(&MockProvider, base_ctx(), 7_000, RouterMode::default())
             .await
             .unwrap();
-        assert!(matches!(
-            outcome.publish.final_verdict,
-            FinalVerdict::HumanReview
-        ));
-        assert_eq!(outcome.context.state, PipelineState::HumanReview);
+        assert!(matches!(outcome.publish.final_verdict, FinalVerdict::Pass));
+        assert_eq!(outcome.context.state, PipelineState::Completed);
         assert!(!outcome
             .publish
             .read_model
             .chapter_draft
             .chapter_text
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn leaking_mock_fixture_escalates_to_human_review() {
+        let outcome = run_write_chapter(
+            &LeakingMockProvider,
+            base_ctx(),
+            7_000,
+            RouterMode::default(),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            outcome.publish.final_verdict,
+            FinalVerdict::HumanReview
+        ));
+        assert_eq!(outcome.context.state, PipelineState::HumanReview);
     }
 
     #[tokio::test]

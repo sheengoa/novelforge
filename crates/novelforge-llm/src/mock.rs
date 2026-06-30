@@ -9,6 +9,9 @@ const MOCK_CONTINUATION: &str = r#"{"continuation":"补写的试炼压力继续�
 #[derive(Debug, Default, Clone)]
 pub struct MockProvider;
 
+#[derive(Debug, Default, Clone)]
+pub struct LeakingMockProvider;
+
 #[async_trait]
 impl LlmProvider for MockProvider {
     async fn complete(&self, request: LlmRequest) -> anyhow::Result<LlmResponse> {
@@ -52,6 +55,23 @@ impl LlmProvider for MockProvider {
     }
 }
 
+#[async_trait]
+impl LlmProvider for LeakingMockProvider {
+    async fn complete(&self, request: LlmRequest) -> anyhow::Result<LlmResponse> {
+        let mut response = MockProvider.complete(request.clone()).await?;
+        if request.operation == "draft_scenes" {
+            let mut payload: serde_json::Value = serde_json::from_str(&response.text)?;
+            if let Some(scene) = payload.get("scene_2").and_then(serde_json::Value::as_str) {
+                payload["scene_2"] = serde_json::Value::String(format!(
+                    "{scene}\nThe elder announces the hidden ember secret before the whole sect."
+                ));
+            }
+            response.text = serde_json::to_string(&payload)?;
+        }
+        Ok(response)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -69,5 +89,15 @@ mod tests {
             .get("continuation")
             .and_then(serde_json::Value::as_str)
             .is_some_and(|text| !text.trim().is_empty()));
+    }
+
+    #[tokio::test]
+    async fn leaking_mock_provider_injects_secret_leak_only_for_explicit_tests() {
+        let response = LeakingMockProvider
+            .complete(LlmRequest::new("draft_scenes", "Draft three scenes."))
+            .await
+            .expect("leaking mock should return draft scenes");
+
+        assert!(response.text.contains("hidden ember secret"));
     }
 }
