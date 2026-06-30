@@ -1785,7 +1785,13 @@ Return only compact JSON with this exact shape:
 {{"scene_1":"...","scene_2":"...","scene_3":"..."}}
 Each value must be a non-empty scene section matching its structural target:
 {scene_targets}
-Keep the three scenes continuous, vary the chapter length naturally, and do not wrap the JSON in markdown."#
+Keep the three scenes continuous, vary the chapter length naturally, and do not wrap the JSON in markdown.
+故事质量约束：
+- 线索必须有因果来源：来自人物选择、前文铺垫、帮手布局或派系行动，不能靠随手捡到、偶然撞见解决。
+- 反派不能降智：必须有动机、准备、掩护、同伙、退路或备用计划，身份越高越要谨慎。
+- 修炼体系、宗门层级、派系利益、力量限制要穿插进动作或对话，不能整段说明文硬塞。
+- 配角必须有个人目标、记忆点或持续支线，不能只作为一次性递线索工具。
+- 章末必须留下钩子：具体未解压力、危险、选择或新线索。"#
     )
 }
 
@@ -1853,6 +1859,17 @@ mod tests {
         assert!(prompt.contains("scene_1 setup: 2100-2520 Chinese characters"));
         assert!(prompt.contains("scene_2 escalation: 2940-3360 Chinese characters"));
         assert!(prompt.contains("scene_3 payoff: 2520-2940 Chinese characters"));
+    }
+
+    #[test]
+    fn writer_provider_prompt_contains_story_quality_constraints() {
+        let prompt = writer_provider_prompt_for_target(8_400);
+
+        assert!(prompt.contains("线索必须有因果来源"));
+        assert!(prompt.contains("反派不能降智"));
+        assert!(prompt.contains("修炼体系"));
+        assert!(prompt.contains("配角必须有个人目标"));
+        assert!(prompt.contains("章末必须留下钩子"));
     }
 
     #[test]

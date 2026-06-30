@@ -426,6 +426,12 @@ Write Chinese prose only; do not leave English planning or draft text in any sce
 Slow pacing: this chapter may advance only one core event with setup, pressure, and payoff.
 Do not summarize future chapters, skip training progress, or resolve multiple major plot turns in one scene.
 Use readable paragraphs inside each JSON string, separated by \n.
+故事质量约束：
+- 线索必须有因果来源：来自人物选择、前文铺垫、帮手布局或派系行动，不能靠随手捡到、偶然撞见解决。
+- 反派不能降智：必须有动机、准备、掩护、同伙、退路或备用计划，身份越高越要谨慎。
+- 修炼体系、宗门层级、派系利益、力量限制要穿插进动作或对话，不能整段说明文硬塞。
+- 配角必须有个人目标、记忆点或持续支线，不能只作为一次性递线索工具。
+- 章末必须留下钩子：具体未解压力、危险、选择或新线索。
 Chapter target: {target_chars} Chinese characters.
 Scene targets:
 - scene_1 setup: {}-{} Chinese characters
@@ -930,6 +936,17 @@ mod tests {
         assert!(request.prompt.contains("Slow pacing"));
         assert!(request.prompt.contains("only one core event"));
         assert!(request.prompt.contains("readable paragraphs"));
+    }
+
+    #[test]
+    fn writer_request_contains_story_quality_constraints() {
+        let request = build_writer_request(&base_ctx(), &[]);
+
+        assert!(request.prompt.contains("线索必须有因果来源"));
+        assert!(request.prompt.contains("反派不能降智"));
+        assert!(request.prompt.contains("修炼体系"));
+        assert!(request.prompt.contains("配角必须有个人目标"));
+        assert!(request.prompt.contains("章末必须留下钩子"));
     }
 
     /// 真实 provider 路径：Verify 经 AgentRunner 真正调用 LLM，产生 auditor:/continuity: telemetry。

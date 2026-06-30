@@ -122,7 +122,14 @@ pub fn render_revise_focus(revise_focus: &[ReviseFocus]) -> String {
 /// Auditor 阶段上下文：draft、must_keep、must_avoid、taboo checks。
 pub fn render_auditor_context(ctx: &TeamContext, draft_text: &str) -> String {
     format!(
-        "必须保持：{must_keep}\n必须避免：{must_avoid}\n禁忌检查：{taboo}\n\n章节正文：\n{draft}",
+        "必须保持：{must_keep}\n必须避免：{must_avoid}\n禁忌检查：{taboo}\n\n\
+         故事质量审查维度：\n\
+         - 天降线索：关键线索必须来自人物选择、前文铺垫、帮手布局或派系行动，不能靠随手捡到、偶然撞见解决。\n\
+         - 反派降智：反派行动必须有动机、后手、掩护、内应或撤退方案，身份越高越不能粗糙莽撞。\n\
+         - 轻量设定：修炼体系、宗门层级、派系利益、黑莲堂动机要穿插在动作和对话中，避免读者看不懂规则。\n\
+         - 配角功能化：重要配角需要个人目标、记忆点或持续支线，不能只作为一次性递线索工具。\n\
+         - 章末钩子：章节结尾必须留下具体未解压力、选择、线索或危险，避免冲突结束后直接跳转。\n\n\
+         章节正文：\n{draft}",
         must_keep = join_or_none(&ctx.author_intent.must_keep),
         must_avoid = join_or_none(&ctx.author_intent.must_avoid),
         taboo = join_or_none(&ctx.opening_pack.taboo_checks),
@@ -146,7 +153,12 @@ pub fn render_continuity_context(ctx: &TeamContext, draft_text: &str) -> String 
         .collect::<Vec<_>>()
         .join("\n");
     format!(
-        "历史承诺：\n{promises}\n\n活跃故事线：\n{plotlines}\n\n章节正文：\n{draft}",
+        "历史承诺：\n{promises}\n\n活跃故事线：\n{plotlines}\n\n\
+         连续性审查重点：\n\
+         - 检查关键线索来源是否清楚，并记录后续回收计划。\n\
+         - 检查配角支线是否延续，避免角色只在递线索时出现。\n\
+         - 检查章末是否保留追读压力，避免本章冲突完全收干。\n\n\
+         章节正文：\n{draft}",
         promises = if promises.is_empty() {
             "（无）".to_owned()
         } else {
@@ -325,5 +337,26 @@ mod tests {
         let rendered = render_writer_context(&ctx(), Some(&outline), &[]);
         assert!(rendered.contains("章节大纲"));
         assert!(rendered.contains("开场"));
+    }
+
+    #[test]
+    fn auditor_context_includes_story_quality_review_dimensions() {
+        let rendered = render_auditor_context(&ctx(), "正文");
+
+        assert!(rendered.contains("天降线索"));
+        assert!(rendered.contains("反派降智"));
+        assert!(rendered.contains("配角功能化"));
+        assert!(rendered.contains("章末钩子"));
+        assert!(rendered.contains("修炼体系"));
+    }
+
+    #[test]
+    fn continuity_context_includes_story_thread_review_dimensions() {
+        let rendered = render_continuity_context(&ctx(), "正文");
+
+        assert!(rendered.contains("线索来源"));
+        assert!(rendered.contains("回收计划"));
+        assert!(rendered.contains("配角支线"));
+        assert!(rendered.contains("追读压力"));
     }
 }
