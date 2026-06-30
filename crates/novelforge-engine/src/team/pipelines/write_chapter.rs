@@ -422,6 +422,10 @@ fn build_writer_request(
 Return only compact JSON with exactly these string fields:
 {{"scene_1":"...","scene_2":"...","scene_3":"..."}}
 Do not include markdown, explanations, XML tags, or any text outside the JSON object.
+Write Chinese prose only; do not leave English planning or draft text in any scene.
+Slow pacing: this chapter may advance only one core event with setup, pressure, and payoff.
+Do not summarize future chapters, skip training progress, or resolve multiple major plot turns in one scene.
+Use readable paragraphs inside each JSON string, separated by \n.
 Chapter target: {target_chars} Chinese characters.
 Scene targets:
 - scene_1 setup: {}-{} Chinese characters
@@ -916,6 +920,16 @@ mod tests {
         assert!(request.prompt.contains("\"scene_3\""));
         assert!(request.prompt.contains("公开羞辱开场"));
         assert!(request.prompt.contains("主角在试炼台前隐忍"));
+    }
+
+    #[test]
+    fn writer_request_requires_chinese_slow_paced_readable_prose() {
+        let request = build_writer_request(&base_ctx(), &[]);
+
+        assert!(request.prompt.contains("Write Chinese prose only"));
+        assert!(request.prompt.contains("Slow pacing"));
+        assert!(request.prompt.contains("only one core event"));
+        assert!(request.prompt.contains("readable paragraphs"));
     }
 
     /// 真实 provider 路径：Verify 经 AgentRunner 真正调用 LLM，产生 auditor:/continuity: telemetry。

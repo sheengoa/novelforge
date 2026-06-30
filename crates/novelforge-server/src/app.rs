@@ -1816,7 +1816,7 @@ mod tests {
                     .header("content-type", "application/json")
                     .header("x-novelforge-session", "local-dev-token")
                     .body(Body::from(
-                        r#"{"scene_drafts":[{"scene_id":null,"text":"Lin Chen hides the ember clue."}]}"#,
+                        r#"{"scene_drafts":[{"scene_id":null,"text":"林辰把火种线索藏在心底。"}]}"#,
                     ))
                     .expect("request should build"),
             )
@@ -1852,7 +1852,7 @@ mod tests {
                     .header("content-type", "application/json")
                     .header("x-novelforge-session", "local-dev-token")
                     .body(Body::from(
-                        r#"{"idempotency_key":"primary-route-1","scene_drafts":[{"scene_id":null,"text":"Lin Chen hides the ember clue."}]}"#,
+                        r#"{"idempotency_key":"primary-route-1","scene_drafts":[{"scene_id":null,"text":"林辰把火种线索藏在心底。"}]}"#,
                     ))
                     .expect("request should build"),
             )
@@ -1903,7 +1903,7 @@ mod tests {
         let _guard = with_team_pipeline_env_lock();
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         let app = super::app_with_pool(pool.clone());
-        let body = r#"{"idempotency_key":"repeat-safe-submit","scene_drafts":[{"scene_id":null,"text":"Lin Chen hides the ember clue."}]}"#;
+        let body = r#"{"idempotency_key":"repeat-safe-submit","scene_drafts":[{"scene_id":null,"text":"林辰把火种线索藏在心底。"}]}"#;
 
         for _ in 0..2 {
             let response = app
@@ -2037,7 +2037,7 @@ mod tests {
                     .header("content-type", "application/json")
                     .header("x-novelforge-session", "local-dev-token")
                     .body(Body::from(
-                        r#"{"scene_drafts":[{"scene_id":null,"text":"   "},{"scene_id":null,"text":"Lin Chen hides the ember clue."}]}"#,
+                        r#"{"scene_drafts":[{"scene_id":null,"text":"   "},{"scene_id":null,"text":"林辰把火种线索藏在心底。"}]}"#,
                     ))
                     .expect("request should build"),
             )

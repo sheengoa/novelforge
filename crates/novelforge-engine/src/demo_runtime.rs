@@ -1273,7 +1273,7 @@ mod tests {
         assert!(projected
             .chapter_draft
             .chapter_text
-            .contains("夜雨压在青岚城外"));
+            .contains("夜雨落在青岚城外"));
         assert_eq!(projected.scenes[0].target_words_min, 2_100);
 
         sqlx::query("DELETE FROM read_model_current WHERE novel_id = ?")
@@ -1294,7 +1294,7 @@ mod tests {
         assert!(rebuilt
             .chapter_draft
             .chapter_text
-            .contains("夜雨压在青岚城外"));
+            .contains("夜雨落在青岚城外"));
     }
 
     #[tokio::test]
@@ -1498,7 +1498,7 @@ mod tests {
             &pool,
             vec![SubmittedSceneDraft {
                 scene_id: None,
-                text: "Lin Chen keeps the ember clue private.".to_owned(),
+                text: "林辰把火种线索藏在心底，没有向旁人透露。".to_owned(),
             }],
         )
         .await
@@ -1555,7 +1555,7 @@ mod tests {
             &pool,
             vec![SubmittedSceneDraft {
                 scene_id: None,
-                text: "Lin Chen keeps the ember clue private.".to_owned(),
+                text: "林辰把火种线索藏在心底，没有向旁人透露。".to_owned(),
             }],
         )
         .await
@@ -1585,7 +1585,7 @@ mod tests {
             &pool,
             vec![SubmittedSceneDraft {
                 scene_id: None,
-                text: "Lin Chen keeps the ember clue private.".to_owned(),
+                text: "林辰把火种线索藏在心底，没有向旁人透露。".to_owned(),
             }],
         )
         .await
@@ -1684,7 +1684,7 @@ mod tests {
             &pool,
             vec![SubmittedSceneDraft {
                 scene_id: None,
-                text: "Lin Chen keeps the ember clue private.".to_owned(),
+                text: "林辰把火种线索藏在心底，没有向旁人透露。".to_owned(),
             }],
         )
         .await

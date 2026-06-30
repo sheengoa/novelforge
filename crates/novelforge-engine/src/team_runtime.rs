@@ -362,7 +362,7 @@ async fn append_team_primary_domain_events(
                 job_id,
                 event_offset: 0x8200,
                 novel_id: read_model.novel.id,
-                aggregate_id: AggregateId(Uuid::from_u128(0x122)),
+                aggregate_id: AggregateId(job_id.0),
                 event_type: DomainEventType::RiskScoreCalculated,
                 payload_json: json!({ "risk": risk }),
                 idempotency_key: format!("team-primary:{}:risk-score-calculated", job_id.0),
@@ -776,6 +776,44 @@ mod tests {
             .await
             .unwrap();
         assert!(event_count > 0);
+    }
+
+    #[tokio::test]
+    async fn team_primary_risk_events_do_not_collide_across_created_novels() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+
+        for index in 1..=2 {
+            let created = crate::product_runtime::create_novel(
+                &pool,
+                novelforge_core::api::CreateNovelRequest {
+                    title: format!("Ash Crown {index}"),
+                    target_reader: "Progression readers".to_owned(),
+                    long_term_promise: "A fallen heir rebuilds a flame empire.".to_owned(),
+                },
+            )
+            .await
+            .unwrap();
+
+            let result = persist_team_write_chapter_primary_command(
+                &pool,
+                &MockProvider,
+                "mock",
+                7_000,
+                SubmittedWriteChapterCommand {
+                    novel_id: Some(created.novel_id),
+                    idempotency_key: Some(format!("cross-novel-primary-{index}")),
+                    submissions: vec![crate::workflow::SubmittedSceneDraft {
+                        scene_id: None,
+                        text: "主角在试炼台前隐忍，未暴露火种。".to_owned(),
+                    }],
+                },
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(result.accepted_scene_count, 3);
+            assert_eq!(result.blocked_scene_count, 0);
+        }
     }
 
     #[tokio::test]

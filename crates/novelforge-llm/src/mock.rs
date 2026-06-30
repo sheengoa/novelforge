@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use crate::provider::{LlmCallStatus, LlmProvider, LlmRequest, LlmResponse, LlmUsage};
 
 const MOCK_THREE_SCENES: &str = include_str!("../fixtures/mock_three_scenes.json");
-const MOCK_CONTINUATION: &str = r#"{"continuation":"补写的试炼压力继续升级，林陈在众目睽睽之下压住袖中火脉，把每一次反击都伪装成最普通的基础拳路。他没有急着证明自己，只让对手一步步露出破绽。长老席上的冷眼越多，他越清楚这场胜负不能靠秘密取巧，必须靠能被所有人看见的忍耐、判断和代价。擂台边缘的碎石被灵压震成粉末，他的掌心也被反震撕开，可他仍然把最后一缕火意锁在经脉深处，只借外门功法的笨拙招式逼退强敌。直到试炼钟声再次响起，他才在嘲笑声中站稳，留下一个足够响亮却不暴露底牌的胜局。"}"#;
+const MOCK_CONTINUATION: &str = r#"{"continuation":"林辰没有立刻追击，只把断剑重新压低。雨水从剑脊滑过，把那一点暗金痕迹重新盖进锈色里。\n\n他知道自己刚才赢得太险，所以更不能让胜利显得轻松。台下弟子的惊呼还没散去，长老席的目光已经比寒气更冷。\n\n于是他先退半步，任由伤口继续流血，再用最普通的外门吐纳法稳住呼吸。这样的笨拙足够真实，也足够让旁人相信，他只是侥幸抓住了沈秋的破绽。"}"#;
 
 #[derive(Debug, Default, Clone)]
 pub struct MockProvider;

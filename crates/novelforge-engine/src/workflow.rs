@@ -80,7 +80,7 @@ pub fn build_demo_read_model() -> CurrentReadModel {
             target_words_max: 2700,
             status: SceneStatus::Drafted,
             draft: Some(
-                "Lin Chen bows under the jeers of outer disciples and hides the ember pulse in his sleeve."
+                "林辰还未走上试炼台，外门弟子的讥笑已经像雨水一样压下来。他把火种藏在袖中，没有向任何人解释。"
                     .to_owned(),
             ),
         },
@@ -109,7 +109,7 @@ pub fn build_demo_read_model() -> CurrentReadModel {
             target_words_max: 2600,
             status: SceneStatus::Planned,
             draft: Some(
-                "A coal-black page warms only when Lin Chen is alone beneath the broken altar."
+                "柴房旧墙后的黑页只在林辰独处时发热，像是在提醒他真正的答案还不能交给旁人。"
                     .to_owned(),
             ),
         },
@@ -367,7 +367,7 @@ pub fn build_chapter_draft(chapter_id: ChapterId, scenes: &[Scene]) -> ChapterDr
         .map(|scene| ChapterDraftSection {
             scene_id: scene.id,
             purpose: scene.purpose.clone(),
-            text: scene.draft.clone().unwrap_or_default(),
+            text: normalize_chapter_section(scene.draft.as_deref().unwrap_or_default()),
         })
         .collect();
     let chapter_text = sections
@@ -388,6 +388,55 @@ pub fn build_chapter_draft(chapter_id: ChapterId, scenes: &[Scene]) -> ChapterDr
         chapter_text,
         sections,
     }
+}
+
+fn normalize_chapter_section(text: &str) -> String {
+    let mut paragraphs = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for paragraph in split_into_readable_paragraphs(text) {
+        let paragraph = paragraph.trim();
+        if paragraph.is_empty() || is_ascii_prose_line(paragraph) {
+            continue;
+        }
+        if !seen.insert(paragraph.to_owned()) {
+            continue;
+        }
+        paragraphs.push(paragraph.to_owned());
+    }
+    paragraphs.join("\n\n")
+}
+
+fn split_into_readable_paragraphs(text: &str) -> Vec<String> {
+    let mut paragraphs = Vec::new();
+    for raw in text.lines() {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        if raw.chars().count() <= 420 {
+            paragraphs.push(raw.to_owned());
+            continue;
+        }
+
+        let mut current = String::new();
+        for character in raw.chars() {
+            current.push(character);
+            let char_count = current.chars().count();
+            let sentence_boundary = matches!(character, '。' | '！' | '？');
+            if sentence_boundary && char_count >= 180 {
+                paragraphs.push(current.trim().to_owned());
+                current.clear();
+            }
+        }
+        if !current.trim().is_empty() {
+            paragraphs.push(current.trim().to_owned());
+        }
+    }
+    paragraphs
+}
+
+fn is_ascii_prose_line(text: &str) -> bool {
+    text.chars().filter(|ch| ch.is_ascii_alphabetic()).count() >= 24
 }
 
 fn upsert_submitted_scene(
@@ -684,7 +733,8 @@ fn build_continuation_request(
         r#"Continue only {scene_key} for the current xuanhuan chapter.
 Return only compact JSON with this exact shape:
 {{"continuation":"..."}}
-Do not rewrite previous text. Do not include markdown.
+Do not rewrite previous text. Do not repeat existing paragraphs. Do not include markdown.
+Write Chinese prose only.
 Chapter target: {target_chars} Chinese characters.
 Current chapter characters: {actual_chars}.
 Minimum acceptable characters: {min_acceptable_chars}.
@@ -1216,7 +1266,7 @@ mod tests {
 
     #[test]
     fn submitted_generated_scene_uses_current_chapter_and_updates_chapter_text() {
-        let text = "A new chapter section joins the current chapter draft.".to_owned();
+        let text = "新的章节段落进入当前章草稿，主角仍然把火种藏在心底。".to_owned();
         let result = run_submitted_write_chapter(
             vec![SubmittedSceneDraft {
                 scene_id: None,
@@ -1262,15 +1312,54 @@ mod tests {
         assert!(read_model
             .chapter_draft
             .chapter_text
-            .contains("Lin Chen bows under the jeers"));
+            .contains("林辰还未走上试炼台"));
+        assert!(!read_model
+            .chapter_draft
+            .chapter_text
+            .contains("hidden ember secret"));
         assert!(read_model
             .chapter_draft
             .chapter_text
-            .contains("The elder announces the hidden ember secret"));
-        assert!(read_model
-            .chapter_draft
+            .contains("柴房旧墙后的黑页"));
+    }
+
+    #[test]
+    fn chapter_draft_normalizes_repeated_english_and_long_paragraphs() {
+        let chapter_id = fixed_demo_chapter_id();
+        let scene = Scene {
+            id: SceneId::new(),
+            novel_id: fixed_demo_novel_id(),
+            chapter_id,
+            plotline_id: fixed_demo_plotline_id(),
+            pov_character_id: None,
+            purpose: "测试正文规范化".to_owned(),
+            conflict_intensity: 6,
+            target_words_min: 1000,
+            target_words_max: 1200,
+            status: SceneStatus::Drafted,
+            draft: Some(format!(
+                "{}\n{}\n{}\nThe elder announces the hidden ember secret before the whole sect.",
+                "林辰停在试炼台边，先看见雨水从石阶缝里漫出来。".repeat(10),
+                "林辰停在试炼台边，先看见雨水从石阶缝里漫出来。".repeat(10),
+                "他没有急着拔剑，只听见台下嘲笑一层层压过来。".repeat(10)
+            )),
+        };
+
+        let draft = build_chapter_draft(chapter_id, &[scene]);
+
+        assert!(!draft.chapter_text.contains("hidden ember secret"));
+        assert_eq!(
+            draft
+                .chapter_text
+                .matches("林辰停在试炼台边")
+                .count(),
+            10
+        );
+        assert!(draft.chapter_text.contains("\n\n"));
+        assert!(draft
             .chapter_text
-            .contains("A coal-black page warms"));
+            .split("\n\n")
+            .all(|paragraph| paragraph.chars().count() <= 420));
     }
 
     #[test]
@@ -1389,7 +1478,7 @@ mod tests {
         let result = run_submitted_write_chapter(
             vec![SubmittedSceneDraft {
                 scene_id: Some(fixed_demo_scene_1_id()),
-                text: "Lin Chen hides the ember clue and wins through discipline.".to_owned(),
+                text: "林辰藏住火种线索，只靠训练和克制赢下小胜。".to_owned(),
             }],
             None,
         )
