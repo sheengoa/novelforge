@@ -92,6 +92,9 @@ pub fn check_chapters(chapters: &[ChapterInput], thresholds: QualityThresholds) 
 
     for left in 0..bodies.len() {
         for right in (left + 1)..bodies.len() {
+            if bodies[left].chars().count().min(bodies[right].chars().count()) < 500 {
+                continue;
+            }
             let similarity = prefix_similarity(&bodies[left], &bodies[right]);
             if similarity >= thresholds.duplicate_prefix_similarity {
                 findings.push(QualityFinding {
@@ -178,7 +181,7 @@ mod tests {
 
     #[test]
     fn detects_repeated_chapters() {
-        let repeated = "夜雨落在山门前，少年背着断剑登上石阶。\n\n他压住丹田里的火种，听见台下有人嘲笑。";
+        let repeated = "夜雨落在山门前，少年背着断剑登上石阶。\n\n他压住丹田里的火种，听见台下有人嘲笑。".repeat(20);
         let report = check_chapters(
             &[
                 ChapterInput {
@@ -200,6 +203,34 @@ mod tests {
         );
 
         assert!(report
+            .findings
+            .iter()
+            .any(|finding| finding.code == "chapter_similarity_too_high"));
+    }
+
+    #[test]
+    fn ignores_similarity_for_short_samples() {
+        let report = check_chapters(
+            &[
+                ChapterInput {
+                    title: "第 1 章".to_owned(),
+                    text: "夜雨落在山门前。".to_owned(),
+                },
+                ChapterInput {
+                    title: "第 2 章".to_owned(),
+                    text: "夜雨落在山门前。".to_owned(),
+                },
+            ],
+            QualityThresholds {
+                expected_chapters: Some(2),
+                min_chars: 1,
+                max_chars: 1_000,
+                max_paragraph_chars: 180,
+                duplicate_prefix_similarity: 0.92,
+            },
+        );
+
+        assert!(!report
             .findings
             .iter()
             .any(|finding| finding.code == "chapter_similarity_too_high"));
