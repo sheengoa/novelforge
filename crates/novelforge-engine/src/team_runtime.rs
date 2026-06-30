@@ -737,6 +737,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn team_primary_command_can_continue_created_novel_with_domain_events() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let created = crate::product_runtime::create_novel(
+            &pool,
+            novelforge_core::api::CreateNovelRequest {
+                title: "Ash Crown".to_owned(),
+                target_reader: "Progression readers".to_owned(),
+                long_term_promise: "A fallen heir rebuilds a flame empire.".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+
+        for key in ["created-primary-1", "created-primary-2"] {
+            persist_team_write_chapter_primary_command(
+                &pool,
+                &MockProvider,
+                "mock",
+                7_000,
+                SubmittedWriteChapterCommand {
+                    novel_id: Some(created.novel_id),
+                    idempotency_key: Some(key.to_owned()),
+                    submissions: vec![crate::workflow::SubmittedSceneDraft {
+                        scene_id: None,
+                        text: "主角在试炼台前隐忍，未暴露火种。".to_owned(),
+                    }],
+                },
+            )
+            .await
+            .unwrap();
+        }
+
+        let event_count = novelforge_store::EventStore::new(pool.clone())
+            .count_events(created.novel_id)
+            .await
+            .unwrap();
+        assert!(event_count > 0);
+    }
+
+    #[tokio::test]
     async fn team_primary_command_marks_job_failed_when_pipeline_errors() {
         let pool = novelforge_store::db::connect_memory().await.unwrap();
 

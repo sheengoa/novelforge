@@ -24,7 +24,7 @@ use crate::team::context::{PipelineState, StageName, TeamContext};
 use crate::team::orchestrator::StageController;
 use crate::team::router::{RoleRouter, RouterMode};
 use crate::workflow::{
-    build_provider_read_model, count_chinese_chapter_chars, run_write_chapter_with_target,
+    count_chinese_chapter_chars, hydrate_chapter_outputs, run_write_chapter_with_target,
     ProviderScenes,
 };
 
@@ -82,7 +82,7 @@ async fn run_write_chapter_inner(
         let provider_result =
             run_write_chapter_with_target(provider, request, target_chars).await?;
         let scenes = provider_result.scenes.clone();
-        let read_model = build_provider_read_model(&scenes, target_chars);
+        let read_model = build_team_read_model_from_provider_scenes(&ctx, &scenes, target_chars);
 
         {
             let mut controller = StageController::new(&mut ctx);
@@ -227,6 +227,89 @@ async fn run_write_chapter_inner(
         context: ctx,
         publish,
     })
+}
+
+fn build_team_read_model_from_provider_scenes(
+    ctx: &TeamContext,
+    scenes: &ProviderScenes,
+    target_chars: u32,
+) -> CurrentReadModel {
+    let target_chars = target_chars.clamp(7_000, 10_000);
+    let scene_texts = [&scenes.scene_1, &scenes.scene_2, &scenes.scene_3];
+    let scene_targets = [
+        (target_chars * 25 / 100, target_chars * 30 / 100),
+        (target_chars * 35 / 100, target_chars * 40 / 100),
+        (target_chars * 30 / 100, target_chars * 35 / 100),
+    ];
+    let mut read_model = CurrentReadModel {
+        novel: novelforge_core::models::Novel {
+            id: ctx.novel_id,
+            title: ctx.novel_title.clone(),
+            genre: novelforge_core::models::GenreId("xuanhuan".to_owned()),
+            status: novelforge_core::models::NovelStatus::Drafting,
+            created_at: time::OffsetDateTime::now_utc(),
+            updated_at: time::OffsetDateTime::now_utc(),
+        },
+        author_intent: ctx.author_intent.clone(),
+        current_focus: ctx.current_focus.clone(),
+        opening_pack: ctx.opening_pack.clone(),
+        plotlines: ctx.active_plotlines.clone(),
+        scenes: build_team_scenes(ctx, scene_texts, scene_targets),
+        chapter_draft: Default::default(),
+        chapter_length: Default::default(),
+        chapter_promise: ctx
+            .previous_promises
+            .last()
+            .cloned()
+            .unwrap_or_else(|| novelforge_core::models::ChapterPromise {
+                chapter_id: ctx.chapter_id,
+                opening_hook: String::new(),
+                reader_expectation: String::new(),
+                promised_payoff: Vec::new(),
+                delivered_payoff: Vec::new(),
+                new_reader_debt: Vec::new(),
+                ending_hook: String::new(),
+                next_chapter_pull: String::new(),
+            }),
+        latest_verdict: None,
+        latest_risk: None,
+    };
+    read_model.chapter_promise.chapter_id = ctx.chapter_id;
+
+    hydrate_chapter_outputs(read_model, target_chars)
+}
+
+fn build_team_scenes(
+    ctx: &TeamContext,
+    scene_texts: [&String; 3],
+    scene_targets: [(u32, u32); 3],
+) -> Vec<novelforge_core::models::Scene> {
+    let mut current_scenes = Vec::new();
+    let plotline_id = ctx
+        .active_plotlines
+        .first()
+        .map(|plotline| plotline.id)
+        .unwrap_or_default();
+
+    for (index, (text, (target_min, target_max))) in
+        scene_texts.into_iter().zip(scene_targets).enumerate()
+    {
+        current_scenes.push(novelforge_core::models::Scene {
+            id: novelforge_core::ids::SceneId::new(),
+            novel_id: ctx.novel_id,
+            chapter_id: ctx.chapter_id,
+            plotline_id,
+            pov_character_id: None,
+            purpose: format!("第 {} 场景：推进核心冲突", index + 1),
+            conflict_intensity: 6 + index as u8,
+            target_words_min: target_min,
+            target_words_max: target_max,
+            status: novelforge_core::models::SceneStatus::Drafted,
+            draft: Some((*text).clone()),
+        });
+    }
+
+    current_scenes
 }
 
 /// 运行写章 pipeline 并把 stage 历史持久化到 `workflow_events` /
