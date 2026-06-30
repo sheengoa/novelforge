@@ -116,7 +116,10 @@ pub fn render_revise_focus(revise_focus: &[ReviseFocus]) -> String {
         .map(|(idx, focus)| format!("  {}. [{}] {}", idx + 1, focus.category, focus.instruction))
         .collect::<Vec<_>>()
         .join("\n");
-    format!("返修焦点（只定向修改以下问题，不要整章重写）：\n{items}")
+    format!(
+        "返修焦点（只定向修改以下问题，不要整章重写）：\n\
+         质量返修守则：只补足缺口，保持原有场景顺序，不得新增多个主线事件；短章优先扩写动作、对话、环境压力、人物取舍和后果，不用总结跳时间。\n{items}"
+    )
 }
 
 /// Auditor 阶段上下文：draft、must_keep、must_avoid、taboo checks。
@@ -303,6 +306,22 @@ mod tests {
         assert!(rendered.contains("返修焦点"));
         assert!(rendered.contains("隐藏炼火秘密"));
         assert!(rendered.contains("不要整章重写"));
+    }
+
+    #[test]
+    fn revise_focus_gives_targeted_quality_repair_rules() {
+        let focus = vec![ReviseFocus {
+            category: "chapter_length_out_of_range".to_owned(),
+            instruction: "补足字数".to_owned(),
+            evidence: vec![],
+        }];
+
+        let rendered = render_revise_focus(&focus);
+
+        assert!(rendered.contains("不要整章重写"));
+        assert!(rendered.contains("只补足缺口"));
+        assert!(rendered.contains("不得新增多个主线事件"));
+        assert!(rendered.contains("保持原有场景顺序"));
     }
 
     #[test]
