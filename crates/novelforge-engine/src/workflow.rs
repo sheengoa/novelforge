@@ -610,15 +610,22 @@ fn parse_provider_scenes(text: &str) -> anyhow::Result<ProviderScenes> {
 
 fn parse_provider_continuation(text: &str) -> anyhow::Result<String> {
     let text = repair_structured_json(text);
-    let payload: serde_json::Value =
-        serde_json::from_str(&text).context("provider returned malformed continuation JSON")?;
-    payload
-        .get("continuation")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
-        .ok_or_else(|| anyhow!("provider payload missing non-empty continuation field"))
+    match serde_json::from_str::<serde_json::Value>(&text) {
+        Ok(payload) => payload
+            .get("continuation")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| anyhow!("provider payload missing non-empty continuation field")),
+        Err(_) => {
+            let continuation = text.trim();
+            if continuation.is_empty() {
+                bail!("provider returned malformed continuation JSON");
+            }
+            Ok(continuation.to_owned())
+        }
+    }
 }
 
 fn provider_scene_key_for_id(
@@ -1109,6 +1116,31 @@ mod tests {
         .expect_err("truncated continuation should be rejected");
 
         assert!(err.to_string().contains("truncated"));
+    }
+
+    #[tokio::test]
+    async fn write_chapter_accepts_plain_text_continuation_response() {
+        let continuation = "续".repeat(2_000);
+        let provider = ScriptedProvider::new(vec![
+            ok_response(format!(
+                r#"{{"scene_1":"{}","scene_2":"{}","scene_3":"{}"}}"#,
+                "玄".repeat(2_000),
+                "玄".repeat(100),
+                "玄".repeat(2_400)
+            )),
+            ok_response(continuation.clone()),
+        ]);
+
+        let result = run_write_chapter_with_target(
+            &provider,
+            LlmRequest::new("draft_scenes", "Draft three scenes."),
+            7_000,
+        )
+        .await
+        .expect("plain text continuation should be accepted");
+
+        assert!(result.scenes.scene_2.contains(&continuation));
+        assert_eq!(result.continuation_rounds_used, 1);
     }
 
     #[tokio::test]

@@ -4,6 +4,8 @@ use novelforge_llm::provider::LlmRequest;
 use serde::de::DeserializeOwned;
 use sqlx::SqlitePool;
 
+pub const LLM_TIMEOUT_MS_ENV: &str = "NOVELFORGE_LLM_TIMEOUT_MS";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AgentKind {
     Outliner,
@@ -50,13 +52,21 @@ pub async fn build_agent_request(
 ) -> Result<LlmRequest> {
     let route = novelforge_store::settings::load_provider_route(pool, agent_kind.as_str()).await?;
     let request = LlmRequest::new(operation, prompt)
-        .with_timeout_ms(30_000)
+        .with_timeout_ms(configured_timeout_ms(30_000))
         .with_max_retries(2);
 
     Ok(match route {
         Some(route) if !route.model.trim().is_empty() => request.with_model(route.model),
         _ => request,
     })
+}
+
+pub fn configured_timeout_ms(default_timeout_ms: u64) -> u64 {
+    std::env::var(LLM_TIMEOUT_MS_ENV)
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|value| (1_000..=600_000).contains(value))
+        .unwrap_or(default_timeout_ms)
 }
 
 pub struct AgentCallTelemetry<'a> {
@@ -158,6 +168,17 @@ mod tests {
         assert_eq!(request.model_override.as_deref(), Some("writer-model"));
         assert_eq!(request.timeout_ms, Some(30_000));
         assert_eq!(request.max_retries, 2);
+    }
+
+    #[test]
+    fn configured_timeout_ms_uses_env_override_and_ignores_invalid_values() {
+        std::env::set_var("NOVELFORGE_LLM_TIMEOUT_MS", "180000");
+        assert_eq!(configured_timeout_ms(30_000), 180_000);
+        std::env::set_var("NOVELFORGE_LLM_TIMEOUT_MS", "0");
+        assert_eq!(configured_timeout_ms(30_000), 30_000);
+        std::env::set_var("NOVELFORGE_LLM_TIMEOUT_MS", "not-a-number");
+        assert_eq!(configured_timeout_ms(30_000), 30_000);
+        std::env::remove_var("NOVELFORGE_LLM_TIMEOUT_MS");
     }
 
     #[tokio::test]

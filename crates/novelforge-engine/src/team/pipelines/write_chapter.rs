@@ -27,6 +27,7 @@ use crate::workflow::{
     count_chinese_chapter_chars, hydrate_chapter_outputs, run_write_chapter_with_target,
     ProviderScenes,
 };
+use crate::agent_runtime::configured_timeout_ms;
 
 /// 写章 pipeline 的最终产出。
 pub struct WriteChapterOutcome {
@@ -408,18 +409,38 @@ fn build_writer_request(
     ctx: &TeamContext,
     revise_focus: &[crate::team::artifacts::ReviseFocus],
 ) -> LlmRequest {
-    let mut prompt = String::from("Draft three xuanhuan progression scenes.");
     let outline = match ctx.artifact(StageName::Plan) {
         Some(StageArtifact::Outline(outline)) => Some(outline),
         _ => None,
     };
+    let target_chars = outline
+        .map(|outline| outline.chapter_target_chars)
+        .unwrap_or(7_000)
+        .clamp(7_000, 10_000);
+    let mut prompt = format!(
+        r#"Draft one xuanhuan progression chapter as exactly three continuous scenes.
+Return only compact JSON with exactly these string fields:
+{{"scene_1":"...","scene_2":"...","scene_3":"..."}}
+Do not include markdown, explanations, XML tags, or any text outside the JSON object.
+Chapter target: {target_chars} Chinese characters.
+Scene targets:
+- scene_1 setup: {}-{} Chinese characters
+- scene_2 escalation: {}-{} Chinese characters
+- scene_3 payoff: {}-{} Chinese characters"#,
+        target_chars * 25 / 100,
+        target_chars * 30 / 100,
+        target_chars * 35 / 100,
+        target_chars * 40 / 100,
+        target_chars * 30 / 100,
+        target_chars * 35 / 100,
+    );
     let writer_context = crate::team::prompts::render_writer_context(ctx, outline, revise_focus);
     if !writer_context.trim().is_empty() {
         prompt.push_str("\n\n");
         prompt.push_str(&writer_context);
     }
     LlmRequest::new("draft_scenes", prompt)
-        .with_timeout_ms(30_000)
+        .with_timeout_ms(configured_timeout_ms(30_000))
         .with_max_retries(2)
 }
 
@@ -889,6 +910,10 @@ mod tests {
 
         let request = build_writer_request(&ctx, &[]);
 
+        assert!(request.prompt.contains("Return only compact JSON"));
+        assert!(request.prompt.contains("\"scene_1\""));
+        assert!(request.prompt.contains("\"scene_2\""));
+        assert!(request.prompt.contains("\"scene_3\""));
         assert!(request.prompt.contains("公开羞辱开场"));
         assert!(request.prompt.contains("主角在试炼台前隐忍"));
     }
