@@ -1,0 +1,329 @@
+//! Prompt 渲染辅助。每个 Agent 只拿它需要的上下文，不直接拼接所有信息。
+
+use crate::team::artifacts::{AuditArtifact, ContinuityArtifact, OutlineArtifact, ReviseFocus};
+use crate::team::context::TeamContext;
+use crate::team::registry::AgentDefinition;
+
+/// 通用头：身份、职责、小说上下文与 JSON 输出约束。
+pub fn render_common_header(definition: &AgentDefinition, ctx: &TeamContext) -> String {
+    format!(
+        "你是 NovelForge 的 {display_name}。\n\
+         职责：{role_description}\n\n\
+         当前小说：《{novel_title}》\n\
+         当前章节：第 {chapter_idx} 章\n\
+         目标读者：{target_reader}\n\
+         长期承诺：{long_term_promise}\n\
+         必须保持：{must_keep}\n\
+         必须避免：{must_avoid}\n\n\
+         请只返回符合 {schema} 的 JSON，不要返回解释性前后缀。",
+        display_name = definition.display_name,
+        role_description = definition.role_description,
+        novel_title = ctx.novel_title,
+        chapter_idx = ctx.chapter_idx,
+        target_reader = ctx.author_intent.target_reader,
+        long_term_promise = ctx.author_intent.long_term_promise,
+        must_keep = join_or_none(&ctx.author_intent.must_keep),
+        must_avoid = join_or_none(&ctx.author_intent.must_avoid),
+        schema = definition.output_schema_name,
+    )
+}
+
+/// Outliner 阶段上下文：focus、opening pack、previous promises、active plotlines。
+pub fn render_outliner_context(ctx: &TeamContext) -> String {
+    let plotlines = ctx
+        .active_plotlines
+        .iter()
+        .map(|p| format!("- {}（{:?}，优先级 {}）", p.name, p.kind, p.priority))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "聚焦要点：\n{focus}\n\n核心冲突：{core_conflict}\n首章兑现：{first_payoff}\n\n活跃故事线：\n{plotlines}",
+        focus = bullet_or_none(&ctx.current_focus.focus_points),
+        core_conflict = ctx.opening_pack.core_conflict,
+        first_payoff = ctx.opening_pack.first_payoff,
+        plotlines = if plotlines.is_empty() {
+            "（无）".to_owned()
+        } else {
+            plotlines
+        },
+    )
+}
+
+/// Writer 阶段上下文：outline、用户草稿、revise focus、已知事实。
+pub fn render_writer_context(
+    ctx: &TeamContext,
+    outline: Option<&OutlineArtifact>,
+    revise_focus: &[ReviseFocus],
+) -> String {
+    let mut parts = Vec::new();
+
+    if let Some(outline) = outline {
+        let scenes = outline
+            .scene_allocations
+            .iter()
+            .map(|s| {
+                format!(
+                    "  场景 {}：{}（{}-{} 字）",
+                    s.scene_index + 1,
+                    s.purpose,
+                    s.target_chars_min,
+                    s.target_chars_max
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        parts.push(format!(
+            "章节大纲（{}，目标 {} 字）：\n{}",
+            outline.narrative_structure, outline.chapter_target_chars, scenes
+        ));
+    }
+
+    if !ctx.author_scene_drafts.is_empty() {
+        let drafts = ctx
+            .author_scene_drafts
+            .iter()
+            .enumerate()
+            .map(|(idx, draft)| format!("  草稿 {}：{}", idx + 1, draft.text))
+            .collect::<Vec<_>>()
+            .join("\n");
+        parts.push(format!(
+            "用户提交的场景草稿（请优先保留其意图）：\n{drafts}"
+        ));
+    }
+
+    if !revise_focus.is_empty() {
+        parts.push(render_revise_focus(revise_focus));
+    }
+
+    if !ctx.known_facts.is_empty() {
+        let facts = ctx
+            .known_facts
+            .iter()
+            .map(|fact| format!("  - {} = {}（来源：{}）", fact.key, fact.value, fact.source))
+            .collect::<Vec<_>>()
+            .join("\n");
+        parts.push(format!("已知事实：\n{facts}"));
+    }
+
+    parts.join("\n\n")
+}
+
+/// 返修焦点段落，要求 Writer 定向修改而非整章重写。
+pub fn render_revise_focus(revise_focus: &[ReviseFocus]) -> String {
+    let items = revise_focus
+        .iter()
+        .enumerate()
+        .map(|(idx, focus)| format!("  {}. [{}] {}", idx + 1, focus.category, focus.instruction))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("返修焦点（只定向修改以下问题，不要整章重写）：\n{items}")
+}
+
+/// Auditor 阶段上下文：draft、must_keep、must_avoid、taboo checks。
+pub fn render_auditor_context(ctx: &TeamContext, draft_text: &str) -> String {
+    format!(
+        "必须保持：{must_keep}\n必须避免：{must_avoid}\n禁忌检查：{taboo}\n\n章节正文：\n{draft}",
+        must_keep = join_or_none(&ctx.author_intent.must_keep),
+        must_avoid = join_or_none(&ctx.author_intent.must_avoid),
+        taboo = join_or_none(&ctx.opening_pack.taboo_checks),
+        draft = draft_text,
+    )
+}
+
+/// Continuity 阶段上下文：draft、previous promises、active plotlines。
+pub fn render_continuity_context(ctx: &TeamContext, draft_text: &str) -> String {
+    let promises = ctx
+        .previous_promises
+        .iter()
+        .flat_map(|promise| promise.promised_payoff.iter())
+        .map(|payoff| format!("  - {payoff}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let plotlines = ctx
+        .active_plotlines
+        .iter()
+        .map(|p| format!("  - {}（遗忘风险 {:?}）", p.name, p.reader_forget_risk))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "历史承诺：\n{promises}\n\n活跃故事线：\n{plotlines}\n\n章节正文：\n{draft}",
+        promises = if promises.is_empty() {
+            "（无）".to_owned()
+        } else {
+            promises
+        },
+        plotlines = if plotlines.is_empty() {
+            "（无）".to_owned()
+        } else {
+            plotlines
+        },
+        draft = draft_text,
+    )
+}
+
+/// Director 阶段上下文：audit、continuity、round、max_rounds。
+pub fn render_director_context(
+    audit: &AuditArtifact,
+    continuity: Option<&ContinuityArtifact>,
+    round: u8,
+    max_rounds: u8,
+) -> String {
+    format!(
+        "审校摘要：{audit_summary}（{audit_count} 条 finding）\n\
+         连续性摘要：{continuity_summary}\n\
+         当前轮次：{round} / 最大轮次：{max_rounds}",
+        audit_summary = audit.summary,
+        audit_count = audit.findings.len(),
+        continuity_summary = continuity
+            .map(|c| c.summary.as_str())
+            .unwrap_or("（未运行）"),
+        round = round,
+        max_rounds = max_rounds,
+    )
+}
+
+/// Polisher 阶段上下文：draft、tone preference、Director pass summary。
+pub fn render_polisher_context(ctx: &TeamContext, draft_text: &str, pass_summary: &str) -> String {
+    format!(
+        "文风偏好：{tone}\n质量门禁结论：{summary}\n\n待润色正文：\n{draft}",
+        tone = join_or_none(&ctx.author_intent.tone_preference),
+        summary = pass_summary,
+        draft = draft_text,
+    )
+}
+
+fn join_or_none(items: &[String]) -> String {
+    if items.is_empty() {
+        "（无）".to_owned()
+    } else {
+        items.join("；")
+    }
+}
+
+fn bullet_or_none(items: &[String]) -> String {
+    if items.is_empty() {
+        "（无）".to_owned()
+    } else {
+        items
+            .iter()
+            .map(|item| format!("- {item}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent_runtime::AgentKind;
+    use crate::team::artifacts::{OutlineArtifact, SceneAllocation};
+    use crate::team::context::{PipelineState, SubmittedSceneDraft, DEFAULT_MAX_ROUNDS};
+    use crate::team::registry::AgentRegistry;
+    use novelforge_core::ids::NovelId;
+    use novelforge_core::models::{AuthorIntent, CurrentFocus, OpeningPack};
+    use std::collections::BTreeMap;
+
+    fn ctx() -> TeamContext {
+        let novel_id = NovelId::new();
+        TeamContext {
+            novel_id,
+            job_id: None,
+            chapter_id: novelforge_core::ids::ChapterId::new(),
+            chapter_idx: 3,
+            novel_title: "炼火".to_owned(),
+            author_intent: AuthorIntent {
+                novel_id,
+                target_reader: "玄幻读者".to_owned(),
+                long_term_promise: "弱者逆袭".to_owned(),
+                must_keep: vec!["每次突破都有代价".to_owned()],
+                must_avoid: vec!["不得公开炼火秘密".to_owned()],
+                tone_preference: vec!["紧张".to_owned()],
+            },
+            current_focus: CurrentFocus {
+                novel_id,
+                chapter_start: 3,
+                chapter_end: 3,
+                focus_points: vec!["展示隐忍".to_owned()],
+                priority_plotlines: vec![],
+                temporary_constraints: vec![],
+            },
+            opening_pack: OpeningPack {
+                novel_id,
+                protagonist_hook: "最弱外门弟子".to_owned(),
+                core_conflict: "试炼抉择".to_owned(),
+                power_or_edge: None,
+                first_payoff: "小胜".to_owned(),
+                long_term_promise: "弱者逆袭".to_owned(),
+                taboo_checks: vec!["不得过早揭示秘密".to_owned()],
+            },
+            previous_promises: vec![],
+            active_plotlines: vec![],
+            known_facts: vec![],
+            author_scene_drafts: vec![],
+            round: 0,
+            max_rounds: DEFAULT_MAX_ROUNDS,
+            state: PipelineState::NotStarted,
+            stage_history: vec![],
+            artifacts: BTreeMap::new(),
+            blocked_reason: None,
+        }
+    }
+
+    #[test]
+    fn common_header_includes_role_and_schema() {
+        let registry = AgentRegistry::default();
+        let definition = registry.definition(AgentKind::Writer).unwrap();
+        let header = render_common_header(definition, &ctx());
+        assert!(header.contains("执笔"));
+        assert!(header.contains("DraftArtifact"));
+        assert!(header.contains("炼火"));
+        assert!(header.contains("不得公开炼火秘密"));
+    }
+
+    #[test]
+    fn writer_context_includes_revise_focus() {
+        let focus = vec![ReviseFocus {
+            category: "secret_leak".to_owned(),
+            instruction: "隐藏炼火秘密".to_owned(),
+            evidence: vec![],
+        }];
+        let rendered = render_writer_context(&ctx(), None, &focus);
+        assert!(rendered.contains("返修焦点"));
+        assert!(rendered.contains("隐藏炼火秘密"));
+        assert!(rendered.contains("不要整章重写"));
+    }
+
+    #[test]
+    fn writer_context_preserves_author_drafts() {
+        let mut ctx = ctx();
+        ctx.author_scene_drafts.push(SubmittedSceneDraft {
+            scene_id: None,
+            text: "主角在祠堂前隐忍".to_owned(),
+        });
+        let rendered = render_writer_context(&ctx, None, &[]);
+        assert!(rendered.contains("优先保留其意图"));
+        assert!(rendered.contains("主角在祠堂前隐忍"));
+    }
+
+    #[test]
+    fn writer_context_includes_outline_scenes() {
+        let outline = OutlineArtifact {
+            narrative_structure: "三幕".to_owned(),
+            chapter_target_chars: 7000,
+            conflict_intensity: 7,
+            scene_allocations: vec![SceneAllocation {
+                scene_index: 0,
+                purpose: "开场".to_owned(),
+                target_chars_min: 1800,
+                target_chars_max: 2200,
+                required_payoff: vec![],
+            }],
+            promises_to_make: vec![],
+            promises_to_payoff: vec![],
+            constraints: vec![],
+        };
+        let rendered = render_writer_context(&ctx(), Some(&outline), &[]);
+        assert!(rendered.contains("章节大纲"));
+        assert!(rendered.contains("开场"));
+    }
+}

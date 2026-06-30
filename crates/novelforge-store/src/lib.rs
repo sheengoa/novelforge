@@ -1,3 +1,4 @@
+pub mod chapters;
 pub mod db;
 pub mod drafts;
 pub mod event_store;
@@ -49,6 +50,34 @@ mod phase_2_schema_tests {
 
             assert!(exists, "missing table {table_name}");
         }
+    }
+
+    #[tokio::test]
+    async fn series_production_tables_exist_after_migration() {
+        let pool = crate::db::connect_memory().await.unwrap();
+
+        for table in ["chapters", "series_state"] {
+            let count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
+            )
+            .bind(table)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(count, 1, "missing table {table}");
+        }
+    }
+
+    #[tokio::test]
+    async fn chapters_unique_index_on_novel_and_index() {
+        use sqlx::Row;
+        let pool = crate::db::connect_memory().await.unwrap();
+        let rows = sqlx::query("PRAGMA index_list(chapters)")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        let has_unique = rows.iter().any(|row| row.get::<i64, _>("unique") == 1);
+        assert!(has_unique, "chapters must have a UNIQUE constraint");
     }
 
     #[tokio::test]

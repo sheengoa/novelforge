@@ -170,22 +170,21 @@ pub async fn write_chapter(
             if submissions.is_empty() {
                 bad_request("empty_scene_drafts")
             } else {
-                write_chapter_response(
-                    persist_submitted_write_chapter_command(
-                        &state.pool,
-                        SubmittedWriteChapterCommand {
-                            novel_id: request.novel_id,
-                            idempotency_key: request.idempotency_key,
-                            submissions,
-                        },
-                    )
-                    .await
-                    .map(|result| WorkflowResult {
-                        job_id: result.job_id,
-                        accepted_scene_count: result.accepted_scene_count,
-                        blocked_scene_count: result.blocked_scene_count,
-                    }),
-                )
+                let command = SubmittedWriteChapterCommand {
+                    novel_id: request.novel_id,
+                    idempotency_key: request.idempotency_key,
+                    submissions,
+                };
+                let outcome = if novelforge_engine::team_runtime::team_pipeline_enabled() {
+                    run_team_write_chapter_command(&state.pool, command).await
+                } else {
+                    persist_submitted_write_chapter_command(&state.pool, command).await
+                };
+                write_chapter_response(outcome.map(|result| WorkflowResult {
+                    job_id: result.job_id,
+                    accepted_scene_count: result.accepted_scene_count,
+                    blocked_scene_count: result.blocked_scene_count,
+                }))
             }
         }
         Err(JsonRejection::MissingJsonContentType(_)) => {
@@ -563,6 +562,47 @@ fn job_status_response(job: novelforge_store::job_queue::QueueJob) -> JobStatusR
         status: job.status,
         progress_step: job.progress_step,
         progress_percent: job.progress_percent,
+    }
+}
+
+/// Team pipeline 启用时的写章命令：选择 provider 后调用 engine 的 team 命令。
+async fn run_team_write_chapter_command(
+    pool: &SqlitePool,
+    command: SubmittedWriteChapterCommand,
+) -> anyhow::Result<novelforge_engine::workflow::SubmittedWorkflowResult> {
+    let settings = novelforge_store::settings::load_provider_settings(pool)
+        .await?
+        .unwrap_or_else(default_provider_settings);
+    let target_chars = configured_chapter_character_target(pool).await?;
+    let provider_kind = settings.provider_kind.clone();
+
+    match provider_kind.as_str() {
+        "mock" => {
+            novelforge_engine::team_runtime::persist_team_write_chapter_command(
+                pool,
+                &MockProvider,
+                &provider_kind,
+                target_chars,
+                command,
+            )
+            .await
+        }
+        "openai_compatible"
+        | "anthropic_messages"
+        | "gemini_generate_content"
+        | "ollama_chat"
+        | "azure_openai_chat_completions" => {
+            let provider = build_provider_from_settings(settings)?;
+            novelforge_engine::team_runtime::persist_team_write_chapter_command(
+                pool,
+                provider.as_ref(),
+                &provider_kind,
+                target_chars,
+                command,
+            )
+            .await
+        }
+        other => anyhow::bail!("unsupported provider kind: {other}"),
     }
 }
 

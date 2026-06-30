@@ -4,20 +4,41 @@ use novelforge_llm::provider::LlmRequest;
 use serde::de::DeserializeOwned;
 use sqlx::SqlitePool;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AgentKind {
+    Outliner,
     Writer,
     Auditor,
-    Reviewer,
+    Continuity,
+    Polisher,
+    Director,
+    Reviewer, // 兼容旧 route/telemetry，迁移完成后再评估删除
 }
 
 impl AgentKind {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Outliner => "outliner",
             Self::Writer => "writer",
             Self::Auditor => "auditor",
+            Self::Continuity => "continuity",
+            Self::Polisher => "polisher",
+            Self::Director => "director",
             Self::Reviewer => "reviewer",
         }
+    }
+
+    /// 所有角色，注册表和路由用于穷举遍历。
+    pub fn all() -> [AgentKind; 7] {
+        [
+            Self::Outliner,
+            Self::Writer,
+            Self::Auditor,
+            Self::Continuity,
+            Self::Polisher,
+            Self::Director,
+            Self::Reviewer,
+        ]
     }
 }
 
@@ -209,6 +230,18 @@ mod tests {
         assert_eq!(diagnostics.total_llm_calls, 1);
         assert_eq!(diagnostics.total_tokens, 30);
         assert_eq!(diagnostics.average_latency_ms, 123);
+    }
+
+    #[test]
+    fn agent_kind_as_str_is_stable_for_all_roles() {
+        assert_eq!(AgentKind::Outliner.as_str(), "outliner");
+        assert_eq!(AgentKind::Writer.as_str(), "writer");
+        assert_eq!(AgentKind::Auditor.as_str(), "auditor");
+        assert_eq!(AgentKind::Continuity.as_str(), "continuity");
+        assert_eq!(AgentKind::Polisher.as_str(), "polisher");
+        assert_eq!(AgentKind::Director.as_str(), "director");
+        assert_eq!(AgentKind::Reviewer.as_str(), "reviewer");
+        assert_eq!(AgentKind::all().len(), 7);
     }
 
     #[derive(Debug, Deserialize, PartialEq, Eq)]

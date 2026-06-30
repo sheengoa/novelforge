@@ -988,6 +988,7 @@ name = "novelforge-engine"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "novelforge-core",
  "novelforge-llm",
  "novelforge-store",
@@ -996,6 +997,7 @@ dependencies = [
  "sqlx",
  "time",
  "tokio",
+ "tracing",
  "uuid",
 ]
 

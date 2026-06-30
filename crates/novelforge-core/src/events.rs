@@ -72,4 +72,6 @@ pub enum WorkflowEventType {
     ProviderTextDelta,
     ProviderTextCompleted,
     ProviderTextFailed,
+    /// Agent Team 流水线阶段状态快照（plan/draft/verify/adjudicate/polish/publish）。
+    StageProgress,
 }

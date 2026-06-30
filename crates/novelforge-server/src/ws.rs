@@ -188,6 +188,7 @@ fn workflow_event_label(event_type: &WorkflowEventType) -> &'static str {
         WorkflowEventType::ProviderTextDelta => "provider_text_delta",
         WorkflowEventType::ProviderTextCompleted => "provider_text_completed",
         WorkflowEventType::ProviderTextFailed => "provider_text_failed",
+        WorkflowEventType::StageProgress => "stage_progress",
     }
 }
 
