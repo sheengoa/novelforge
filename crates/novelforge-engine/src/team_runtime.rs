@@ -3,7 +3,7 @@
 //! `NOVELFORGE_TEAM_PIPELINE` 支持三种模式：
 //! - off：server 走原 `persist_submitted_write_chapter_command`。
 //! - shadow：旧流程仍是用户可见结果来源，Agent Team 旁路补充 stage history 和 telemetry。
-//! - primary：Agent Team `PublishArtifact` 写回 `read_model_current`，成为用户可见写章结果来源。
+//! - primary：Agent Team `PublishArtifact` 写回 `read_model_current`，成为用户可见写章结果来源（默认）。
 
 use anyhow::{Context, Result};
 use novelforge_core::api::CurrentReadModel;
@@ -34,6 +34,7 @@ use crate::team::router::RouterMode;
 use crate::workflow::{build_demo_read_model, SubmittedWorkflowResult};
 
 /// 环境变量名：
+/// - 未设置：默认 `primary`。
 /// - `off` / `0` / `false`：关闭 Team pipeline。
 /// - `shadow` / `1` / `true` / `on` / `yes`：旧流程为主，Team pipeline 旁路记录。
 /// - `primary`：Team pipeline 成为用户可见写章结果来源。
@@ -63,7 +64,7 @@ pub fn team_pipeline_mode() -> TeamPipelineMode {
                 _ => TeamPipelineMode::Off,
             }
         })
-        .unwrap_or(TeamPipelineMode::Off)
+        .unwrap_or(TeamPipelineMode::Primary)
 }
 
 /// 兼容旧调用点：非 off 即启用。
@@ -471,8 +472,8 @@ mod tests {
         assert!(!team_pipeline_enabled());
         assert_eq!(team_pipeline_mode(), TeamPipelineMode::Off);
         std::env::remove_var(TEAM_PIPELINE_FLAG);
-        assert!(!team_pipeline_enabled());
-        assert_eq!(team_pipeline_mode(), TeamPipelineMode::Off);
+        assert!(team_pipeline_enabled());
+        assert_eq!(team_pipeline_mode(), TeamPipelineMode::Primary);
     }
 
     #[tokio::test]
