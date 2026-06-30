@@ -4,6 +4,7 @@ pub mod auditor;
 pub mod demo_runtime;
 pub mod fixtures;
 pub mod job_runner;
+pub mod manuscript_quality;
 pub mod observer;
 pub mod product_runtime;
 pub mod quality_report;
