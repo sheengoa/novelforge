@@ -3,7 +3,8 @@
 use anyhow::Result;
 use novelforge_core::{
     api::{validate_draft_text, SceneDraftResponse},
-    ids::{NovelId, SceneId},
+    events::{Actor, DomainEventType, EventEnvelope},
+    ids::{AggregateId, CorrelationId, EventId, NovelId, SceneId},
 };
 use sqlx::SqlitePool;
 use time::OffsetDateTime;
@@ -102,6 +103,16 @@ pub async fn save_scene_draft(
 
     tx.commit().await?;
 
+    record_scene_draft_revision_saved_event(
+        pool,
+        novel_id,
+        scene_id,
+        next_revision,
+        base_revision,
+        &draft_text,
+    )
+    .await?;
+
     Ok(SceneDraftResponse {
         scene_id,
         revision: next_revision,
@@ -109,10 +120,46 @@ pub async fn save_scene_draft(
     })
 }
 
+async fn record_scene_draft_revision_saved_event(
+    pool: &SqlitePool,
+    novel_id: NovelId,
+    scene_id: SceneId,
+    revision: u64,
+    base_revision: Option<u64>,
+    draft_text: &str,
+) -> Result<()> {
+    let event_store = crate::EventStore::new(pool.clone());
+    let aggregate_id = AggregateId(scene_id.0);
+    let expected_version = event_store.aggregate_version(aggregate_id).await?;
+    let next_version = expected_version + 1;
+    let event = EventEnvelope {
+        event_id: EventId::new(),
+        novel_id,
+        aggregate_id,
+        aggregate_version: next_version,
+        event_type: DomainEventType::SceneDraftRevisionSaved,
+        payload_schema_version: 1,
+        payload_json: serde_json::json!({
+            "scene_id": scene_id,
+            "revision": revision,
+            "base_revision": base_revision,
+            "draft_text": draft_text,
+            "source": "editor",
+        }),
+        actor: Actor::User,
+        causation_id: None,
+        correlation_id: CorrelationId::new(),
+        idempotency_key: format!("scene-draft:{}:revision-{}", scene_id.0, revision),
+        created_at: OffsetDateTime::now_utc(),
+    };
+    event_store.append(&event, expected_version).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use novelforge_core::{
+        events::DomainEventType,
         ids::{NovelId, SceneId},
         models::GenreId,
     };
@@ -200,5 +247,31 @@ mod tests {
             .unwrap();
 
         assert_eq!(loaded.draft_text, "first novel draft");
+    }
+
+    #[tokio::test]
+    async fn save_scene_draft_records_domain_event() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let novel_id = NovelId::new();
+        let scene_id = SceneId::new();
+
+        let saved = save_scene_draft(&pool, novel_id, scene_id, None, "first draft".to_owned())
+            .await
+            .unwrap();
+
+        let events = crate::EventStore::new(pool)
+            .load_all(novel_id)
+            .await
+            .unwrap();
+        let event = events
+            .iter()
+            .find(|event| event.event_type == DomainEventType::SceneDraftRevisionSaved)
+            .expect("scene draft save should record a domain event");
+
+        assert_eq!(event.aggregate_id.0, scene_id.0);
+        assert_eq!(event.aggregate_version, saved.revision);
+        assert_eq!(event.payload_json["scene_id"], scene_id.0.to_string());
+        assert_eq!(event.payload_json["revision"], saved.revision);
+        assert_eq!(event.payload_json["draft_text"], saved.draft_text);
     }
 }

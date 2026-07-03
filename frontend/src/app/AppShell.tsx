@@ -1,11 +1,14 @@
 import {
   BarChart3,
   BookOpenText,
+  BookOpen,
+  Moon,
   FilePenLine,
   LayoutDashboard,
   Plus,
   Settings,
   ShieldAlert,
+  Sun,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
@@ -25,6 +28,7 @@ type NavigationItem = {
 const navigationItems: NavigationItem[] = [
   { labelKey: "nav.dashboard", icon: LayoutDashboard, page: "dashboard" },
   { labelKey: "nav.plotLines", icon: BarChart3, page: "plot-lines" },
+  { labelKey: "nav.worldBible", icon: BookOpen, page: "world-bible" },
   { labelKey: "nav.editor", icon: FilePenLine, page: "editor" },
   { labelKey: "nav.review", icon: ShieldAlert, page: "review" },
   { labelKey: "nav.settings", icon: Settings, page: "settings" },
@@ -75,8 +79,12 @@ export function AppShell({ children }: AppShellProps) {
   const currentNovelId = useSessionStore((state) => state.currentNovelId);
   const currentNovelName = useSessionStore((state) => state.currentNovelName);
   const currentPage = useSessionStore((state) => state.currentPage);
+  const theme = useSessionStore((state) => state.theme);
+  const toasts = useSessionStore((state) => state.toasts);
   const setCurrentNovel = useSessionStore((state) => state.setCurrentNovel);
   const setCurrentPage = useSessionStore((state) => state.setCurrentPage);
+  const setTheme = useSessionStore((state) => state.setTheme);
+  const dismissToast = useSessionStore((state) => state.dismissToast);
   const [novels, setNovels] = useState<NovelSummary[]>([]);
   const [isLoadingNovels, setIsLoadingNovels] = useState(true);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -190,6 +198,7 @@ export function AppShell({ children }: AppShellProps) {
   const showNewNovelEntry = !isLoadingNovels && novels.length === 0;
   const currentNovelLabel = currentNovelName || t("app.noNovel");
   const languageLabel = t("language.next");
+  const nextTheme = theme === "dark" ? "light" : "dark";
 
   return (
     <div className="min-h-dvh bg-background text-foreground">
@@ -221,6 +230,19 @@ export function AppShell({ children }: AppShellProps) {
           ))}
         </nav>
         <div className="flex flex-col gap-3 border-t border-border p-4">
+          <button
+            type="button"
+            aria-label="切换主题"
+            title="切换主题"
+            onClick={() => setTheme(nextTheme)}
+            className="focus-ring flex h-11 w-11 items-center justify-center rounded-md border border-border bg-surface-raised text-muted-foreground transition hover:border-accent hover:text-foreground"
+          >
+            {theme === "dark" ? (
+              <Sun aria-hidden="true" className="h-5 w-5" />
+            ) : (
+              <Moon aria-hidden="true" className="h-5 w-5" />
+            )}
+          </button>
           <button
             type="button"
             aria-label={languageLabel}
@@ -266,7 +288,7 @@ export function AppShell({ children }: AppShellProps) {
             </button>
           ) : null}
         </div>
-        <nav aria-label={t("app.primary")} className="grid grid-cols-5 gap-2 px-4 pb-3">
+        <nav aria-label={t("app.primary")} className="grid grid-cols-6 gap-2 px-4 pb-3">
           {navigationItems.map((item) => (
             <div key={item.page} className="flex min-w-0 justify-center">
               <NavigationButton
@@ -359,6 +381,38 @@ export function AppShell({ children }: AppShellProps) {
               </button>
             </div>
           </form>
+        </div>
+      ) : null}
+
+      {toasts.length > 0 ? (
+        <div
+          aria-label="通知"
+          className="fixed right-4 top-4 z-50 grid w-[min(24rem,calc(100vw-2rem))] gap-3"
+        >
+          {toasts.map((toast) => (
+            <div
+              key={toast.id}
+              role="status"
+              className={clsx(
+                "rounded-md border bg-surface px-4 py-3 text-sm font-semibold shadow-panel",
+                toast.tone === "success" && "border-pass/30 text-pass",
+                toast.tone === "warning" && "border-risk/30 text-risk-foreground",
+                toast.tone === "error" && "border-blocker/30 text-blocker",
+              )}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <span>{toast.message}</span>
+                <button
+                  type="button"
+                  aria-label="关闭通知"
+                  onClick={() => dismissToast(toast.id)}
+                  className="focus-ring -mr-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:text-foreground"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+          ))}
         </div>
       ) : null}
     </div>

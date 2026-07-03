@@ -1,7 +1,7 @@
 use anyhow::Result;
 use novelforge_core::{
-    events::WorkflowEventType,
-    ids::{CandidateArtifactId, JobId, NovelId},
+    events::{Actor, DomainEventType, EventEnvelope, WorkflowEventType},
+    ids::{AggregateId, CandidateArtifactId, CorrelationId, EventId, JobId, NovelId},
 };
 use serde_json::Value;
 use sqlx::SqlitePool;
@@ -35,7 +35,7 @@ pub async fn create_job_if_absent(
 ) -> Result<()> {
     let now = now_nanos();
 
-    sqlx::query(
+    let result = sqlx::query(
         r#"
         INSERT OR IGNORE INTO jobs (job_id, novel_id, status, payload_json, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?)
@@ -50,11 +50,15 @@ pub async fn create_job_if_absent(
     .execute(pool)
     .await?;
 
+    if result.rows_affected() > 0 {
+        record_workflow_job_created_event(pool, job_id, novel_id, status, payload).await?;
+    }
+
     Ok(())
 }
 
 pub async fn update_job_status(pool: &SqlitePool, job_id: JobId, status: JobStatus) -> Result<()> {
-    sqlx::query(
+    let result = sqlx::query(
         r#"
         UPDATE jobs
         SET status = ?, updated_at = ?
@@ -67,6 +71,13 @@ pub async fn update_job_status(pool: &SqlitePool, job_id: JobId, status: JobStat
     .execute(pool)
     .await?;
 
+    if result.rows_affected() > 0 {
+        if let Some((novel_id, payload)) = load_job_event_context(pool, job_id).await? {
+            record_workflow_job_status_updated_event(pool, job_id, novel_id, status, &payload)
+                .await?;
+        }
+    }
+
     Ok(())
 }
 
@@ -76,7 +87,7 @@ pub async fn update_job_status_and_payload(
     status: JobStatus,
     payload: &Value,
 ) -> Result<()> {
-    sqlx::query(
+    let result = sqlx::query(
         r#"
         UPDATE jobs
         SET status = ?, payload_json = ?, updated_at = ?
@@ -89,6 +100,13 @@ pub async fn update_job_status_and_payload(
     .bind(job_id.0.to_string())
     .execute(pool)
     .await?;
+
+    if result.rows_affected() > 0 {
+        if let Some((novel_id, _)) = load_job_event_context(pool, job_id).await? {
+            record_workflow_job_status_updated_event(pool, job_id, novel_id, status, payload)
+                .await?;
+        }
+    }
 
     Ok(())
 }
@@ -118,7 +136,7 @@ pub async fn save_candidate_artifact_if_absent(
 ) -> Result<()> {
     let now = now_nanos();
 
-    sqlx::query(
+    let result = sqlx::query(
         r#"
         INSERT OR IGNORE INTO candidate_artifacts (
             candidate_artifact_id,
@@ -145,6 +163,19 @@ pub async fn save_candidate_artifact_if_absent(
     .execute(pool)
     .await?;
 
+    if result.rows_affected() > 0 {
+        record_candidate_artifact_saved_event(
+            pool,
+            candidate_artifact_id,
+            novel_id,
+            job_id,
+            artifact_type,
+            payload,
+            status,
+        )
+        .await?;
+    }
+
     Ok(())
 }
 
@@ -161,7 +192,7 @@ pub async fn record_workflow_event_if_absent(
         .unwrap_or("unknown")
         .to_owned();
 
-    sqlx::query(
+    let result = sqlx::query(
         r#"
         INSERT OR IGNORE INTO workflow_events (
             workflow_event_id,
@@ -177,11 +208,23 @@ pub async fn record_workflow_event_if_absent(
     .bind(workflow_event_id)
     .bind(novel_id.0.to_string())
     .bind(job_id.0.to_string())
-    .bind(event_type)
+    .bind(&event_type)
     .bind(serde_json::to_string(payload)?)
     .bind(now_nanos())
     .execute(pool)
     .await?;
+
+    if result.rows_affected() > 0 {
+        record_workflow_event_recorded_event(
+            pool,
+            workflow_event_id,
+            novel_id,
+            job_id,
+            &event_type,
+            payload,
+        )
+        .await?;
+    }
 
     Ok(())
 }
@@ -324,9 +367,185 @@ fn now_nanos() -> String {
     OffsetDateTime::now_utc().unix_timestamp_nanos().to_string()
 }
 
+async fn load_job_event_context(
+    pool: &SqlitePool,
+    job_id: JobId,
+) -> Result<Option<(NovelId, Value)>> {
+    let row = sqlx::query_as::<_, (String, Option<String>)>(
+        r#"
+        SELECT novel_id, payload_json
+        FROM jobs
+        WHERE job_id = ?
+        "#,
+    )
+    .bind(job_id.0.to_string())
+    .fetch_optional(pool)
+    .await?;
+
+    row.map(|(novel_id, payload_json)| {
+        Ok((
+            NovelId(uuid::Uuid::parse_str(&novel_id)?),
+            payload_json
+                .map(|raw| serde_json::from_str(&raw))
+                .transpose()?
+                .unwrap_or(Value::Null),
+        ))
+    })
+    .transpose()
+}
+
+async fn record_workflow_job_created_event(
+    pool: &SqlitePool,
+    job_id: JobId,
+    novel_id: NovelId,
+    status: JobStatus,
+    payload: &Value,
+) -> Result<()> {
+    record_workflow_job_event(
+        pool,
+        job_id,
+        novel_id,
+        DomainEventType::WorkflowJobCreated,
+        serde_json::json!({
+            "job_id": job_id,
+            "status": status.as_str(),
+            "payload": payload,
+        }),
+        "workflow-job-created",
+    )
+    .await
+}
+
+async fn record_workflow_job_status_updated_event(
+    pool: &SqlitePool,
+    job_id: JobId,
+    novel_id: NovelId,
+    status: JobStatus,
+    payload: &Value,
+) -> Result<()> {
+    record_workflow_job_event(
+        pool,
+        job_id,
+        novel_id,
+        DomainEventType::WorkflowJobStatusUpdated,
+        serde_json::json!({
+            "job_id": job_id,
+            "status": status.as_str(),
+            "payload": payload,
+        }),
+        "workflow-job-status-updated",
+    )
+    .await
+}
+
+async fn record_workflow_job_event(
+    pool: &SqlitePool,
+    job_id: JobId,
+    novel_id: NovelId,
+    event_type: DomainEventType,
+    payload_json: Value,
+    idempotency_prefix: &str,
+) -> Result<()> {
+    let aggregate_id = AggregateId(job_id.0);
+    let event_store = crate::EventStore::new(pool.clone());
+    let expected_version = event_store.aggregate_version(aggregate_id).await?;
+    let next_version = expected_version + 1;
+    let event = EventEnvelope {
+        event_id: EventId::new(),
+        novel_id,
+        aggregate_id,
+        aggregate_version: next_version,
+        event_type,
+        payload_schema_version: 1,
+        payload_json,
+        actor: Actor::System,
+        causation_id: None,
+        correlation_id: CorrelationId::new(),
+        idempotency_key: format!("{idempotency_prefix}:{}:event-v{}", job_id.0, next_version),
+        created_at: OffsetDateTime::now_utc(),
+    };
+    event_store.append(&event, expected_version).await
+}
+
+async fn record_candidate_artifact_saved_event(
+    pool: &SqlitePool,
+    candidate_artifact_id: CandidateArtifactId,
+    novel_id: NovelId,
+    job_id: JobId,
+    artifact_type: &str,
+    payload: &Value,
+    status: &str,
+) -> Result<()> {
+    let aggregate_id = AggregateId(candidate_artifact_id.0);
+    let event_store = crate::EventStore::new(pool.clone());
+    let expected_version = event_store.aggregate_version(aggregate_id).await?;
+    let next_version = expected_version + 1;
+    let event = EventEnvelope {
+        event_id: EventId::new(),
+        novel_id,
+        aggregate_id,
+        aggregate_version: next_version,
+        event_type: DomainEventType::CandidateArtifactSaved,
+        payload_schema_version: 1,
+        payload_json: serde_json::json!({
+            "candidate_artifact_id": candidate_artifact_id,
+            "job_id": job_id,
+            "artifact_type": artifact_type,
+            "status": status,
+            "payload": payload,
+        }),
+        actor: Actor::System,
+        causation_id: None,
+        correlation_id: CorrelationId::new(),
+        idempotency_key: format!(
+            "candidate-artifact-saved:{}:event-v{}",
+            candidate_artifact_id.0, next_version
+        ),
+        created_at: OffsetDateTime::now_utc(),
+    };
+    event_store.append(&event, expected_version).await
+}
+
+async fn record_workflow_event_recorded_event(
+    pool: &SqlitePool,
+    workflow_event_id: &str,
+    novel_id: NovelId,
+    job_id: JobId,
+    event_type: &str,
+    payload: &Value,
+) -> Result<()> {
+    let aggregate_id = AggregateId(job_id.0);
+    let event_store = crate::EventStore::new(pool.clone());
+    let expected_version = event_store.aggregate_version(aggregate_id).await?;
+    let next_version = expected_version + 1;
+    let event = EventEnvelope {
+        event_id: EventId::new(),
+        novel_id,
+        aggregate_id,
+        aggregate_version: next_version,
+        event_type: DomainEventType::WorkflowEventRecorded,
+        payload_schema_version: 1,
+        payload_json: serde_json::json!({
+            "workflow_event_id": workflow_event_id,
+            "job_id": job_id,
+            "event_type": event_type,
+            "payload": payload,
+        }),
+        actor: Actor::System,
+        causation_id: None,
+        correlation_id: CorrelationId::new(),
+        idempotency_key: format!(
+            "workflow-event-recorded:{workflow_event_id}:event-v{next_version}"
+        ),
+        created_at: OffsetDateTime::now_utc(),
+    };
+    event_store.append(&event, expected_version).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use novelforge_core::events::DomainEventType;
     use novelforge_core::ids::{JobId, NovelId};
     use uuid::Uuid;
 
@@ -401,6 +620,154 @@ mod tests {
             load_job_status(&pool, job_id).await.unwrap().as_deref(),
             Some("completed")
         );
+    }
+
+    #[tokio::test]
+    async fn workflow_job_create_and_status_update_record_domain_events() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let novel_id = NovelId(Uuid::now_v7());
+        let job_id = JobId(Uuid::now_v7());
+
+        create_job_if_absent(
+            &pool,
+            job_id,
+            novel_id,
+            JobStatus::Running,
+            &serde_json::json!({ "workflow": "agent_team_primary_write_chapter" }),
+        )
+        .await
+        .unwrap();
+        update_job_status(&pool, job_id, JobStatus::Completed)
+            .await
+            .unwrap();
+
+        let events = crate::EventStore::new(pool)
+            .load_all(novel_id)
+            .await
+            .unwrap();
+
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].event_type, DomainEventType::WorkflowJobCreated);
+        assert_eq!(events[0].aggregate_id.0, job_id.0);
+        assert_eq!(events[0].aggregate_version, 1);
+        assert_eq!(events[0].payload_json["status"], "running");
+        assert_eq!(
+            events[0].payload_json["payload"]["workflow"],
+            "agent_team_primary_write_chapter"
+        );
+        assert_eq!(
+            events[1].event_type,
+            DomainEventType::WorkflowJobStatusUpdated
+        );
+        assert_eq!(events[1].aggregate_id.0, job_id.0);
+        assert_eq!(events[1].aggregate_version, 2);
+        assert_eq!(events[1].payload_json["status"], "completed");
+    }
+
+    #[tokio::test]
+    async fn candidate_artifact_save_records_domain_event_once() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let novel_id = NovelId(Uuid::now_v7());
+        let job_id = JobId(Uuid::now_v7());
+        let artifact_id = CandidateArtifactId(Uuid::now_v7());
+
+        save_candidate_artifact_if_absent(
+            &pool,
+            artifact_id,
+            novel_id,
+            job_id,
+            "SceneDraft",
+            &serde_json::json!({ "scene_id": "scene-1", "draft": "first" }),
+            "accepted",
+        )
+        .await
+        .unwrap();
+        save_candidate_artifact_if_absent(
+            &pool,
+            artifact_id,
+            novel_id,
+            job_id,
+            "SceneDraft",
+            &serde_json::json!({ "scene_id": "scene-1", "draft": "duplicate" }),
+            "rejected",
+        )
+        .await
+        .unwrap();
+
+        let events = crate::EventStore::new(pool)
+            .load_all(novel_id)
+            .await
+            .unwrap();
+
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0].event_type,
+            DomainEventType::CandidateArtifactSaved
+        );
+        assert_eq!(events[0].aggregate_id.0, artifact_id.0);
+        assert_eq!(events[0].aggregate_version, 1);
+        assert_eq!(events[0].payload_json["job_id"], job_id.0.to_string());
+        assert_eq!(events[0].payload_json["artifact_type"], "SceneDraft");
+        assert_eq!(events[0].payload_json["status"], "accepted");
+        assert_eq!(events[0].payload_json["payload"]["draft"], "first");
+    }
+
+    #[tokio::test]
+    async fn workflow_event_insert_records_domain_event_once() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let novel_id = NovelId(Uuid::now_v7());
+        let job_id = JobId(Uuid::now_v7());
+
+        record_workflow_event_if_absent(
+            &pool,
+            "workflow-event-1",
+            novel_id,
+            job_id,
+            WorkflowEventType::JobStarted,
+            &serde_json::json!({ "step": "started" }),
+        )
+        .await
+        .unwrap();
+        record_workflow_event_if_absent(
+            &pool,
+            "workflow-event-1",
+            novel_id,
+            job_id,
+            WorkflowEventType::JobCompleted,
+            &serde_json::json!({ "step": "duplicate" }),
+        )
+        .await
+        .unwrap();
+
+        let workflow_event_count: i64 = sqlx::query_scalar(
+            r#"
+            SELECT COUNT(*)
+            FROM workflow_events
+            WHERE workflow_event_id = ?
+            "#,
+        )
+        .bind("workflow-event-1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let events = crate::EventStore::new(pool)
+            .load_all(novel_id)
+            .await
+            .unwrap();
+
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].event_type, DomainEventType::WorkflowEventRecorded);
+        assert_eq!(events[0].aggregate_id.0, job_id.0);
+        assert_eq!(events[0].aggregate_version, 1);
+        assert_eq!(
+            events[0].payload_json["workflow_event_id"],
+            "workflow-event-1"
+        );
+        assert_eq!(events[0].payload_json["job_id"], job_id.0.to_string());
+        assert_eq!(events[0].payload_json["event_type"], "job_started");
+        assert_eq!(events[0].payload_json["payload"]["step"], "started");
+        assert_eq!(workflow_event_count, 1);
     }
 
     #[tokio::test]

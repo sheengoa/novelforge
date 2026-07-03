@@ -11,3 +11,7 @@ novelforge-store = { path = "../novelforge-store" }
 serde_json.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+novelforge-core = { path = "../novelforge-core" }
+uuid.workspace = true

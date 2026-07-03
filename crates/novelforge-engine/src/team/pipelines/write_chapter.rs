@@ -43,7 +43,7 @@ pub async fn run_write_chapter(
     target_chars: u32,
     mode: RouterMode,
 ) -> Result<WriteChapterOutcome> {
-    run_write_chapter_inner(None, provider, ctx, target_chars, mode).await
+    run_write_chapter_inner(None, provider, ctx, target_chars, mode, None).await
 }
 
 /// 运行完整写章 pipeline，Verify / Adjudicate 经 [`AgentBackend`] 真正调用 LLM
@@ -54,9 +54,11 @@ async fn run_write_chapter_inner(
     mut ctx: TeamContext,
     target_chars: u32,
     mode: RouterMode,
+    cancellation_pool: Option<&sqlx::SqlitePool>,
 ) -> Result<WriteChapterOutcome> {
     let router = RoleRouter::default();
 
+    ensure_workflow_job_still_running(cancellation_pool, ctx.job_id).await?;
     // ---- Plan：确定性大纲（第一阶段）----
     {
         let mut controller = StageController::new(&mut ctx);
@@ -66,6 +68,7 @@ async fn run_write_chapter_inner(
             Ok(Some(StageArtifact::Outline(build_outline(ctx, target))))
         })?;
     }
+    ensure_workflow_job_still_running(cancellation_pool, ctx.job_id).await?;
 
     let mut last_read_model: Option<CurrentReadModel>;
     let mut director_artifact: Option<DirectorArtifact> = None;
@@ -83,6 +86,7 @@ async fn run_write_chapter_inner(
         let request = build_writer_request(&ctx, &revise_focus);
         let provider_result =
             run_write_chapter_with_target(provider, request, target_chars).await?;
+        ensure_workflow_job_still_running(cancellation_pool, ctx.job_id).await?;
         let scenes = provider_result.scenes.clone();
         let read_model = build_team_read_model_from_provider_scenes(&ctx, &scenes, target_chars);
 
@@ -98,6 +102,7 @@ async fn run_write_chapter_inner(
                 Ok(Some(StageArtifact::Draft(draft_artifact)))
             })?;
         }
+        ensure_workflow_job_still_running(cancellation_pool, ctx.job_id).await?;
 
         let draft_text = read_model.chapter_draft.chapter_text.clone();
 
@@ -134,6 +139,7 @@ async fn run_write_chapter_inner(
                 controller.skip_stage(StageName::Verify, round);
             }
         }
+        ensure_workflow_job_still_running(cancellation_pool, ctx.job_id).await?;
         let _ = draft_text;
 
         // ---- Adjudicate：Director 质量门禁（硬规则优先，软判断可调 LLM）----
@@ -160,6 +166,7 @@ async fn run_write_chapter_inner(
                 Ok(Some(StageArtifact::Director(director_clone)))
             })?;
         }
+        ensure_workflow_job_still_running(cancellation_pool, ctx.job_id).await?;
 
         last_read_model = Some(read_model);
         director_artifact = Some(director.clone());
@@ -180,12 +187,14 @@ async fn run_write_chapter_inner(
     // ---- Polish：仅在 Pass 后运行，可被成本保护模式跳过 ----
     let passed = matches!(director.decision, DirectorDecision::Pass);
     let polish_required = router.route_polisher(passed, mode).required;
+    let mut polish_artifact: Option<PolishArtifact> = None;
     {
         let round = ctx.round;
         let mut controller = StageController::new(&mut ctx);
         if polish_required {
             controller.set_state(PipelineState::Polishing);
             let polish = build_polish(&read_model, &director);
+            polish_artifact = Some(polish.clone());
             controller.run_stage(StageName::Polish, round, |_| {
                 Ok(Some(StageArtifact::Polish(polish)))
             })?;
@@ -193,8 +202,12 @@ async fn run_write_chapter_inner(
             controller.skip_stage(StageName::Polish, round);
         }
     }
+    ensure_workflow_job_still_running(cancellation_pool, ctx.job_id).await?;
 
     // ---- Publish：映射回 CurrentReadModel ----
+    if let Some(polish) = polish_artifact.as_ref() {
+        apply_polish_to_read_model(&mut read_model, polish);
+    }
     let final_verdict = director.decision.to_final_verdict();
     apply_director_to_read_model(&mut read_model, &director);
 
@@ -226,6 +239,7 @@ async fn run_write_chapter_inner(
             Ok(Some(StageArtifact::Publish(Box::new(publish_clone))))
         })?;
     }
+    ensure_workflow_job_still_running(cancellation_pool, ctx.job_id).await?;
 
     Ok(WriteChapterOutcome {
         context: ctx,
@@ -261,11 +275,8 @@ fn build_team_read_model_from_provider_scenes(
         scenes: build_team_scenes(ctx, scene_texts, scene_targets),
         chapter_draft: Default::default(),
         chapter_length: Default::default(),
-        chapter_promise: ctx
-            .previous_promises
-            .last()
-            .cloned()
-            .unwrap_or_else(|| novelforge_core::models::ChapterPromise {
+        chapter_promise: ctx.previous_promises.last().cloned().unwrap_or_else(|| {
+            novelforge_core::models::ChapterPromise {
                 chapter_id: ctx.chapter_id,
                 opening_hook: String::new(),
                 reader_expectation: String::new(),
@@ -274,7 +285,8 @@ fn build_team_read_model_from_provider_scenes(
                 new_reader_debt: Vec::new(),
                 ending_hook: String::new(),
                 next_chapter_pull: String::new(),
-            }),
+            }
+        }),
         latest_verdict: None,
         latest_risk: None,
     };
@@ -329,19 +341,88 @@ pub async fn run_write_chapter_persisted(
     target_chars: u32,
     mode: RouterMode,
 ) -> Result<WriteChapterOutcome> {
+    run_write_chapter_persisted_with_cancellation(
+        pool,
+        provider,
+        provider_kind,
+        ctx,
+        target_chars,
+        mode,
+        Some(pool),
+    )
+    .await
+}
+
+pub async fn run_write_chapter_persisted_shadow(
+    pool: &sqlx::SqlitePool,
+    provider: &dyn LlmProvider,
+    provider_kind: &str,
+    ctx: TeamContext,
+    target_chars: u32,
+    mode: RouterMode,
+) -> Result<WriteChapterOutcome> {
+    run_write_chapter_persisted_with_cancellation(
+        pool,
+        provider,
+        provider_kind,
+        ctx,
+        target_chars,
+        mode,
+        None,
+    )
+    .await
+}
+
+async fn run_write_chapter_persisted_with_cancellation(
+    pool: &sqlx::SqlitePool,
+    provider: &dyn LlmProvider,
+    provider_kind: &str,
+    ctx: TeamContext,
+    target_chars: u32,
+    mode: RouterMode,
+    cancellation_pool: Option<&sqlx::SqlitePool>,
+) -> Result<WriteChapterOutcome> {
     let novel_id = ctx.novel_id;
     let outcome = if provider_kind.eq_ignore_ascii_case("mock") {
-        run_write_chapter_inner(None, provider, ctx, target_chars, mode).await?
+        run_write_chapter_inner(None, provider, ctx, target_chars, mode, cancellation_pool).await?
     } else {
         let backend = AgentBackend {
             pool,
             provider_kind,
             novel_id: Some(novel_id),
         };
-        run_write_chapter_inner(Some(&backend), provider, ctx, target_chars, mode).await?
+        run_write_chapter_inner(
+            Some(&backend),
+            provider,
+            ctx,
+            target_chars,
+            mode,
+            cancellation_pool,
+        )
+        .await?
     };
     crate::team::persistence::persist_context(pool, &outcome.context).await?;
     Ok(outcome)
+}
+
+async fn ensure_workflow_job_still_running(
+    pool: Option<&sqlx::SqlitePool>,
+    job_id: Option<novelforge_core::ids::JobId>,
+) -> Result<()> {
+    let Some(pool) = pool else {
+        return Ok(());
+    };
+    let Some(job_id) = job_id else {
+        return Ok(());
+    };
+    let Some(status) = novelforge_store::jobs::load_job_status(pool, job_id).await? else {
+        return Ok(());
+    };
+    if status == "running" {
+        return Ok(());
+    }
+
+    anyhow::bail!("write_chapter_cancelled: workflow job is {status}");
 }
 
 /// 从现有 `CurrentReadModel` 与用户提交草稿构建 `TeamContext`。
@@ -529,7 +610,11 @@ fn append_quality_findings(audit: &mut AuditArtifact, read_model: &CurrentReadMo
         .map(|scene| scene.id)
         .unwrap_or_else(SceneId::new);
 
-    for finding in report.findings.into_iter().filter(|finding| finding.blocking) {
+    for finding in report
+        .findings
+        .into_iter()
+        .filter(|finding| finding.blocking)
+    {
         audit.findings.push(AuditFinding {
             id: format!("quality:{}", finding.code),
             severity: AuditSeverity::Fatal,
@@ -553,9 +638,7 @@ fn quality_suggested_action(code: &str) -> String {
         }
         "english_sequences" => "删除英文残留，改成自然中文叙述。".to_owned(),
         "long_paragraphs" => "拆分超长段落，保持段落层次清晰。".to_owned(),
-        "chapter_similarity_too_high" => {
-            "删除跨章复读内容，承接上一章结尾推进新情节。".to_owned()
-        }
+        "chapter_similarity_too_high" => "删除跨章复读内容，承接上一章结尾推进新情节。".to_owned(),
         _ => "修复稿件质量门禁指出的问题。".to_owned(),
     }
 }
@@ -606,13 +689,110 @@ fn run_continuity(ctx: &TeamContext, _read_model: &CurrentReadModel) -> Continui
     }
 }
 
-/// Polisher：第一阶段直接返回原正文，不掩盖问题。
+/// Polisher：只做不改变剧情事实的机械整理，避免掩盖质量门禁问题。
 fn build_polish(read_model: &CurrentReadModel, _director: &DirectorArtifact) -> PolishArtifact {
+    let original = &read_model.chapter_draft.chapter_text;
+    let final_text = polish_chinese_text(original);
+    let mut changes_summary = Vec::new();
+    if final_text != *original {
+        changes_summary.push("整理中文标点和多余空格，保持剧情与信息不变。".to_owned());
+    } else {
+        changes_summary.push("正文已符合基础标点和空格规范，未做剧情改写。".to_owned());
+    }
+
     PolishArtifact {
-        final_text: read_model.chapter_draft.chapter_text.clone(),
-        changes_summary: vec!["第一阶段润色为占位实现，未改动正文。".to_owned()],
+        final_text,
+        changes_summary,
         preserved_payoffs: read_model.chapter_promise.delivered_payoff.clone(),
     }
+}
+
+fn polish_chinese_text(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut last_was_space = false;
+
+    for ch in text.chars() {
+        let mapped = match ch {
+            ',' => '，',
+            '.' => '。',
+            ';' => '；',
+            '?' => '？',
+            '!' => '！',
+            _ => ch,
+        };
+
+        if mapped.is_whitespace() && mapped != '\n' {
+            if !last_was_space {
+                output.push(' ');
+                last_was_space = true;
+            }
+        } else {
+            output.push(mapped);
+            last_was_space = false;
+        }
+    }
+
+    for punctuation in ['，', '。', '；', '？', '！', '、', '：'] {
+        output = output.replace(&format!(" {punctuation}"), &punctuation.to_string());
+        output = output.replace(&format!("{punctuation} "), &punctuation.to_string());
+    }
+
+    remove_spaces_between_cjk(&output)
+}
+
+fn apply_polish_to_read_model(read_model: &mut CurrentReadModel, polish: &PolishArtifact) {
+    read_model.chapter_draft.chapter_text = polish.final_text.clone();
+
+    let polished_sections = polish
+        .final_text
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|section| !section.is_empty())
+        .collect::<Vec<_>>();
+    if polished_sections.len() == read_model.chapter_draft.sections.len() {
+        for (section, text) in read_model
+            .chapter_draft
+            .sections
+            .iter_mut()
+            .zip(polished_sections)
+        {
+            section.text = text.to_owned();
+        }
+    }
+}
+
+fn remove_spaces_between_cjk(text: &str) -> String {
+    let chars = text.chars().collect::<Vec<_>>();
+    let mut output = String::with_capacity(text.len());
+
+    for (index, ch) in chars.iter().copied().enumerate() {
+        if ch == ' ' {
+            let previous = index
+                .checked_sub(1)
+                .and_then(|previous| chars.get(previous))
+                .copied();
+            let next = chars.get(index + 1).copied();
+            if previous.is_some_and(is_cjk_char) && next.is_some_and(is_cjk_char) {
+                continue;
+            }
+        }
+        output.push(ch);
+    }
+
+    output
+}
+
+fn is_cjk_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{20000}'..='\u{2A6DF}'
+            | '\u{2A700}'..='\u{2B73F}'
+            | '\u{2B740}'..='\u{2B81F}'
+            | '\u{2B820}'..='\u{2CEAF}'
+    )
 }
 
 /// 将 Director 裁定映射回 read model 的 verdict 与 risk，保持对外 API 兼容。
@@ -706,6 +886,17 @@ mod tests {
             .collect()
     }
 
+    fn polish_pass_scene(seed: &str, repeat: usize) -> String {
+        (0..repeat)
+            .map(|index| {
+                let variation = format!("第{}次", index + 1);
+                format!(
+                    "{seed}{variation} , 他稳住呼吸继续观察。\n\n{seed}{variation} . 局势仍在向前推进。\n\n"
+                )
+            })
+            .collect()
+    }
+
     /// 干净写章 provider：不泄密，用于验证 Pass 路径。
     struct CleanProvider;
 
@@ -789,7 +980,12 @@ mod tests {
         let outcome = run_write_chapter(&MockProvider, base_ctx(), 7_000, RouterMode::default())
             .await
             .unwrap();
-        assert!(matches!(outcome.publish.final_verdict, FinalVerdict::Pass));
+        assert!(
+            matches!(outcome.publish.final_verdict, FinalVerdict::Pass),
+            "verdict={:?} latest={:?}",
+            outcome.publish.final_verdict,
+            outcome.publish.read_model.latest_verdict
+        );
         assert_eq!(outcome.context.state, PipelineState::Completed);
         assert!(!outcome
             .publish
@@ -839,12 +1035,114 @@ mod tests {
             .await
             .unwrap();
         // Director 通过，但成本保护模式跳过润色。
-        assert!(matches!(outcome.publish.final_verdict, FinalVerdict::Pass));
+        assert!(
+            matches!(outcome.publish.final_verdict, FinalVerdict::Pass),
+            "verdict={:?} latest={:?}",
+            outcome.publish.final_verdict,
+            outcome.publish.read_model.latest_verdict
+        );
         let polish_skipped = outcome.context.stage_history.iter().any(|run| {
             run.stage == StageName::Polish
                 && matches!(run.status, crate::team::context::StageStatus::Skipped)
         });
         assert!(polish_skipped);
+    }
+
+    #[test]
+    fn polisher_applies_deterministic_text_cleanup() {
+        let ctx = base_ctx();
+        let scenes = ProviderScenes {
+            scene_1: "林辰 走进藏经阁 , 守阁老人递来冷茶 .".to_owned(),
+            scene_2: "玄铁令  微微发热 ; 他没有立刻回应 !".to_owned(),
+            scene_3: "门外雨声渐急 ? 他把残页收进袖中 .".to_owned(),
+        };
+        let read_model = build_team_read_model_from_provider_scenes(&ctx, &scenes, 7_000);
+        let director = DirectorArtifact {
+            decision: DirectorDecision::Pass,
+            revise_focus: vec![],
+            accepted_findings: vec![],
+            suppressed_findings: vec![],
+            required_actions: vec![],
+            summary: "质量门禁通过".to_owned(),
+        };
+
+        let polish = build_polish(&read_model, &director);
+
+        assert!(polish
+            .final_text
+            .contains("林辰走进藏经阁，守阁老人递来冷茶。"));
+        assert!(polish
+            .final_text
+            .contains("玄铁令微微发热；他没有立刻回应！"));
+        assert!(polish
+            .final_text
+            .contains("门外雨声渐急？他把残页收进袖中。"));
+        assert!(polish
+            .changes_summary
+            .iter()
+            .any(|summary| summary.contains("标点")));
+        assert!(!polish
+            .changes_summary
+            .iter()
+            .any(|summary| summary.contains("占位")));
+    }
+
+    struct MessyPassProvider;
+
+    #[async_trait::async_trait]
+    impl LlmProvider for MessyPassProvider {
+        async fn complete(&self, request: LlmRequest) -> anyhow::Result<LlmResponse> {
+            let text = if request.operation == "draft_scenes" {
+                serde_json::json!({
+                    "scene_1": polish_pass_scene("林辰 走进藏经阁", 64),
+                    "scene_2": polish_pass_scene("玄铁令  微微发热", 64),
+                    "scene_3": polish_pass_scene("门外雨声渐急", 64),
+                })
+                .to_string()
+            } else {
+                r#"{"continuation":"补写内容。"}"#.to_owned()
+            };
+            Ok(LlmResponse {
+                text,
+                usage: LlmUsage {
+                    prompt_tokens: 10,
+                    completion_tokens: 20,
+                    total_tokens: 30,
+                },
+                finish_reason: "stop".to_owned(),
+                latency_ms: 1,
+                retry_count: 0,
+                status: LlmCallStatus::Ok,
+                provider_error_kind: None,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn polish_text_is_published_after_pass() {
+        let outcome =
+            run_write_chapter(&MessyPassProvider, base_ctx(), 7_000, RouterMode::default())
+                .await
+                .unwrap();
+
+        assert!(
+            matches!(outcome.publish.final_verdict, FinalVerdict::Pass),
+            "verdict={:?} latest={:?}",
+            outcome.publish.final_verdict,
+            outcome.publish.read_model.latest_verdict
+        );
+        assert!(outcome
+            .publish
+            .read_model
+            .chapter_draft
+            .chapter_text
+            .contains("林辰走进藏经阁第1次，他稳住呼吸继续观察。"));
+        assert!(!outcome
+            .publish
+            .read_model
+            .chapter_draft
+            .chapter_text
+            .contains("林辰 走进藏经阁第1次 ,"));
     }
 
     /// 第 0 轮泄密（致命），第 1 轮干净，验证有界返修循环。
@@ -856,19 +1154,23 @@ mod tests {
     impl LlmProvider for FixLoopProvider {
         async fn complete(&self, request: LlmRequest) -> anyhow::Result<LlmResponse> {
             let leaking = r#"{"scene_1":"普通开场。","scene_2":"The elder announces the hidden ember secret before the whole sect.","scene_3":"私下钩子。"}"#;
-            let clean = r#"{"scene_1":"普通开场，主角隐忍。","scene_2":"试炼压力升级，主角克制取胜。","scene_3":"私下钩子，残页线索。"}"#;
             let text = if request.operation == "draft_scenes" {
                 let call = self.calls.fetch_add(1, Ordering::SeqCst);
                 if call == 0 {
-                    leaking
+                    leaking.to_owned()
                 } else {
-                    clean
+                    serde_json::json!({
+                        "scene_1": repeated_scene("普通开场里主角隐忍观察，雨声压住议论，他没有让火种露出半点痕迹", 38),
+                        "scene_2": repeated_scene("试炼压力逐层升级，沈秋逼他失控，他却用退让换取破绽并克制取胜", 41),
+                        "scene_3": repeated_scene("私下钩子指向残页线索，守阁老人和玄铁令把下一章危险推到眼前", 38),
+                    })
+                    .to_string()
                 }
             } else {
-                r#"{"continuation":"补写内容。"}"#
+                r#"{"continuation":"补写内容。"}"#.to_owned()
             };
             Ok(LlmResponse {
-                text: text.to_owned(),
+                text,
                 usage: LlmUsage {
                     prompt_tokens: 10,
                     completion_tokens: 20,
@@ -892,7 +1194,12 @@ mod tests {
             .await
             .unwrap();
         // 第 0 轮 Revise，第 1 轮 Pass。
-        assert!(matches!(outcome.publish.final_verdict, FinalVerdict::Pass));
+        assert!(
+            matches!(outcome.publish.final_verdict, FinalVerdict::Pass),
+            "verdict={:?} latest={:?}",
+            outcome.publish.final_verdict,
+            outcome.publish.read_model.latest_verdict
+        );
         assert_eq!(outcome.context.round, 1);
         let adjudications = outcome
             .context
@@ -1088,15 +1395,18 @@ mod tests {
     impl LlmProvider for LlmAuditProvider {
         async fn complete(&self, request: LlmRequest) -> anyhow::Result<LlmResponse> {
             let text = match request.operation.as_str() {
-                "draft_scenes" => {
-                    r#"{"scene_1":"普通开场，主角隐忍。","scene_2":"试炼压力升级，主角克制取胜。","scene_3":"私下钩子，残页线索。"}"#
-                }
-                "audit" => r#"{"summary":"llm 审查通过","findings":[]}"#,
-                "check" => r#"{"summary":"llm 连续性通过","high_forget_risk_reasons":[]}"#,
-                _ => r#"{"continuation":"补写。"}"#,
+                "draft_scenes" => serde_json::json!({
+                    "scene_1": repeated_scene("普通开场里主角隐忍观察，雨声压住议论，他没有让火种露出半点痕迹", 38),
+                    "scene_2": repeated_scene("试炼压力逐层升级，沈秋逼他失控，他却用退让换取破绽并克制取胜", 41),
+                    "scene_3": repeated_scene("私下钩子指向残页线索，守阁老人和玄铁令把下一章危险推到眼前", 38),
+                })
+                .to_string(),
+                "audit" => r#"{"summary":"llm 审查通过","findings":[]}"#.to_owned(),
+                "check" => r#"{"summary":"llm 连续性通过","high_forget_risk_reasons":[]}"#.to_owned(),
+                _ => r#"{"continuation":"补写。"}"#.to_owned(),
             };
             Ok(LlmResponse {
-                text: text.to_owned(),
+                text,
                 usage: LlmUsage {
                     prompt_tokens: 10,
                     completion_tokens: 20,
@@ -1160,18 +1470,75 @@ mod tests {
     impl LlmProvider for OptionalAuditProvider {
         async fn complete(&self, request: LlmRequest) -> anyhow::Result<LlmResponse> {
             let text = match request.operation.as_str() {
-                "draft_scenes" => {
-                    r#"{"scene_1":"普通开场，主角隐忍。","scene_2":"试炼压力升级，主角克制取胜。","scene_3":"私下钩子，残页线索。"}"#
-                }
+                "draft_scenes" => serde_json::json!({
+                    "scene_1": repeated_scene("普通开场里主角隐忍观察，雨声压住议论，他没有让火种露出半点痕迹", 38),
+                    "scene_2": repeated_scene("试炼压力逐层升级，沈秋逼他失控，他却用退让换取破绽并克制取胜", 41),
+                    "scene_3": repeated_scene("私下钩子指向残页线索，守阁老人和玄铁令把下一章危险推到眼前", 38),
+                })
+                .to_string(),
                 "audit" => {
                     self.audit_calls.fetch_add(1, Ordering::SeqCst);
-                    r#"{"summary":"llm 审查通过","findings":[]}"#
+                    r#"{"summary":"llm 审查通过","findings":[]}"#.to_owned()
                 }
-                "check" => r#"{"summary":"llm 连续性通过","high_forget_risk_reasons":[]}"#,
-                _ => r#"{"continuation":"补写。"}"#,
+                "check" => r#"{"summary":"llm 连续性通过","high_forget_risk_reasons":[]}"#.to_owned(),
+                _ => r#"{"continuation":"补写。"}"#.to_owned(),
             };
             Ok(LlmResponse {
-                text: text.to_owned(),
+                text,
+                usage: LlmUsage {
+                    prompt_tokens: 10,
+                    completion_tokens: 20,
+                    total_tokens: 30,
+                },
+                finish_reason: "stop".to_owned(),
+                latency_ms: 1,
+                retry_count: 0,
+                status: LlmCallStatus::Ok,
+                provider_error_kind: None,
+            })
+        }
+    }
+
+    struct InterruptAfterDraftProvider<'a> {
+        pool: &'a sqlx::SqlitePool,
+        job_id: novelforge_core::ids::JobId,
+        audit_calls: AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl LlmProvider for InterruptAfterDraftProvider<'_> {
+        async fn complete(&self, request: LlmRequest) -> anyhow::Result<LlmResponse> {
+            if request.operation == "draft_scenes" {
+                novelforge_store::jobs::update_job_status(
+                    self.pool,
+                    self.job_id,
+                    novelforge_store::jobs::JobStatus::Failed,
+                )
+                .await?;
+                return Ok(LlmResponse {
+                    text: serde_json::json!({
+                        "scene_1": repeated_scene("普通开场里主角隐忍观察，雨声压住议论，他没有让火种露出半点痕迹", 38),
+                        "scene_2": repeated_scene("试炼压力逐层升级，沈秋逼他失控，他却用退让换取破绽并克制取胜", 41),
+                        "scene_3": repeated_scene("私下钩子指向残页线索，守阁老人和玄铁令把下一章危险推到眼前", 38),
+                    })
+                    .to_string(),
+                    usage: LlmUsage {
+                        prompt_tokens: 10,
+                        completion_tokens: 20,
+                        total_tokens: 30,
+                    },
+                    finish_reason: "stop".to_owned(),
+                    latency_ms: 1,
+                    retry_count: 0,
+                    status: LlmCallStatus::Ok,
+                    provider_error_kind: None,
+                });
+            }
+            if request.operation == "audit" {
+                self.audit_calls.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(LlmResponse {
+                text: r#"{"summary":"should not run","findings":[]}"#.to_owned(),
                 usage: LlmUsage {
                     prompt_tokens: 10,
                     completion_tokens: 20,
@@ -1255,5 +1622,96 @@ mod tests {
             .filter(|p| p.stage == "publish" && p.stage_status == "succeeded")
             .count();
         assert_eq!(publish_events2, 1);
+    }
+
+    #[tokio::test]
+    async fn persisted_run_stops_when_workflow_job_is_interrupted() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let mut ctx = base_ctx();
+        ctx.job_id = Some(novelforge_core::ids::JobId::new());
+        let job_id = ctx.job_id.unwrap();
+        novelforge_store::jobs::create_job_if_absent(
+            &pool,
+            job_id,
+            ctx.novel_id,
+            novelforge_store::jobs::JobStatus::Running,
+            &serde_json::json!({ "workflow": "agent_team_primary_write_chapter" }),
+        )
+        .await
+        .unwrap();
+        novelforge_store::jobs::update_job_status(
+            &pool,
+            job_id,
+            novelforge_store::jobs::JobStatus::Failed,
+        )
+        .await
+        .unwrap();
+
+        let result = run_write_chapter_persisted(
+            &pool,
+            &CleanProvider,
+            "mock",
+            ctx,
+            7_000,
+            RouterMode::default(),
+        )
+        .await;
+        let Err(error) = result else {
+            panic!("interrupted job should stop the writer pipeline");
+        };
+
+        assert!(error.to_string().contains("write_chapter_cancelled"));
+        let snapshot = crate::team::persistence::load_stage_history(&pool, job_id)
+            .await
+            .unwrap();
+        assert!(snapshot.progress.is_empty());
+    }
+
+    #[tokio::test]
+    async fn persisted_run_stops_after_draft_when_workflow_job_is_interrupted() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let mut ctx = base_ctx();
+        ctx.job_id = Some(novelforge_core::ids::JobId::new());
+        ctx.active_plotlines.push(PlotLine {
+            id: PlotLineId::new(),
+            novel_id: ctx.novel_id,
+            name: "主线".to_owned(),
+            kind: PlotLineKind::Main,
+            priority: 1,
+            status: PlotLineStatus::Active,
+            last_progressed_chapter: Some(1),
+            reader_forget_risk: ForgetRisk::Low,
+        });
+        let job_id = ctx.job_id.unwrap();
+        novelforge_store::jobs::create_job_if_absent(
+            &pool,
+            job_id,
+            ctx.novel_id,
+            novelforge_store::jobs::JobStatus::Running,
+            &serde_json::json!({ "workflow": "agent_team_primary_write_chapter" }),
+        )
+        .await
+        .unwrap();
+        let provider = InterruptAfterDraftProvider {
+            pool: &pool,
+            job_id,
+            audit_calls: AtomicUsize::new(0),
+        };
+
+        let result = run_write_chapter_persisted(
+            &pool,
+            &provider,
+            "openai-compatible",
+            ctx,
+            7_000,
+            RouterMode::default(),
+        )
+        .await;
+        let Err(error) = result else {
+            panic!("interrupted job should stop before verify");
+        };
+
+        assert!(error.to_string().contains("write_chapter_cancelled"));
+        assert_eq!(provider.audit_calls.load(Ordering::SeqCst), 0);
     }
 }

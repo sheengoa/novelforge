@@ -3,7 +3,7 @@ set -euo pipefail
 
 pushd frontend >/dev/null
 started_at="$(date +%s)"
-CI=1 npm run e2e -- workbench.spec.ts accessibility.spec.ts
+CI=1 npm run e2e -- workbench.spec.ts accessibility.spec.ts performance.spec.ts
 ended_at="$(date +%s)"
 duration=$((ended_at - started_at))
 if [[ "${duration}" -gt 120 ]]; then

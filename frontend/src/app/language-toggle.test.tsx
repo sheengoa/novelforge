@@ -39,6 +39,7 @@ describe("language toggle", () => {
       riskScore: 0,
       riskAction: null,
       language: "zh",
+      theme: "light",
     });
   });
 

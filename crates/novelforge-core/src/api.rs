@@ -114,6 +114,420 @@ pub struct SceneDraftResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CreateChapterRequest {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length_target_min: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length_target_max: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct UpdateChapterRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub annotations: Option<Vec<ChapterAnnotationDto>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length_target_min: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length_target_max: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ChapterResponse {
+    pub chapter_id: ChapterId,
+    pub novel_id: NovelId,
+    pub chapter_number: u32,
+    pub title: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    pub annotations: Vec<ChapterAnnotationDto>,
+    pub word_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length_target_min: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length_target_max: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ListChaptersResponse {
+    pub chapters: Vec<ChapterResponse>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub struct ChapterAnnotationDto {
+    pub id: String,
+    pub start_char: u32,
+    pub end_char: u32,
+    pub severity: String,
+    pub agent: String,
+    pub category: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<String>,
+    pub created_at: String,
+    pub resolved: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ChapterSnapshotResponse {
+    pub id: String,
+    pub chapter_id: ChapterId,
+    pub snapshot_type: String,
+    pub content: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ListChapterSnapshotsResponse {
+    pub snapshots: Vec<ChapterSnapshotResponse>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MasterOutlineSnapshotResponse {
+    pub id: String,
+    pub outline_id: String,
+    pub snapshot_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub triggered_by_chapter: Option<ChapterId>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ListMasterOutlineSnapshotsResponse {
+    pub snapshots: Vec<MasterOutlineSnapshotResponse>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ApplyRevisionHunkRequest {
+    pub hunk_id: String,
+    pub before: String,
+    pub after: String,
+    pub action: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ApplyRevisionHunkResponse {
+    pub hunk_id: String,
+    pub action: String,
+    pub chapter_id: ChapterId,
+    pub content: String,
+    pub word_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct UpsertMasterOutlineRequest {
+    pub title: String,
+    pub premise: String,
+    pub ending_anchor: String,
+    #[serde(default)]
+    pub arcs: Vec<ArcDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MasterOutlineResponse {
+    pub outline_id: String,
+    pub novel_id: NovelId,
+    pub title: String,
+    pub premise: String,
+    pub ending_anchor: String,
+    pub version: u32,
+    pub arcs: Vec<ArcDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MasterOutlineBranchResponse {
+    pub id: String,
+    pub parent_outline_id: String,
+    pub label: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_from_branch_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diff_items: Vec<MasterOutlineBranchDiffItem>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MasterOutlineBranchDiffItem {
+    pub kind: String,
+    pub label: String,
+    pub before: String,
+    pub after: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ListMasterOutlineBranchesResponse {
+    pub branches: Vec<MasterOutlineBranchResponse>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MergeMasterOutlineBranchRequest {
+    #[serde(default)]
+    pub selections: Vec<MasterOutlineBranchMergeSelection>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MasterOutlineBranchMergeSelection {
+    pub kind: String,
+    pub label: String,
+    pub decision: MasterOutlineBranchMergeDecision,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MasterOutlineBranchMergeDecision {
+    UseBranch,
+    KeepMain,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ArcDto {
+    pub index: u32,
+    pub title: String,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chapter_range_start: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chapter_range_end: Option<u32>,
+    pub status: String,
+    #[serde(default)]
+    pub beats: Vec<MasterBeatDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MasterBeatDto {
+    pub beat_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chapter_slot: Option<u32>,
+    pub anchored: bool,
+    pub intensity: f32,
+    pub summary: String,
+    #[serde(default)]
+    pub constraints: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub foreshadowing: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub character_refs: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub plotlines: Vec<String>,
+    #[serde(default)]
+    pub dependencies: Vec<String>,
+    pub sort_order: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct UpsertWorldBibleRequest {
+    #[serde(default)]
+    pub settings: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub rules: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub locations: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub timeline: Vec<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct WorldBibleResponse {
+    pub novel_id: NovelId,
+    pub settings: Vec<serde_json::Value>,
+    pub rules: Vec<serde_json::Value>,
+    pub locations: Vec<serde_json::Value>,
+    pub timeline: Vec<serde_json::Value>,
+    pub version: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CreateCharacterRequest {
+    pub name: String,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    pub role: String,
+    #[serde(default)]
+    pub traits: Vec<String>,
+    #[serde(default)]
+    pub relationships: Vec<serde_json::Value>,
+    pub arc_stage: String,
+    #[serde(default)]
+    pub arc_beats: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub rule_bindings: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_appearance_chapter: Option<u32>,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub died_in_chapter: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CharacterResponse {
+    pub id: String,
+    pub novel_id: NovelId,
+    pub name: String,
+    pub aliases: Vec<String>,
+    pub role: String,
+    pub traits: Vec<String>,
+    pub relationships: Vec<serde_json::Value>,
+    pub arc_stage: String,
+    pub arc_beats: Vec<serde_json::Value>,
+    pub rule_bindings: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_appearance_chapter: Option<u32>,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub died_in_chapter: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ListCharactersResponse {
+    pub characters: Vec<CharacterResponse>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GuidedSetupRequest {
+    pub premise: String,
+    pub ending_anchor: String,
+    #[serde(default)]
+    pub characters: Vec<CreateCharacterRequest>,
+    pub world_bible: UpsertWorldBibleRequest,
+    #[serde(default)]
+    pub arcs: Vec<ArcDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CrossEntityFindingDto {
+    pub severity: String,
+    pub category: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CrossEntityValidationReport {
+    pub finding_count: usize,
+    pub findings: Vec<CrossEntityFindingDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GuidedSetupResponse {
+    pub outline: MasterOutlineResponse,
+    pub world_bible: WorldBibleResponse,
+    pub characters: Vec<CharacterResponse>,
+    pub initial_cross_validation: CrossEntityValidationReport,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct DeferGuidedSetupCrossValidationRequest {
+    pub severity: String,
+    pub category: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GuidedSetupDraftRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_step: Option<String>,
+    #[serde(default)]
+    pub draft: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GuidedSetupDraftResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_step: Option<String>,
+    pub draft: serde_json::Value,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProduceNextChapterRequest {
+    #[serde(default)]
+    pub human_intervention_required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intervention_point: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProduceNextChapterResponse {
+    pub mode: String,
+    pub stages: Vec<String>,
+    pub history: Vec<StageHistoryDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_intervention: Option<PendingInterventionDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct StageHistoryDto {
+    pub stage: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PendingInterventionDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub point: String,
+    pub label: String,
+    pub description: String,
+    pub actions: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ResolveInterventionRequest {
+    pub decision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ResolveInterventionResponse {
+    pub intervention_id: String,
+    pub status: String,
+    pub decision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct InterventionResponse {
+    pub id: String,
+    pub point: String,
+    pub label: String,
+    pub description: String,
+    pub actions: Vec<String>,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ListInterventionsResponse {
+    pub interventions: Vec<InterventionResponse>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ProviderSettingsRequest {
     pub provider_kind: String,
     pub base_url: Option<String>,
@@ -260,6 +674,23 @@ pub struct JobStatusResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RevisionRepairJobResponse {
+    pub revision_request_id: String,
+    pub chapter_id: ChapterId,
+    pub job: RevisionRepairJobStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RevisionRepairJobStatus {
+    pub queue_job_id: String,
+    pub job_kind: String,
+    pub status: String,
+    pub progress_step: String,
+    pub progress_percent: u8,
+    pub payload_json: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GeneratePreviewRequest {
     pub prompt: String,
     #[serde(default)]
@@ -294,6 +725,43 @@ impl CreateNovelRequest {
 impl SaveSceneDraftRequest {
     pub fn validate(&self) -> Result<(), ValidationError> {
         validate_draft_text(&self.draft_text)
+    }
+}
+
+impl CreateChapterRequest {
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        validate_trimmed_chars(&self.title, NOVEL_TITLE_MAX_CHARS, "invalid_chapter_title")?;
+        if let Some(draft) = self.draft.as_deref() {
+            validate_optional_large_text(draft, "draft_too_large")?;
+        }
+        validate_length_target_range(self.length_target_min, self.length_target_max)
+    }
+}
+
+impl UpdateChapterRequest {
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        if let Some(title) = self.title.as_deref() {
+            validate_trimmed_chars(title, NOVEL_TITLE_MAX_CHARS, "invalid_chapter_title")?;
+        }
+        if let Some(draft) = self.draft.as_deref() {
+            validate_optional_large_text(draft, "draft_too_large")?;
+        }
+        if let Some(content) = self.content.as_deref() {
+            validate_optional_large_text(content, "chapter_content_too_large")?;
+        }
+        validate_length_target_range(self.length_target_min, self.length_target_max)
+    }
+}
+
+impl ApplyRevisionHunkRequest {
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        validate_trimmed_chars(&self.hunk_id, 128, "invalid_revision_hunk")?;
+        validate_draft_text(&self.before)?;
+        validate_draft_text(&self.after)?;
+        match self.action.as_str() {
+            "accept" | "revert" => Ok(()),
+            _ => Err(ValidationError::BadRequest("invalid_revision_action")),
+        }
     }
 }
 
@@ -378,6 +846,27 @@ pub fn validate_draft_text(text: &str) -> Result<(), ValidationError> {
     Ok(())
 }
 
+fn validate_optional_large_text(
+    text: &str,
+    error_code: &'static str,
+) -> Result<(), ValidationError> {
+    if text.len() > DRAFT_TEXT_MAX_BYTES {
+        return Err(ValidationError::PayloadTooLarge(error_code));
+    }
+
+    Ok(())
+}
+
+fn validate_length_target_range(min: Option<u32>, max: Option<u32>) -> Result<(), ValidationError> {
+    if let (Some(min), Some(max)) = (min, max) {
+        if min > max {
+            return Err(ValidationError::BadRequest("invalid_length_target"));
+        }
+    }
+
+    Ok(())
+}
+
 fn validate_trimmed_chars(
     value: &str,
     max_chars: usize,
@@ -413,6 +902,22 @@ pub struct NovelExportResponse {
     pub chapters: Vec<ExportedChapter>,
     pub audit_records: Vec<AuditVerdict>,
     pub plotlines: Vec<PlotLine>,
+    #[serde(default)]
+    pub chapter_records: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub chapter_snapshots: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub series_state: serde_json::Value,
+    #[serde(default)]
+    pub master_outline: serde_json::Value,
+    #[serde(default)]
+    pub world_bible: serde_json::Value,
+    #[serde(default)]
+    pub characters: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub plotline_records: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub deviations: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

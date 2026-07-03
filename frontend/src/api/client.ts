@@ -30,6 +30,19 @@ export type JobStatusResponse = {
   progress_percent: number;
 };
 
+export type RevisionRepairJobResponse = {
+  revision_request_id: string;
+  chapter_id: string;
+  job: {
+    queue_job_id: string;
+    job_kind: string;
+    status: string;
+    progress_step: string;
+    progress_percent: number;
+    payload_json: unknown;
+  };
+};
+
 export type CreateNovelRequest = {
   title: string;
   target_reader: string;
@@ -50,6 +63,279 @@ export type NovelSummary = {
 
 export type ListNovelsResponse = {
   novels: NovelSummary[];
+};
+
+export type ChapterAnnotation = {
+  id: string;
+  start_char: number;
+  end_char: number;
+  severity: "fatal" | "important" | "world_rule" | "suggestion" | (string & {});
+  agent: string;
+  category: string;
+  message: string;
+  suggestion?: string | null;
+  created_at: string;
+  resolved: boolean;
+};
+
+export type ChapterResponse = {
+  chapter_id: string;
+  novel_id: string;
+  chapter_number: number;
+  title: string;
+  draft: string;
+  content: string;
+  annotations: ChapterAnnotation[];
+  word_count: number;
+  length_target_min?: number | null;
+  length_target_max?: number | null;
+  status: string;
+  created_at: string;
+  updated_at: string;
+  published_at?: string | null;
+};
+
+export type ListChaptersResponse = {
+  chapters: ChapterResponse[];
+};
+
+export type ApplyRevisionHunkRequest = {
+  hunk_id: string;
+  before: string;
+  after: string;
+  action: "accept" | "revert";
+};
+
+export type ApplyRevisionHunkResponse = {
+  hunk_id: string;
+  action: "accept" | "revert" | (string & {});
+  chapter_id: string;
+  content: string;
+  word_count: number;
+};
+
+export type MasterBeatDto = {
+  beat_type: string;
+  chapter_slot?: number | null;
+  anchored: boolean;
+  intensity: number;
+  summary: string;
+  constraints: unknown[];
+  foreshadowing: unknown[];
+  character_refs: unknown[];
+  plotlines: string[];
+  dependencies: string[];
+  sort_order: number;
+};
+
+export type ArcDto = {
+  index: number;
+  title: string;
+  summary: string;
+  chapter_range_start?: number | null;
+  chapter_range_end?: number | null;
+  status: string;
+  beats: MasterBeatDto[];
+};
+
+export type MasterOutlineResponse = {
+  outline_id: string;
+  novel_id: string;
+  title: string;
+  premise: string;
+  ending_anchor: string;
+  version: number;
+  arcs: ArcDto[];
+};
+
+export type UpsertMasterOutlineRequest = {
+  title: string;
+  premise: string;
+  ending_anchor: string;
+  arcs: ArcDto[];
+};
+
+export type MasterOutlineSnapshotResponse = {
+  id: string;
+  outline_id: string;
+  snapshot_type: string;
+  triggered_by_chapter?: string | null;
+  created_at: string;
+};
+
+export type ListMasterOutlineSnapshotsResponse = {
+  snapshots: MasterOutlineSnapshotResponse[];
+};
+
+export type MasterOutlineBranchResponse = {
+  id: string;
+  parent_outline_id: string;
+  label: string;
+  status: string;
+  merged_from_branch_id?: string | null;
+  parent_label?: string | null;
+  diff_summary?: string | null;
+  conflict_count?: number | null;
+  diff_items?: MasterOutlineBranchDiffItem[];
+  created_at: string;
+};
+
+export type MasterOutlineBranchDiffItem = {
+  kind: string;
+  label: string;
+  before: string;
+  after: string;
+};
+
+export type MasterOutlineBranchMergeDecision = "use_branch" | "keep_main";
+
+export type MergeMasterOutlineBranchRequest = {
+  selections: Array<{
+    kind: string;
+    label: string;
+    decision: MasterOutlineBranchMergeDecision;
+  }>;
+};
+
+export type ListMasterOutlineBranchesResponse = {
+  branches: MasterOutlineBranchResponse[];
+};
+
+export type WorldBibleResponse = {
+  novel_id: string;
+  settings: unknown[];
+  rules: unknown[];
+  locations: unknown[];
+  timeline: unknown[];
+  version: number;
+};
+
+export type UpsertWorldBibleRequest = {
+  settings: unknown[];
+  rules: unknown[];
+  locations: unknown[];
+  timeline: unknown[];
+};
+
+export type CharacterResponse = {
+  id: string;
+  novel_id: string;
+  name: string;
+  aliases: string[];
+  role: string;
+  traits: string[];
+  relationships: unknown[];
+  arc_stage: string;
+  arc_beats: unknown[];
+  rule_bindings: unknown[];
+  first_appearance_chapter?: number | null;
+  status: string;
+  died_in_chapter?: number | null;
+};
+
+export type ListCharactersResponse = {
+  characters: CharacterResponse[];
+};
+
+export type CreateCharacterRequest = {
+  name: string;
+  aliases?: string[];
+  role: string;
+  traits?: string[];
+  relationships?: unknown[];
+  arc_stage: string;
+  arc_beats?: unknown[];
+  rule_bindings?: unknown[];
+  first_appearance_chapter?: number | null;
+  status: string;
+  died_in_chapter?: number | null;
+};
+
+export type GuidedSetupRequest = {
+  premise: string;
+  ending_anchor: string;
+  characters?: CreateCharacterRequest[];
+  world_bible: UpsertWorldBibleRequest;
+  arcs?: ArcDto[];
+};
+
+export type CrossEntityFinding = {
+  severity: string;
+  category: string;
+  message: string;
+};
+
+export type CrossEntityValidationReport = {
+  finding_count: number;
+  findings: CrossEntityFinding[];
+};
+
+export type GuidedSetupResponse = {
+  outline: MasterOutlineResponse;
+  world_bible: WorldBibleResponse;
+  characters: CharacterResponse[];
+  initial_cross_validation: CrossEntityValidationReport;
+};
+
+export type DeferGuidedSetupCrossValidationRequest = CrossEntityFinding;
+
+export type GuidedSetupDraftRequest = {
+  current_step?: string | null;
+  draft: Record<string, unknown>;
+};
+
+export type GuidedSetupDraftResponse = {
+  current_step?: string | null;
+  draft: Record<string, unknown>;
+  updated_at: string;
+};
+
+export type ProduceNextChapterRequest = {
+  human_intervention_required?: boolean;
+  intervention_point?: string | null;
+};
+
+export type ProduceNextChapterResponse = {
+  mode: string;
+  stages: string[];
+  history: Array<{
+    stage: string;
+    status: string;
+  }>;
+  pending_intervention?: {
+    id?: string | null;
+    point: string;
+    label: string;
+    description: string;
+    actions: string[];
+  } | null;
+};
+
+export type ResolveInterventionRequest = {
+  decision: string;
+  decision_note?: string | null;
+};
+
+export type ResolveInterventionResponse = {
+  intervention_id: string;
+  status: string;
+  decision: string;
+  decision_note?: string | null;
+};
+
+export type InterventionResponse = {
+  id: string;
+  point: string;
+  label: string;
+  description: string;
+  actions: string[];
+  status: string;
+  decision?: string | null;
+  decision_note?: string | null;
+};
+
+export type ListInterventionsResponse = {
+  interventions: InterventionResponse[];
 };
 
 export type SceneDraftSubmission = {
@@ -217,6 +503,14 @@ export type NovelExportResponse = {
   }>;
   audit_records: unknown[];
   plotlines: unknown[];
+  chapter_records: unknown[];
+  chapter_snapshots: unknown[];
+  series_state: unknown;
+  master_outline: unknown;
+  world_bible: unknown;
+  characters: unknown[];
+  plotline_records: unknown[];
+  deviations: unknown[];
 };
 
 export type NovelExportFormat = "json" | "txt" | "md";
@@ -403,6 +697,362 @@ export async function createNovel(
   return response.json() as Promise<CreateNovelResponse>;
 }
 
+export async function listChapters(novelId: string): Promise<ListChaptersResponse> {
+  const response = await fetch(`/api/novels/${encodeURIComponent(novelId)}/chapters`, {
+    headers: apiHeaders(),
+  });
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to fetch chapters");
+  }
+
+  return response.json() as Promise<ListChaptersResponse>;
+}
+
+export async function applyRevisionHunk(
+  novelId: string,
+  chapterId: string,
+  request: ApplyRevisionHunkRequest,
+): Promise<ApplyRevisionHunkResponse> {
+  const response = await fetch(
+    `/api/novels/${encodeURIComponent(novelId)}/chapters/${encodeURIComponent(chapterId)}/revision-hunks`,
+    {
+      method: "POST",
+      headers: apiHeaders(true),
+      body: JSON.stringify(request),
+    },
+  );
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to apply revision hunk");
+  }
+
+  return response.json() as Promise<ApplyRevisionHunkResponse>;
+}
+
+export async function getMasterOutline(novelId: string): Promise<MasterOutlineResponse> {
+  const response = await fetch(`/api/novels/${encodeURIComponent(novelId)}/outline`, {
+    headers: apiHeaders(),
+  });
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to fetch master outline");
+  }
+
+  return response.json() as Promise<MasterOutlineResponse>;
+}
+
+export async function upsertMasterOutline(
+  novelId: string,
+  request: UpsertMasterOutlineRequest,
+): Promise<MasterOutlineResponse> {
+  const response = await fetch(`/api/novels/${encodeURIComponent(novelId)}/outline`, {
+    method: "PUT",
+    headers: apiHeaders(true),
+    body: JSON.stringify(request),
+  });
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to save master outline");
+  }
+
+  return response.json() as Promise<MasterOutlineResponse>;
+}
+
+export async function listMasterOutlineBranches(
+  novelId: string,
+): Promise<ListMasterOutlineBranchesResponse> {
+  const response = await fetch(`/api/novels/${encodeURIComponent(novelId)}/outline/branches`, {
+    headers: apiHeaders(),
+  });
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to fetch master outline branches");
+  }
+
+  return response.json() as Promise<ListMasterOutlineBranchesResponse>;
+}
+
+export async function listMasterOutlineSnapshots(
+  novelId: string,
+): Promise<ListMasterOutlineSnapshotsResponse> {
+  const response = await fetch(`/api/novels/${encodeURIComponent(novelId)}/outline/snapshots`, {
+    headers: apiHeaders(),
+  });
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to fetch master outline snapshots");
+  }
+
+  return response.json() as Promise<ListMasterOutlineSnapshotsResponse>;
+}
+
+export async function restoreMasterOutlineSnapshot(
+  novelId: string,
+  snapshotId: string,
+): Promise<MasterOutlineResponse> {
+  const response = await fetch(
+    `/api/novels/${encodeURIComponent(novelId)}/outline/snapshots/${encodeURIComponent(snapshotId)}/restore`,
+    {
+      method: "POST",
+      headers: apiHeaders(),
+    },
+  );
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to restore master outline snapshot");
+  }
+
+  return response.json() as Promise<MasterOutlineResponse>;
+}
+
+export async function mergeMasterOutlineBranch(
+  novelId: string,
+  branchId: string,
+): Promise<MasterOutlineBranchResponse> {
+  return updateMasterOutlineBranch(novelId, branchId, "merge");
+}
+
+export async function mergeSelectedMasterOutlineBranch(
+  novelId: string,
+  branchId: string,
+  request: MergeMasterOutlineBranchRequest,
+): Promise<MasterOutlineBranchResponse> {
+  const response = await fetch(
+    `/api/novels/${encodeURIComponent(novelId)}/outline/branches/${encodeURIComponent(branchId)}/merge-selected`,
+    {
+      method: "POST",
+      headers: apiHeaders(true),
+      body: JSON.stringify(request),
+    },
+  );
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to merge selected master outline branch");
+  }
+
+  return response.json() as Promise<MasterOutlineBranchResponse>;
+}
+
+export async function abandonMasterOutlineBranch(
+  novelId: string,
+  branchId: string,
+): Promise<MasterOutlineBranchResponse> {
+  return updateMasterOutlineBranch(novelId, branchId, "abandon");
+}
+
+async function updateMasterOutlineBranch(
+  novelId: string,
+  branchId: string,
+  action: "merge" | "abandon",
+): Promise<MasterOutlineBranchResponse> {
+  const response = await fetch(
+    `/api/novels/${encodeURIComponent(novelId)}/outline/branches/${encodeURIComponent(branchId)}/${action}`,
+    {
+      method: "POST",
+      headers: apiHeaders(),
+    },
+  );
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to update master outline branch");
+  }
+
+  return response.json() as Promise<MasterOutlineBranchResponse>;
+}
+
+export async function getWorldBible(novelId: string): Promise<WorldBibleResponse> {
+  const response = await fetch(`/api/novels/${encodeURIComponent(novelId)}/world-bible`, {
+    headers: apiHeaders(),
+  });
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to fetch world bible");
+  }
+
+  return response.json() as Promise<WorldBibleResponse>;
+}
+
+export async function upsertWorldBible(
+  novelId: string,
+  request: UpsertWorldBibleRequest,
+): Promise<WorldBibleResponse> {
+  const response = await fetch(`/api/novels/${encodeURIComponent(novelId)}/world-bible`, {
+    method: "PUT",
+    headers: apiHeaders(true),
+    body: JSON.stringify(request),
+  });
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to update world bible");
+  }
+
+  return response.json() as Promise<WorldBibleResponse>;
+}
+
+export async function listCharacters(novelId: string): Promise<ListCharactersResponse> {
+  const response = await fetch(`/api/novels/${encodeURIComponent(novelId)}/characters`, {
+    headers: apiHeaders(),
+  });
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to fetch characters");
+  }
+
+  return response.json() as Promise<ListCharactersResponse>;
+}
+
+export async function createCharacter(
+  novelId: string,
+  request: CreateCharacterRequest,
+): Promise<CharacterResponse> {
+  const response = await fetch(`/api/novels/${encodeURIComponent(novelId)}/characters`, {
+    method: "POST",
+    headers: apiHeaders(true),
+    body: JSON.stringify(request),
+  });
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to create character");
+  }
+
+  return response.json() as Promise<CharacterResponse>;
+}
+
+export async function completeGuidedSetup(
+  novelId: string,
+  request: GuidedSetupRequest,
+): Promise<GuidedSetupResponse> {
+  const response = await fetch(
+    `/api/novels/${encodeURIComponent(novelId)}/guided-setup/complete`,
+    {
+      method: "POST",
+      headers: apiHeaders(true),
+      body: JSON.stringify(request),
+    },
+  );
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to complete guided setup");
+  }
+
+  return response.json() as Promise<GuidedSetupResponse>;
+}
+
+export async function deferGuidedSetupCrossValidation(
+  novelId: string,
+  request: DeferGuidedSetupCrossValidationRequest,
+): Promise<InterventionResponse> {
+  const response = await fetch(
+    `/api/novels/${encodeURIComponent(novelId)}/guided-setup/defer-cross-validation`,
+    {
+      method: "POST",
+      headers: apiHeaders(true),
+      body: JSON.stringify(request),
+    },
+  );
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to defer guided setup cross validation");
+  }
+
+  return response.json() as Promise<InterventionResponse>;
+}
+
+export async function getGuidedSetupDraft(
+  novelId: string,
+): Promise<GuidedSetupDraftResponse> {
+  const response = await fetch(
+    `/api/novels/${encodeURIComponent(novelId)}/guided-setup/draft`,
+    {
+      headers: apiHeaders(),
+    },
+  );
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to fetch guided setup draft");
+  }
+
+  return response.json() as Promise<GuidedSetupDraftResponse>;
+}
+
+export async function upsertGuidedSetupDraft(
+  novelId: string,
+  request: GuidedSetupDraftRequest,
+): Promise<GuidedSetupDraftResponse> {
+  const response = await fetch(
+    `/api/novels/${encodeURIComponent(novelId)}/guided-setup/draft`,
+    {
+      method: "PUT",
+      headers: apiHeaders(true),
+      body: JSON.stringify(request),
+    },
+  );
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to save guided setup draft");
+  }
+
+  return response.json() as Promise<GuidedSetupDraftResponse>;
+}
+
+export async function produceNextChapterPlan(
+  novelId: string,
+  request: ProduceNextChapterRequest = {},
+): Promise<ProduceNextChapterResponse> {
+  const response = await fetch(`/api/novels/${encodeURIComponent(novelId)}/chapters/next-plan`, {
+    method: "POST",
+    headers: apiHeaders(true),
+    body: JSON.stringify(request),
+  });
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to produce next chapter plan");
+  }
+
+  return response.json() as Promise<ProduceNextChapterResponse>;
+}
+
+export async function resolveIntervention(
+  novelId: string,
+  interventionId: string,
+  request: ResolveInterventionRequest,
+): Promise<ResolveInterventionResponse> {
+  const response = await fetch(
+    `/api/novels/${encodeURIComponent(novelId)}/interventions/${encodeURIComponent(interventionId)}/resolve`,
+    {
+      method: "POST",
+      headers: apiHeaders(true),
+      body: JSON.stringify(request),
+    },
+  );
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to resolve intervention");
+  }
+
+  return response.json() as Promise<ResolveInterventionResponse>;
+}
+
+export async function listInterventions(
+  novelId: string,
+  status?: string,
+): Promise<ListInterventionsResponse> {
+  const query = status ? `?status=${encodeURIComponent(status)}` : "";
+  const response = await fetch(
+    `/api/novels/${encodeURIComponent(novelId)}/interventions${query}`,
+    {
+      headers: apiHeaders(),
+    },
+  );
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to fetch interventions");
+  }
+
+  return response.json() as Promise<ListInterventionsResponse>;
+}
+
 export async function getCurrentReadModel(novelId?: string | null): Promise<CurrentReadModel> {
   const response = await fetch(
     novelScopedPath(novelId, "/read-model/current", "/api/read-model/current"),
@@ -474,6 +1124,24 @@ export async function retryJob(queueJobId: string): Promise<JobStatusResponse> {
   }
 
   return response.json() as Promise<JobStatusResponse>;
+}
+
+export async function createRevisionRepairJob(
+  queueJobId: string,
+): Promise<RevisionRepairJobResponse> {
+  const response = await fetch(
+    `/api/jobs/${encodeURIComponent(queueJobId)}/revision-requests/next`,
+    {
+      method: "POST",
+      headers: apiHeaders(),
+    },
+  );
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to create revision repair job");
+  }
+
+  return response.json() as Promise<RevisionRepairJobResponse>;
 }
 
 export async function getSceneDraft(

@@ -176,6 +176,17 @@ impl EventStore {
 
         Ok(count as u64)
     }
+
+    pub async fn aggregate_version(&self, aggregate_id: AggregateId) -> Result<u64> {
+        let version: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(aggregate_version), 0) FROM event_store WHERE aggregate_id = ?",
+        )
+        .bind(aggregate_id.0.to_string())
+        .fetch_one(&self.pool)
+        .await?;
+
+        Ok(version as u64)
+    }
 }
 
 async fn load_by_idempotency_key(

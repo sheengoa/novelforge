@@ -4,6 +4,7 @@ import {
   Clock3,
   FileCheck2,
   Gauge,
+  ListChecks,
   Pause,
   PenLine,
   ShieldX,
@@ -11,7 +12,12 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
-import { getCurrentReadModel, type CurrentReadModel } from "../api/client";
+import {
+  getCurrentReadModel,
+  listChapters,
+  type ChapterResponse,
+  type CurrentReadModel,
+} from "../api/client";
 import {
   formatCategory,
   formatErrorDetail,
@@ -53,6 +59,7 @@ export function Dashboard() {
   const currentNovelId = useSessionStore((state) => state.currentNovelId);
   const setCurrentPage = useSessionStore((state) => state.setCurrentPage);
   const [readModel, setReadModel] = useState<CurrentReadModel | null>(null);
+  const [chapters, setChapters] = useState<ChapterResponse[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -64,15 +71,18 @@ export function Dashboard() {
     async function loadReadModel() {
       if (!currentNovelId) {
         setReadModel(null);
+        setChapters([]);
         setLoadError(null);
         return;
       }
 
       try {
         const current = await getCurrentReadModel(currentNovelId);
+        const chapterList = await listChapters(currentNovelId).catch(() => ({ chapters: [] }));
 
         if (active) {
           setReadModel(current);
+          setChapters(Array.isArray(chapterList.chapters) ? chapterList.chapters : []);
           setLoadError(null);
         }
       } catch (error) {
@@ -83,6 +93,7 @@ export function Dashboard() {
               ? translate(language, "dashboard.readModelUnavailableWithMessage", { message: detail })
               : translate(language, "dashboard.readModelUnavailable"),
           );
+          setChapters([]);
         }
       }
     }
@@ -142,6 +153,24 @@ export function Dashboard() {
   ];
   const chapterText = readModel?.chapter_draft?.chapter_text.trim() ?? "";
   const chapterCharCount = Array.from(chapterText).length;
+  const hasChapterDraft = chapterCharCount > 0;
+  const totalChapterCount = chapters.length > 0 ? chapters.length : hasChapterDraft ? 1 : 0;
+  const completedChapterCount =
+    chapters.length > 0
+      ? chapters.filter((chapter) => chapter.status === "published").length
+      : readModel?.latest_verdict?.final_verdict === "pass"
+        ? 1
+        : 0;
+  const averageChapterChars =
+    totalChapterCount > 0
+      ? Math.round(
+          (chapters.length > 0
+            ? chapters.reduce((total, chapter) => total + chapter.word_count, 0)
+            : readModel?.chapter_length?.actual_chars ?? chapterCharCount) / totalChapterCount,
+        )
+      : 0;
+  const reviewPassRate =
+    totalChapterCount > 0 ? Math.round((completedChapterCount / totalChapterCount) * 100) : 0;
   const chapterNeedsPreview = chapterCharCount > CHAPTER_PREVIEW_CHAR_LIMIT;
   const visibleChapterText =
     chapterNeedsPreview && !chapterExpanded
@@ -163,6 +192,30 @@ export function Dashboard() {
       : loadError
         ? t("dashboard.offlineDetail")
         : t("dashboard.waitingEvidence"));
+  const serializationMetrics = [
+    {
+      label: t("dashboard.totalChapters"),
+      value: t("dashboard.chapterMetric", { count: totalChapterCount }),
+    },
+    {
+      label: t("dashboard.completedChapters"),
+      value:
+        totalChapterCount > 0
+          ? t("dashboard.completedChapterMetric", {
+              completed: completedChapterCount,
+              total: totalChapterCount,
+            })
+          : t("dashboard.chapterMetric", { count: 0 }),
+    },
+    {
+      label: t("dashboard.averageChapterChars"),
+      value: t("dashboard.charMetric", { count: averageChapterChars }),
+    },
+    {
+      label: t("dashboard.reviewPassRate"),
+      value: t("dashboard.percentMetric", { percent: reviewPassRate }),
+    },
+  ];
 
   return (
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
@@ -227,6 +280,31 @@ export function Dashboard() {
           </button>
         </div>
       ) : null}
+
+      <section className="workbench-panel rounded-lg p-5 sm:p-6">
+        <div className="flex items-center gap-3">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md border border-border bg-surface-raised">
+            <ListChecks aria-hidden="true" className="h-5 w-5 text-accent" />
+          </div>
+          <div>
+            <p className="text-sm font-medium text-muted-foreground">
+              {t("dashboard.serializationControl")}
+            </p>
+            <h2 className="mt-2 text-xl font-semibold">{t("dashboard.serializationProgress")}</h2>
+          </div>
+        </div>
+        <dl className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          {serializationMetrics.map((metric) => (
+            <div
+              key={metric.label}
+              className="min-h-24 rounded-md border border-border bg-surface-raised p-4"
+            >
+              <dt className="text-sm text-muted-foreground">{metric.label}</dt>
+              <dd className="mt-3 text-2xl font-semibold tabular-nums">{metric.value}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>
 
       <section className="grid gap-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(320px,0.75fr)]">
         <div className="workbench-panel rounded-lg p-5 sm:p-6">

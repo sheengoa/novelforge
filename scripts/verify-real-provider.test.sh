@@ -18,7 +18,13 @@ set -euo pipefail
   echo "BASE=${NOVELFORGE_REAL_PROVIDER_BASE_URL:-}"
   echo "MODEL=${NOVELFORGE_REAL_PROVIDER_MODEL:-}"
   echo "KEY=${NOVELFORGE_REAL_PROVIDER_API_KEY:-}"
+  echo "TREND=${NOVELFORGE_REAL_PROVIDER_TREND_DIR:-}"
 } >>"${NOVELFORGE_FAKE_NPM_LOG:?}"
+if [[ -n "${NOVELFORGE_REAL_PROVIDER_TREND_DIR:-}" ]]; then
+  mkdir -p "${NOVELFORGE_REAL_PROVIDER_TREND_DIR}"
+  printf '{"samples":[{"step":"fake-real-provider","durationMs":1}]}\n' \
+    >"${NOVELFORGE_REAL_PROVIDER_TREND_DIR}/real-provider-long-flow-trend.json"
+fi
 FAKE_NPM
 chmod +x "${fake_bin}/npm"
 
@@ -82,6 +88,12 @@ if [[ "$(grep -c '^ARGS=run e2e -- real-provider.spec.ts$' "${run_log}")" -ne 1 
   exit 1
 fi
 
+if ! grep -q '^TREND=.*/trends/openai_compatible$' "${run_log}"; then
+  echo "expected real provider e2e to receive a trend output directory" >&2
+  cat "${run_log}" >&2
+  exit 1
+fi
+
 if grep -q "${provider_key_value}" "${run_dir}/openai_compatible.json"; then
   echo "summary leaked API key value" >&2
   cat "${run_dir}/openai_compatible.json" >&2
@@ -90,4 +102,6 @@ fi
 
 grep -q '"status":"passed"' "${run_dir}/openai_compatible.json"
 grep -q "\"api_key_env\":\"${provider_key_env_name}\"" \
+  "${run_dir}/openai_compatible.json"
+grep -q '"trend_path":"trends/openai_compatible/real-provider-long-flow-trend.json"' \
   "${run_dir}/openai_compatible.json"

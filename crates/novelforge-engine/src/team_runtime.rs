@@ -17,7 +17,7 @@ use novelforge_store::jobs::{
     record_workflow_event_if_absent, save_candidate_artifact_if_absent,
     update_job_status_and_payload, JobStatus,
 };
-use novelforge_store::projections::{load_current_read_model, save_current_read_model};
+use novelforge_store::projections::{record_projection_status, save_current_read_model};
 use serde_json::json;
 use sqlx::SqlitePool;
 use std::collections::HashMap;
@@ -25,11 +25,13 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::demo_runtime::{
-    demo_novel_id, load_or_rebuild_demo_read_model, persist_submitted_write_chapter_command,
-    READ_MODEL_PROJECTION, SubmittedWriteChapterCommand,
+    demo_novel_id, ensure_demo_domain_events, load_or_rebuild_demo_read_model,
+    persist_submitted_write_chapter_command, SubmittedWriteChapterCommand, READ_MODEL_PROJECTION,
 };
 use crate::team::context::{SubmittedSceneDraft as TeamSceneDraft, DEFAULT_MAX_ROUNDS};
-use crate::team::pipelines::write_chapter::{build_team_context, run_write_chapter_persisted};
+use crate::team::pipelines::write_chapter::{
+    build_team_context, run_write_chapter_persisted, run_write_chapter_persisted_shadow,
+};
 use crate::team::router::RouterMode;
 use crate::workflow::{build_demo_read_model, SubmittedWorkflowResult};
 
@@ -104,7 +106,7 @@ pub async fn persist_team_write_chapter_command(
         DEFAULT_MAX_ROUNDS,
     );
     // pipeline 失败不应破坏已成功的兼容写章结果，记录后忽略。
-    if let Err(error) = run_write_chapter_persisted(
+    if let Err(error) = run_write_chapter_persisted_shadow(
         pool,
         provider,
         provider_kind,
@@ -138,12 +140,15 @@ pub async fn persist_team_write_chapter_primary_command(
         .map(str::trim)
         .filter(|key| !key.is_empty())
         .map(str::to_owned);
+    if is_demo_novel {
+        ensure_demo_domain_events(pool).await?;
+    }
     let base_read_model = if is_demo_novel {
-        load_current_read_model(pool, novel_id)
+        load_or_rebuild_demo_read_model(pool)
             .await?
             .unwrap_or_else(build_demo_read_model)
     } else {
-        load_current_read_model(pool, novel_id)
+        crate::product_runtime::load_read_model(pool, novel_id)
             .await?
             .ok_or_else(|| anyhow::anyhow!("team primary missing read model for novel"))?
     };
@@ -155,7 +160,7 @@ pub async fn persist_team_write_chapter_primary_command(
             let read_model = if is_demo_novel {
                 load_or_rebuild_demo_read_model(pool).await?
             } else {
-                load_current_read_model(pool, novel_id).await?
+                crate::product_runtime::load_read_model(pool, novel_id).await?
             }
             .ok_or_else(|| anyhow::anyhow!("team primary duplicate missing read model"))?;
             return Ok(SubmittedWorkflowResult {
@@ -202,7 +207,12 @@ pub async fn persist_team_write_chapter_primary_command(
     )
     .await?;
 
-    let ctx = build_team_context(&base_read_model, Some(job_id), team_drafts, DEFAULT_MAX_ROUNDS);
+    let ctx = build_team_context(
+        &base_read_model,
+        Some(job_id),
+        team_drafts,
+        DEFAULT_MAX_ROUNDS,
+    );
     let outcome = match run_write_chapter_persisted(
         pool,
         provider,
@@ -281,7 +291,10 @@ pub async fn persist_team_write_chapter_primary_command(
     .await?;
     record_workflow_event_if_absent(
         pool,
-        &format!("team-primary-projection-updated-{job_id}", job_id = job_id.0),
+        &format!(
+            "team-primary-projection-updated-{job_id}",
+            job_id = job_id.0
+        ),
         novel_id,
         job_id,
         WorkflowEventType::ProjectionUpdated,
@@ -297,6 +310,7 @@ pub async fn persist_team_write_chapter_primary_command(
         &json!({ "job_id": job_id }),
     )
     .await?;
+    record_team_primary_projection_status(pool, novel_id).await?;
 
     Ok(SubmittedWorkflowResult {
         job_id,
@@ -304,6 +318,19 @@ pub async fn persist_team_write_chapter_primary_command(
         blocked_scene_count,
         read_model,
     })
+}
+
+async fn record_team_primary_projection_status(pool: &SqlitePool, novel_id: NovelId) -> Result<()> {
+    let events = EventStore::new(pool.clone()).load_all(novel_id).await?;
+    let last_event_id = events.last().map(|event| event.event_id.0.to_string());
+
+    record_projection_status(
+        pool,
+        READ_MODEL_PROJECTION,
+        novel_id,
+        last_event_id.as_deref(),
+    )
+    .await
 }
 
 async fn append_team_primary_domain_events(
@@ -442,8 +469,8 @@ fn next_team_primary_event(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novelforge_llm::provider::{LlmRequest, LlmResponse};
     use novelforge_llm::mock::MockProvider;
+    use novelforge_llm::provider::{LlmRequest, LlmResponse};
 
     struct FailingProvider;
 
@@ -534,8 +561,7 @@ mod tests {
         .unwrap()
         .expect("primary mode must persist current read model");
         assert_eq!(
-            serde_json::to_value(stored.latest_verdict.as_ref().map(|v| &v.final_verdict))
-                .unwrap(),
+            serde_json::to_value(stored.latest_verdict.as_ref().map(|v| &v.final_verdict)).unwrap(),
             serde_json::to_value(
                 result
                     .read_model
@@ -631,6 +657,59 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(job_count, 1);
+    }
+
+    #[tokio::test]
+    async fn team_primary_command_records_projection_status_for_last_domain_event() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+
+        let result = persist_team_write_chapter_primary_command(
+            &pool,
+            &MockProvider,
+            "mock",
+            7_000,
+            SubmittedWriteChapterCommand {
+                novel_id: None,
+                idempotency_key: Some("team-primary-projection-status".to_owned()),
+                submissions: vec![crate::workflow::SubmittedSceneDraft {
+                    scene_id: None,
+                    text: "主角在试炼台前隐忍，未暴露火种。".to_owned(),
+                }],
+            },
+        )
+        .await
+        .unwrap();
+
+        let last_event_id: String = sqlx::query_scalar(
+            r#"
+            SELECT event_id
+            FROM event_store
+            WHERE novel_id = ?
+            ORDER BY sequence DESC
+            LIMIT 1
+            "#,
+        )
+        .bind(result.read_model.novel.id.0.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let projection_last_event_id: Option<String> = sqlx::query_scalar(
+            r#"
+            SELECT last_event_id
+            FROM projection_status
+            WHERE novel_id = ? AND projection_name = ?
+            "#,
+        )
+        .bind(result.read_model.novel.id.0.to_string())
+        .bind(READ_MODEL_PROJECTION)
+        .fetch_optional(&pool)
+        .await
+        .unwrap();
+
+        assert_eq!(
+            projection_last_event_id.as_deref(),
+            Some(last_event_id.as_str())
+        );
     }
 
     #[tokio::test]
@@ -735,6 +814,90 @@ mod tests {
 
         assert_eq!(second.job_id, first.job_id);
         assert_eq!(second.accepted_scene_count, first.accepted_scene_count);
+    }
+
+    #[tokio::test]
+    async fn team_primary_duplicate_rebuilds_stale_created_novel_read_model_from_events() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let created = crate::product_runtime::create_novel(
+            &pool,
+            novelforge_core::api::CreateNovelRequest {
+                title: "Ash Crown".to_owned(),
+                target_reader: "Progression readers".to_owned(),
+                long_term_promise: "A fallen heir rebuilds a flame empire.".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        let first = persist_team_write_chapter_primary_command(
+            &pool,
+            &MockProvider,
+            "mock",
+            7_000,
+            SubmittedWriteChapterCommand {
+                novel_id: Some(created.novel_id),
+                idempotency_key: Some("team-primary-created-stale-duplicate".to_owned()),
+                submissions: vec![crate::workflow::SubmittedSceneDraft {
+                    scene_id: None,
+                    text: "主角在试炼台前隐忍，未暴露火种。".to_owned(),
+                }],
+            },
+        )
+        .await
+        .unwrap();
+        let mut drafted_scene = first.read_model.scenes[0].clone();
+        drafted_scene.draft = Some("林辰在雨夜藏起火种线索。".to_owned());
+
+        let event_store = EventStore::new(pool.clone());
+        let expected_version = event_store
+            .aggregate_version(AggregateId(created.novel_id.0))
+            .await
+            .unwrap();
+        event_store
+            .append(
+                &EventEnvelope {
+                    event_id: EventId::new(),
+                    novel_id: created.novel_id,
+                    aggregate_id: AggregateId(created.novel_id.0),
+                    aggregate_version: expected_version + 1,
+                    event_type: DomainEventType::SceneDrafted,
+                    payload_schema_version: 1,
+                    payload_json: json!({ "scene": drafted_scene }),
+                    actor: Actor::Agent("writer".to_owned()),
+                    causation_id: None,
+                    correlation_id: CorrelationId::new(),
+                    idempotency_key: "test-team-primary-created-stale-duplicate".to_owned(),
+                    created_at: OffsetDateTime::now_utc(),
+                },
+                expected_version,
+            )
+            .await
+            .unwrap();
+
+        let second = persist_team_write_chapter_primary_command(
+            &pool,
+            &MockProvider,
+            "mock",
+            7_000,
+            SubmittedWriteChapterCommand {
+                novel_id: Some(created.novel_id),
+                idempotency_key: Some("team-primary-created-stale-duplicate".to_owned()),
+                submissions: vec![crate::workflow::SubmittedSceneDraft {
+                    scene_id: None,
+                    text: "重复提交文本不同，但应复用已完成 job 和重放后的投影。".to_owned(),
+                }],
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(second.job_id, first.job_id);
+        assert!(second.read_model.scenes.iter().any(|scene| {
+            scene
+                .draft
+                .as_deref()
+                .is_some_and(|draft| draft.contains("火种线索"))
+        }));
     }
 
     #[tokio::test]

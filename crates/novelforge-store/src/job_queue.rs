@@ -1,7 +1,10 @@
 use anyhow::{bail, Result};
 
 const MAX_JOB_RETRIES: u64 = 3;
-use novelforge_core::ids::NovelId;
+use novelforge_core::{
+    events::{Actor, DomainEventType, EventEnvelope},
+    ids::{AggregateId, CorrelationId, EventId, NovelId},
+};
 use serde_json::Value;
 use sqlx::SqlitePool;
 use time::OffsetDateTime;
@@ -118,6 +121,8 @@ pub async fn enqueue_job(
     .execute(pool)
     .await?;
 
+    record_job_queued_event(pool, &job).await?;
+
     Ok(job)
 }
 
@@ -170,6 +175,10 @@ async fn update_job_row(
     .bind(queue_job_id)
     .execute(pool)
     .await?;
+
+    if let Some(job) = load_job(pool, queue_job_id).await? {
+        record_job_progress_updated_event(pool, &job).await?;
+    }
 
     Ok(())
 }
@@ -302,6 +311,8 @@ pub async fn record_attempt(
         Some(now_nanos())
     };
 
+    let attempt_id = Uuid::now_v7().to_string();
+
     sqlx::query(
         r#"
         INSERT INTO job_attempts (
@@ -316,7 +327,7 @@ pub async fn record_attempt(
         VALUES (?, ?, ?, ?, ?, ?, ?)
         "#,
     )
-    .bind(Uuid::now_v7().to_string())
+    .bind(&attempt_id)
     .bind(queue_job_id)
     .bind(next_attempt)
     .bind(status)
@@ -326,6 +337,18 @@ pub async fn record_attempt(
     .execute(pool)
     .await?;
 
+    if let Some(job) = load_job(pool, queue_job_id).await? {
+        record_job_attempt_recorded_event(
+            pool,
+            &job,
+            &attempt_id,
+            next_attempt as u64,
+            status,
+            error_kind,
+        )
+        .await?;
+    }
+
     Ok(next_attempt as u64)
 }
 
@@ -333,9 +356,104 @@ fn now_nanos() -> String {
     OffsetDateTime::now_utc().unix_timestamp_nanos().to_string()
 }
 
+async fn record_job_queued_event(pool: &SqlitePool, job: &QueueJob) -> Result<()> {
+    record_job_event(
+        pool,
+        job,
+        DomainEventType::JobQueued,
+        serde_json::json!({
+            "queue_job_id": job.queue_job_id,
+            "job_kind": job.job_kind,
+            "status": job.status,
+            "progress_step": job.progress_step,
+            "progress_percent": job.progress_percent,
+            "payload": job.payload_json,
+        }),
+        "job-queued",
+    )
+    .await
+}
+
+async fn record_job_progress_updated_event(pool: &SqlitePool, job: &QueueJob) -> Result<()> {
+    record_job_event(
+        pool,
+        job,
+        DomainEventType::JobProgressUpdated,
+        serde_json::json!({
+            "queue_job_id": job.queue_job_id,
+            "job_kind": job.job_kind,
+            "status": job.status,
+            "progress_step": job.progress_step,
+            "progress_percent": job.progress_percent,
+        }),
+        "job-progress-updated",
+    )
+    .await
+}
+
+async fn record_job_attempt_recorded_event(
+    pool: &SqlitePool,
+    job: &QueueJob,
+    attempt_id: &str,
+    attempt_number: u64,
+    status: &str,
+    error_kind: Option<&str>,
+) -> Result<()> {
+    record_job_event(
+        pool,
+        job,
+        DomainEventType::JobAttemptRecorded,
+        serde_json::json!({
+            "attempt_id": attempt_id,
+            "queue_job_id": job.queue_job_id,
+            "job_kind": job.job_kind,
+            "attempt_number": attempt_number,
+            "status": status,
+            "error_kind": error_kind,
+        }),
+        "job-attempt-recorded",
+    )
+    .await
+}
+
+async fn record_job_event(
+    pool: &SqlitePool,
+    job: &QueueJob,
+    event_type: DomainEventType,
+    payload_json: Value,
+    idempotency_prefix: &str,
+) -> Result<()> {
+    let Some(novel_id) = job.novel_id else {
+        return Ok(());
+    };
+    let aggregate_id = AggregateId(Uuid::parse_str(&job.queue_job_id)?);
+    let event_store = crate::EventStore::new(pool.clone());
+    let expected_version = event_store.aggregate_version(aggregate_id).await?;
+    let next_version = expected_version + 1;
+    let event = EventEnvelope {
+        event_id: EventId::new(),
+        novel_id,
+        aggregate_id,
+        aggregate_version: next_version,
+        event_type,
+        payload_schema_version: 1,
+        payload_json,
+        actor: Actor::System,
+        causation_id: None,
+        correlation_id: CorrelationId::new(),
+        idempotency_key: format!(
+            "{idempotency_prefix}:{}:event-v{}",
+            job.queue_job_id, next_version
+        ),
+        created_at: OffsetDateTime::now_utc(),
+    };
+    event_store.append(&event, expected_version).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use novelforge_core::events::DomainEventType;
 
     #[tokio::test]
     async fn queued_job_progress_cancel_and_attempts_are_persisted() {
@@ -373,6 +491,93 @@ mod tests {
         cancel_job(&pool, &job.queue_job_id).await.unwrap();
         let cancelled = load_job(&pool, &job.queue_job_id).await.unwrap().unwrap();
         assert_eq!(cancelled.status, "cancelled");
+    }
+
+    #[tokio::test]
+    async fn novel_scoped_job_queue_records_domain_events() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let novel_id = NovelId(Uuid::now_v7());
+
+        let job = enqueue_job(
+            &pool,
+            Some(novel_id),
+            "revision_repair",
+            serde_json::json!({ "chapter_id": "chapter-1" }),
+        )
+        .await
+        .unwrap();
+        update_job_progress(
+            &pool,
+            &job.queue_job_id,
+            "running",
+            "revision_repair_started",
+            10,
+        )
+        .await
+        .unwrap();
+
+        let events = crate::EventStore::new(pool)
+            .load_all(novel_id)
+            .await
+            .unwrap();
+
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].event_type, DomainEventType::JobQueued);
+        assert_eq!(events[0].aggregate_id.0.to_string(), job.queue_job_id);
+        assert_eq!(events[0].aggregate_version, 1);
+        assert_eq!(events[0].payload_json["job_kind"], "revision_repair");
+        assert_eq!(events[0].payload_json["status"], "queued");
+        assert_eq!(events[1].event_type, DomainEventType::JobProgressUpdated);
+        assert_eq!(events[1].aggregate_id.0.to_string(), job.queue_job_id);
+        assert_eq!(events[1].aggregate_version, 2);
+        assert_eq!(events[1].payload_json["status"], "running");
+        assert_eq!(
+            events[1].payload_json["progress_step"],
+            "revision_repair_started"
+        );
+        assert_eq!(events[1].payload_json["progress_percent"], 10);
+    }
+
+    #[tokio::test]
+    async fn novel_scoped_job_attempt_records_domain_event() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let novel_id = NovelId(Uuid::now_v7());
+
+        let job = enqueue_job(
+            &pool,
+            Some(novel_id),
+            "revision_repair",
+            serde_json::json!({ "chapter_id": "chapter-1" }),
+        )
+        .await
+        .unwrap();
+        let attempt = record_attempt(&pool, &job.queue_job_id, "failed", Some("provider_timeout"))
+            .await
+            .unwrap();
+
+        let attempt_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM job_attempts WHERE queue_job_id = ?")
+                .bind(&job.queue_job_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let events = crate::EventStore::new(pool)
+            .load_all(novel_id)
+            .await
+            .unwrap();
+
+        assert_eq!(attempt, 1);
+        assert_eq!(attempt_count, 1);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].event_type, DomainEventType::JobQueued);
+        assert_eq!(events[1].event_type, DomainEventType::JobAttemptRecorded);
+        assert_eq!(events[1].aggregate_id.0.to_string(), job.queue_job_id);
+        assert_eq!(events[1].aggregate_version, 2);
+        assert_eq!(events[1].payload_json["queue_job_id"], job.queue_job_id);
+        assert_eq!(events[1].payload_json["job_kind"], "revision_repair");
+        assert_eq!(events[1].payload_json["attempt_number"], 1);
+        assert_eq!(events[1].payload_json["status"], "failed");
+        assert_eq!(events[1].payload_json["error_kind"], "provider_timeout");
     }
 
     #[tokio::test]

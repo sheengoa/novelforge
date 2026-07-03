@@ -92,7 +92,12 @@ pub fn check_chapters(chapters: &[ChapterInput], thresholds: QualityThresholds) 
 
     for left in 0..bodies.len() {
         for right in (left + 1)..bodies.len() {
-            if bodies[left].chars().count().min(bodies[right].chars().count()) < 500 {
+            if bodies[left]
+                .chars()
+                .count()
+                .min(bodies[right].chars().count())
+                < 500
+            {
                 continue;
             }
             let similarity = prefix_similarity(&bodies[left], &bodies[right]);
@@ -181,7 +186,9 @@ mod tests {
 
     #[test]
     fn detects_repeated_chapters() {
-        let repeated = "夜雨落在山门前，少年背着断剑登上石阶。\n\n他压住丹田里的火种，听见台下有人嘲笑。".repeat(20);
+        let repeated =
+            "夜雨落在山门前，少年背着断剑登上石阶。\n\n他压住丹田里的火种，听见台下有人嘲笑。"
+                .repeat(20);
         let report = check_chapters(
             &[
                 ChapterInput {

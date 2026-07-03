@@ -1,11 +1,11 @@
 //! 章节富类型与 `ChapterRow` 的映射,以及保存/加载/列举。
 
 use anyhow::Result;
-use novelforge_core::ids::NovelId;
+use novelforge_core::ids::{ChapterId, NovelId};
 use novelforge_core::models::FinalVerdict;
 use sqlx::SqlitePool;
 
-use crate::series::chapter::{Chapter, ChapterBody, ChapterStatus};
+use crate::series::chapter::{Chapter, ChapterAnnotation, ChapterBody, ChapterStatus};
 
 fn verdict_to_str(verdict: &FinalVerdict) -> &'static str {
     match verdict {
@@ -33,6 +33,12 @@ fn to_row(chapter: &Chapter) -> Result<novelforge_store::chapters::ChapterRow> {
         chapter_index: chapter.index,
         title: chapter.title.clone(),
         status: chapter.status.as_str().to_owned(),
+        draft: chapter.draft.clone(),
+        content: chapter.content.clone(),
+        annotations_json: serde_json::to_string(&chapter.annotations)?,
+        word_count: chapter.word_count,
+        length_target_min: chapter.length_target_min,
+        length_target_max: chapter.length_target_max,
         plan_json: None, // 后续阶段填入 ChapterPlan
         body_json: chapter
             .body
@@ -43,6 +49,7 @@ fn to_row(chapter: &Chapter) -> Result<novelforge_store::chapters::ChapterRow> {
             .final_verdict
             .as_ref()
             .map(|v| verdict_to_str(v).to_owned()),
+        published_at: chapter.published_at.clone(),
     })
 }
 
@@ -52,19 +59,31 @@ fn from_row(row: novelforge_store::chapters::ChapterRow) -> Result<Chapter> {
         .as_deref()
         .map(serde_json::from_str)
         .transpose()?;
+    let annotations: Vec<ChapterAnnotation> = serde_json::from_str(&row.annotations_json)?;
     Ok(Chapter {
         id: row.chapter_id,
         novel_id: row.novel_id,
         index: row.chapter_index,
         title: row.title,
         status: ChapterStatus::parse_str(&row.status),
+        draft: row.draft,
+        content: row.content,
+        annotations,
+        word_count: row.word_count,
+        length_target_min: row.length_target_min,
+        length_target_max: row.length_target_max,
         body,
         final_verdict: row.final_verdict.as_deref().and_then(verdict_from_str),
+        published_at: row.published_at,
     })
 }
 
 pub async fn save_chapter(pool: &SqlitePool, chapter: &Chapter) -> Result<()> {
     novelforge_store::chapters::upsert_chapter(pool, &to_row(chapter)?).await
+}
+
+pub async fn save_chapter_with_event(pool: &SqlitePool, chapter: &Chapter) -> Result<()> {
+    novelforge_store::chapters::upsert_chapter_with_event(pool, &to_row(chapter)?).await
 }
 
 pub async fn load_chapter(
@@ -73,6 +92,27 @@ pub async fn load_chapter(
     index: u32,
 ) -> Result<Option<Chapter>> {
     novelforge_store::chapters::load_chapter(pool, novel_id, index)
+        .await?
+        .map(from_row)
+        .transpose()
+}
+
+pub async fn load_chapter_by_id(
+    pool: &SqlitePool,
+    novel_id: NovelId,
+    chapter_id: ChapterId,
+) -> Result<Option<Chapter>> {
+    novelforge_store::chapters::load_chapter_by_id(pool, novel_id, chapter_id)
+        .await?
+        .map(from_row)
+        .transpose()
+}
+
+pub async fn load_chapter_by_chapter_id(
+    pool: &SqlitePool,
+    chapter_id: ChapterId,
+) -> Result<Option<Chapter>> {
+    novelforge_store::chapters::load_chapter_by_chapter_id(pool, chapter_id)
         .await?
         .map(from_row)
         .transpose()
@@ -109,6 +149,12 @@ mod tests {
             index,
             title: format!("第 {index} 章"),
             status: ChapterStatus::Published,
+            draft: Some("用户草稿".to_owned()),
+            content: Some("发布正文".to_owned()),
+            annotations: vec![],
+            word_count: 4,
+            length_target_min: Some(7000),
+            length_target_max: Some(10000),
             body: Some(ChapterBody {
                 scenes: vec![DraftScene {
                     scene_id: SceneId::new(),
@@ -120,6 +166,7 @@ mod tests {
                 char_count: 4,
             }),
             final_verdict: Some(FinalVerdict::Pass),
+            published_at: Some("2026-07-01T12:00:00Z".to_owned()),
         }
     }
 

@@ -81,13 +81,29 @@ async fn run_restore(database_url: &str, backup_path: &str) -> anyhow::Result<St
     std::fs::copy(database_path, &target_path)?;
 
     let pool = novelforge_store::db::connect(database_url).await?;
+    let rebuilt_projection_count = rebuild_restored_read_model_projections(&pool).await?;
     pool.close().await;
 
     Ok(format!(
-        "Restore complete: {}\n{}",
+        "Restore complete: {}\n{}\nProjection rebuild: {} read model(s)",
         target_path.display(),
-        preflight.render()
+        preflight.render(),
+        rebuilt_projection_count
     ))
+}
+
+async fn rebuild_restored_read_model_projections(pool: &sqlx::SqlitePool) -> anyhow::Result<usize> {
+    let novels = novelforge_store::novels::list_novels(pool).await?;
+    let mut rebuilt = 0;
+    for novel in novels {
+        if novelforge_engine::product_runtime::rebuild_read_model_projection(pool, novel.novel_id)
+            .await?
+            .is_some()
+        {
+            rebuilt += 1;
+        }
+    }
+    Ok(rebuilt)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -399,6 +415,181 @@ mod tests {
         format!("sqlite:{}", path.display())
     }
 
+    async fn insert_v2_restore_fixture(pool: &sqlx::SqlitePool) {
+        let novel_id = "018ff100-0000-7000-8000-000000000001";
+        let chapter_id = "018ff100-0000-7000-8000-000000000002";
+        let outline_id = "018ff100-0000-7000-8000-000000000003";
+        let arc_id = "018ff100-0000-7000-8000-000000000004";
+        let beat_id = "018ff100-0000-7000-8000-000000000005";
+        let novel_id_value =
+            novelforge_core::ids::NovelId(uuid::Uuid::parse_str(novel_id).unwrap());
+        let chapter_id_value =
+            novelforge_core::ids::ChapterId(uuid::Uuid::parse_str(chapter_id).unwrap());
+        let beat_id_value = uuid::Uuid::parse_str(beat_id).unwrap();
+
+        novelforge_store::series_state::upsert_series_state_with_event(
+            pool,
+            &novelforge_store::series_state::SeriesStateRow {
+                novel_id: novel_id_value,
+                state_json: r#"{"current_chapter":1}"#.to_owned(),
+                updated_at: "2026-07-01T00:00:00Z".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        novelforge_store::chapters::upsert_chapter_with_event(
+            pool,
+            &novelforge_store::chapters::ChapterRow {
+                chapter_id: chapter_id_value,
+                novel_id: novel_id_value,
+                chapter_index: 1,
+                title: "第一章".to_owned(),
+                status: "published".to_owned(),
+                plan_json: Some(r#"{"goal":"开篇"}"#.to_owned()),
+                body_json: None,
+                final_verdict: None,
+                draft: Some("草稿".to_owned()),
+                content: Some("正文".to_owned()),
+                annotations_json: r#"[{"severity":"world_rule"}]"#.to_owned(),
+                word_count: 2,
+                length_target_min: Some(7000),
+                length_target_max: Some(10000),
+                published_at: Some("2026-07-01T00:01:00Z".to_owned()),
+            },
+        )
+        .await
+        .unwrap();
+        novelforge_store::chapters::insert_chapter_snapshot_with_event(
+            pool,
+            novel_id_value,
+            &novelforge_store::chapters::ChapterSnapshotRow {
+                id: uuid::Uuid::parse_str("018ff100-0000-7000-8000-000000000006").unwrap(),
+                chapter_id: chapter_id_value,
+                snapshot_type: "post_revise".to_owned(),
+                content: "正文".to_owned(),
+                created_at: "2026-07-01T00:02:00Z".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        let outline = novelforge_store::master_outline::MasterOutlineRow {
+            id: uuid::Uuid::parse_str(outline_id).unwrap(),
+            novel_id: novel_id_value,
+            branch_id: None,
+            version: 1,
+            title: "总纲".to_owned(),
+            premise: "前提".to_owned(),
+            ending_anchor: "结局".to_owned(),
+            status: "Active".to_owned(),
+            created_at: "2026-07-01T00:00:00Z".to_owned(),
+            updated_at: "2026-07-01T00:00:00Z".to_owned(),
+        };
+        let arc = novelforge_store::master_outline::ArcRow {
+            id: uuid::Uuid::parse_str(arc_id).unwrap(),
+            outline_id: outline.id,
+            arc_index: 1,
+            title: "第一卷".to_owned(),
+            summary: "卷概要".to_owned(),
+            chapter_range_start: Some(1),
+            chapter_range_end: Some(10),
+            status: "Draft".to_owned(),
+            created_at: "2026-07-01T00:01:00Z".to_owned(),
+            updated_at: "2026-07-01T00:01:00Z".to_owned(),
+        };
+        let beat = novelforge_store::master_outline::MasterBeatRow {
+            id: beat_id_value,
+            arc_id: arc.id,
+            beat_type: "Setup".to_owned(),
+            chapter_slot: Some(1),
+            anchored: true,
+            intensity: 0.5,
+            summary: "关键情节点".to_owned(),
+            constraints_json: "[]".to_owned(),
+            foreshadowing_json: "[]".to_owned(),
+            character_refs_json: "[]".to_owned(),
+            plotlines_json: "[]".to_owned(),
+            dependencies_json: "[]".to_owned(),
+            sort_order: 0,
+            created_at: "2026-07-01T00:02:00Z".to_owned(),
+            updated_at: "2026-07-01T00:02:00Z".to_owned(),
+        };
+        novelforge_store::master_outline::insert_master_outline_tree_with_event(
+            pool,
+            &outline,
+            &[(arc, vec![beat])],
+        )
+        .await
+        .unwrap();
+        novelforge_store::world_bible::upsert_world_bible_with_event(
+            pool,
+            &novelforge_store::world_bible::WorldBibleRow {
+                novel_id: novel_id_value,
+                settings_json: "[]".to_owned(),
+                rules_json: r#"[{"id":"rule-1"}]"#.to_owned(),
+                locations_json: "[]".to_owned(),
+                timeline_json: "[]".to_owned(),
+                version: 1,
+                updated_at: "2026-07-01T00:03:00Z".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        novelforge_store::characters::upsert_character_with_event(
+            pool,
+            &novelforge_store::characters::CharacterRow {
+                id: uuid::Uuid::parse_str("018ff100-0000-7000-8000-000000000007").unwrap(),
+                novel_id: novel_id_value,
+                name: "林越".to_owned(),
+                aliases_json: "[]".to_owned(),
+                role: "protagonist".to_owned(),
+                traits_json: "[]".to_owned(),
+                relationships_json: "[]".to_owned(),
+                arc_stage: "awakening".to_owned(),
+                arc_beats_json: "[]".to_owned(),
+                rule_bindings_json: "[]".to_owned(),
+                first_appearance_chapter: Some(1),
+                status: "active".to_owned(),
+                died_in_chapter: None,
+                updated_at: "2026-07-01T00:04:00Z".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        novelforge_store::plotlines::upsert_plot_line_with_event(
+            pool,
+            &novelforge_store::plotlines::PlotLineRow {
+                id: uuid::Uuid::parse_str("018ff100-0000-7000-8000-000000000008").unwrap(),
+                novel_id: novel_id_value,
+                name: "主线".to_owned(),
+                line_type: "main".to_owned(),
+                priority: 9,
+                status: "active".to_owned(),
+                last_chapter_progressed: Some(1),
+                forget_risk_score: 0.1,
+                notes_json: "[]".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        novelforge_store::plotlines::insert_deviation_log_with_event(
+            pool,
+            novel_id_value,
+            &novelforge_store::plotlines::DeviationLogRow {
+                id: uuid::Uuid::parse_str("018ff100-0000-7000-8000-000000000009").unwrap(),
+                chapter_id: chapter_id_value,
+                beat_id: beat_id_value,
+                severity: "Minor".to_owned(),
+                category: "BeatDrift".to_owned(),
+                description: "轻微偏移".to_owned(),
+                resolution: "Accepted".to_owned(),
+                resolved_at: None,
+                created_at: "2026-07-01T00:05:00Z".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    }
+
     #[tokio::test]
     async fn defaults_to_doctor() {
         let output = handle_command(None, &test_database_url("defaults"))
@@ -437,8 +628,8 @@ mod tests {
             .await
             .unwrap();
         assert!(output.contains("Demo seed ready: Ember Ascendant"));
-        assert!(output.contains("accepted_scene_count: 2"));
-        assert!(output.contains("blocked_scene_count: 1"));
+        assert!(output.contains("accepted_scene_count: 3"));
+        assert!(output.contains("blocked_scene_count: 0"));
 
         let pool = novelforge_store::db::connect(&database_url).await.unwrap();
         assert!(
@@ -652,6 +843,138 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    #[tokio::test]
+    async fn restore_preserves_v2_series_tables() {
+        let database_url = test_database_url("restore-v2-source");
+        let pool = novelforge_store::db::connect(&database_url).await.unwrap();
+        insert_v2_restore_fixture(&pool).await;
+        pool.close().await;
+
+        let output_dir = std::env::temp_dir().join(format!(
+            "novelforge-restore-v2-backup-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&output_dir);
+        handle_command(
+            Some(&format!("backup:{}", output_dir.display())),
+            &database_url,
+        )
+        .await
+        .unwrap();
+
+        let restore_database_url = test_database_url("restore-v2-target");
+        handle_command(
+            Some(&format!("restore:{}", output_dir.display())),
+            &restore_database_url,
+        )
+        .await
+        .unwrap();
+
+        let restored = novelforge_store::db::connect(&restore_database_url)
+            .await
+            .unwrap();
+        for table in [
+            "chapters",
+            "series_state",
+            "master_outline",
+            "world_bible",
+            "characters",
+            "plot_lines",
+            "chapter_snapshots",
+            "deviation_log",
+        ] {
+            let sql = format!("SELECT COUNT(*) FROM {table}");
+            let count: i64 = sqlx::query_scalar(&sql).fetch_one(&restored).await.unwrap();
+            assert_eq!(count, 1, "expected restored row in {table}");
+        }
+        let event_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM event_store WHERE event_type IN (
+                'chapter_upserted',
+                'series_state_upserted',
+                'chapter_snapshot_upserted',
+                'master_outline_upserted',
+                'world_bible_upserted',
+                'character_upserted',
+                'plot_line_upserted',
+                'deviation_log_upserted'
+            )",
+        )
+        .fetch_one(&restored)
+        .await
+        .unwrap();
+        assert_eq!(
+            event_count, 8,
+            "expected restored V2 fixture projection events"
+        );
+    }
+
+    #[tokio::test]
+    async fn restore_rebuilds_read_model_projection_from_events() {
+        let database_url = test_database_url("restore-projection-source");
+        let pool = novelforge_store::db::connect(&database_url).await.unwrap();
+        let created = novelforge_engine::product_runtime::create_novel(
+            &pool,
+            novelforge_core::api::CreateNovelRequest {
+                title: "Ash Crown".to_owned(),
+                target_reader: "Progression readers".to_owned(),
+                long_term_promise: "A fallen heir rebuilds a flame empire.".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query("DELETE FROM read_model_current WHERE novel_id = ?")
+            .bind(created.novel_id.0.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM projection_status WHERE novel_id = ?")
+            .bind(created.novel_id.0.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+
+        let output_dir = std::env::temp_dir().join(format!(
+            "novelforge-restore-projection-backup-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&output_dir);
+        handle_command(
+            Some(&format!("backup:{}", output_dir.display())),
+            &database_url,
+        )
+        .await
+        .unwrap();
+
+        let restore_database_url = test_database_url("restore-projection-target");
+        handle_command(
+            Some(&format!("restore:{}", output_dir.display())),
+            &restore_database_url,
+        )
+        .await
+        .unwrap();
+
+        let restored = novelforge_store::db::connect(&restore_database_url)
+            .await
+            .unwrap();
+        let projection_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM read_model_current WHERE novel_id = ?")
+                .bind(created.novel_id.0.to_string())
+                .fetch_one(&restored)
+                .await
+                .unwrap();
+        let status_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM projection_status WHERE novel_id = ? AND projection_name = 'read_model_current'",
+        )
+        .bind(created.novel_id.0.to_string())
+        .fetch_one(&restored)
+        .await
+        .unwrap();
+
+        assert_eq!(projection_count, 1);
+        assert_eq!(status_count, 1);
     }
 
     #[tokio::test]

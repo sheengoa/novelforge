@@ -1348,13 +1348,7 @@ mod tests {
         let draft = build_chapter_draft(chapter_id, &[scene]);
 
         assert!(!draft.chapter_text.contains("hidden ember secret"));
-        assert_eq!(
-            draft
-                .chapter_text
-                .matches("林辰停在试炼台边")
-                .count(),
-            10
-        );
+        assert_eq!(draft.chapter_text.matches("林辰停在试炼台边").count(), 10);
         assert!(draft.chapter_text.contains("\n\n"));
         assert!(draft
             .chapter_text

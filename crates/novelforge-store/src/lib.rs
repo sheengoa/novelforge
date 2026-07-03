@@ -1,15 +1,24 @@
 pub mod chapters;
+pub mod characters;
 pub mod db;
 pub mod drafts;
 pub mod event_store;
+pub mod guided_setup;
+pub mod interventions;
 pub mod job_queue;
 pub mod jobs;
+pub mod master_outline;
 pub mod novels;
 pub mod operation_history;
+pub mod plotlines;
 pub mod projections;
 pub mod quality_confirmation;
+pub mod revision_hunks;
+pub mod revision_requests;
+pub mod series_state;
 pub mod settings;
 pub mod telemetry;
+pub mod world_bible;
 
 pub use event_store::EventStore;
 
@@ -78,6 +87,323 @@ mod phase_2_schema_tests {
             .unwrap();
         let has_unique = rows.iter().any(|row| row.get::<i64, _>("unique") == 1);
         assert!(has_unique, "chapters must have a UNIQUE constraint");
+    }
+
+    #[tokio::test]
+    async fn v2_chapter_columns_exist_after_migration() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let rows = sqlx::query("PRAGMA table_info(chapters)")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        let columns = rows
+            .iter()
+            .map(|row| row.get::<String, _>("name"))
+            .collect::<std::collections::BTreeSet<_>>();
+
+        for column in [
+            "draft",
+            "content",
+            "annotations_json",
+            "word_count",
+            "length_target_min",
+            "length_target_max",
+            "published_at",
+        ] {
+            assert!(columns.contains(column), "missing chapters.{column}");
+        }
+    }
+
+    #[tokio::test]
+    async fn chapter_snapshots_table_exists_after_migration() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'chapter_snapshots'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 1, "missing chapter_snapshots");
+    }
+
+    #[tokio::test]
+    async fn master_outline_tables_exist_after_migration() {
+        let pool = crate::db::connect_memory().await.unwrap();
+
+        for table in [
+            "master_outline",
+            "arcs",
+            "master_beats",
+            "master_outline_snapshots",
+            "master_outline_branches",
+            "chapter_anchor",
+            "world_bible",
+            "characters",
+            "plot_lines",
+            "deviation_log",
+        ] {
+            let count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
+            )
+            .bind(table)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(count, 1, "missing table {table}");
+        }
+    }
+
+    #[tokio::test]
+    async fn master_outline_core_columns_exist_after_migration() {
+        let pool = crate::db::connect_memory().await.unwrap();
+
+        for (table, expected_columns) in [
+            (
+                "master_outline",
+                vec![
+                    "id",
+                    "novel_id",
+                    "branch_id",
+                    "version",
+                    "title",
+                    "premise",
+                    "ending_anchor",
+                    "status",
+                    "created_at",
+                    "updated_at",
+                ],
+            ),
+            (
+                "arcs",
+                vec![
+                    "id",
+                    "outline_id",
+                    "arc_index",
+                    "title",
+                    "summary",
+                    "chapter_range_start",
+                    "chapter_range_end",
+                    "status",
+                    "created_at",
+                    "updated_at",
+                ],
+            ),
+            (
+                "master_beats",
+                vec![
+                    "id",
+                    "arc_id",
+                    "beat_type",
+                    "chapter_slot",
+                    "anchored",
+                    "intensity",
+                    "summary",
+                    "constraints_json",
+                    "foreshadowing_json",
+                    "character_refs_json",
+                    "plotlines_json",
+                    "dependencies_json",
+                    "sort_order",
+                    "created_at",
+                    "updated_at",
+                ],
+            ),
+            (
+                "chapter_anchor",
+                vec![
+                    "id",
+                    "chapter_id",
+                    "beat_id",
+                    "constraints_json",
+                    "was_satisfied",
+                    "fidelity_score",
+                    "created_at",
+                ],
+            ),
+        ] {
+            let rows = sqlx::query(&format!("PRAGMA table_info({table})"))
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+            let columns = rows
+                .iter()
+                .map(|row| row.get::<String, _>("name"))
+                .collect::<std::collections::BTreeSet<_>>();
+
+            for column in expected_columns {
+                assert!(columns.contains(column), "missing {table}.{column}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn world_bible_columns_exist_after_migration() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let rows = sqlx::query("PRAGMA table_info(world_bible)")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        let columns = rows
+            .iter()
+            .map(|row| row.get::<String, _>("name"))
+            .collect::<std::collections::BTreeSet<_>>();
+
+        for column in [
+            "novel_id",
+            "settings_json",
+            "rules_json",
+            "locations_json",
+            "timeline_json",
+            "version",
+            "updated_at",
+        ] {
+            assert!(columns.contains(column), "missing world_bible.{column}");
+        }
+    }
+
+    #[tokio::test]
+    async fn characters_columns_exist_after_migration() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let rows = sqlx::query("PRAGMA table_info(characters)")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        let columns = rows
+            .iter()
+            .map(|row| row.get::<String, _>("name"))
+            .collect::<std::collections::BTreeSet<_>>();
+
+        for column in [
+            "id",
+            "novel_id",
+            "name",
+            "aliases_json",
+            "role",
+            "traits_json",
+            "relationships_json",
+            "arc_stage",
+            "arc_beats_json",
+            "rule_bindings_json",
+            "first_appearance_chapter",
+            "status",
+            "died_in_chapter",
+            "updated_at",
+        ] {
+            assert!(columns.contains(column), "missing characters.{column}");
+        }
+    }
+
+    #[tokio::test]
+    async fn plotline_and_deviation_columns_exist_after_migration() {
+        let pool = crate::db::connect_memory().await.unwrap();
+
+        for (table, expected_columns) in [
+            (
+                "plot_lines",
+                vec![
+                    "id",
+                    "novel_id",
+                    "name",
+                    "type",
+                    "priority",
+                    "status",
+                    "last_chapter_progressed",
+                    "forget_risk_score",
+                    "notes_json",
+                ],
+            ),
+            (
+                "deviation_log",
+                vec![
+                    "id",
+                    "chapter_id",
+                    "beat_id",
+                    "severity",
+                    "category",
+                    "description",
+                    "resolution",
+                    "resolved_at",
+                    "created_at",
+                ],
+            ),
+        ] {
+            let rows = sqlx::query(&format!("PRAGMA table_info({table})"))
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+            let columns = rows
+                .iter()
+                .map(|row| row.get::<String, _>("name"))
+                .collect::<std::collections::BTreeSet<_>>();
+
+            for column in expected_columns {
+                assert!(columns.contains(column), "missing {table}.{column}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn revision_request_columns_exist_after_migration() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let rows = sqlx::query("PRAGMA table_info(revision_requests)")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        let columns = rows
+            .iter()
+            .map(|row| row.get::<String, _>("name"))
+            .collect::<std::collections::BTreeSet<_>>();
+
+        for column in [
+            "id",
+            "job_id",
+            "chapter_id",
+            "status",
+            "decision",
+            "revision_hunk_id",
+            "instruction",
+            "quote_text",
+            "quote_start_char",
+            "quote_end_char",
+            "created_at",
+            "updated_at",
+        ] {
+            assert!(
+                columns.contains(column),
+                "missing revision_requests.{column}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn interventions_columns_exist_after_migration() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let rows = sqlx::query("PRAGMA table_info(interventions)")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        let columns = rows
+            .iter()
+            .map(|row| row.get::<String, _>("name"))
+            .collect::<std::collections::BTreeSet<_>>();
+
+        for column in [
+            "id",
+            "novel_id",
+            "chapter_id",
+            "point",
+            "label",
+            "description",
+            "actions_json",
+            "status",
+            "decision",
+            "decision_note",
+            "created_at",
+            "updated_at",
+            "resolved_at",
+        ] {
+            assert!(columns.contains(column), "missing interventions.{column}");
+        }
     }
 
     #[tokio::test]

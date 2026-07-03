@@ -1,4 +1,8 @@
 use anyhow::Result;
+use novelforge_core::{
+    events::{Actor, DomainEventType, EventEnvelope},
+    ids::{AggregateId, CorrelationId, EventId, NovelId},
+};
 use sqlx::SqlitePool;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -20,6 +24,31 @@ pub async fn record_operation(
     message: &str,
     payload: serde_json::Value,
 ) -> Result<()> {
+    insert_operation(pool, kind, status, message, payload)
+        .await
+        .map(|_| ())
+}
+
+pub async fn record_operation_for_novel(
+    pool: &SqlitePool,
+    novel_id: NovelId,
+    kind: &str,
+    status: &str,
+    message: &str,
+    payload: serde_json::Value,
+) -> Result<()> {
+    let operation_id = insert_operation(pool, kind, status, message, payload.clone()).await?;
+    record_operation_event(pool, novel_id, operation_id, kind, status, message, payload).await
+}
+
+async fn insert_operation(
+    pool: &SqlitePool,
+    kind: &str,
+    status: &str,
+    message: &str,
+    payload: serde_json::Value,
+) -> Result<Uuid> {
+    let operation_id = Uuid::now_v7();
     let now = OffsetDateTime::now_utc().unix_timestamp_nanos().to_string();
 
     sqlx::query(
@@ -35,7 +64,7 @@ pub async fn record_operation(
         VALUES (?, ?, ?, ?, ?, ?)
         "#,
     )
-    .bind(Uuid::now_v7().to_string())
+    .bind(operation_id.to_string())
     .bind(kind)
     .bind(status)
     .bind(message)
@@ -44,7 +73,43 @@ pub async fn record_operation(
     .execute(pool)
     .await?;
 
-    Ok(())
+    Ok(operation_id)
+}
+
+async fn record_operation_event(
+    pool: &SqlitePool,
+    novel_id: NovelId,
+    operation_id: Uuid,
+    kind: &str,
+    status: &str,
+    message: &str,
+    payload: serde_json::Value,
+) -> Result<()> {
+    let aggregate_id = AggregateId(operation_id);
+    let event_store = crate::EventStore::new(pool.clone());
+    let expected_version = event_store.aggregate_version(aggregate_id).await?;
+    let next_version = expected_version + 1;
+    let event = EventEnvelope {
+        event_id: EventId::new(),
+        novel_id,
+        aggregate_id,
+        aggregate_version: next_version,
+        event_type: DomainEventType::OperationRecorded,
+        payload_schema_version: 1,
+        payload_json: serde_json::json!({
+            "operation_id": operation_id,
+            "operation_kind": kind,
+            "status": status,
+            "message": message,
+            "payload": payload,
+        }),
+        actor: Actor::System,
+        causation_id: None,
+        correlation_id: CorrelationId::new(),
+        idempotency_key: format!("operation-recorded:{operation_id}:event-v{next_version}"),
+        created_at: OffsetDateTime::now_utc(),
+    };
+    event_store.append(&event, expected_version).await
 }
 
 pub async fn list_operations(pool: &SqlitePool, limit: u32) -> Result<Vec<OperationHistoryRow>> {
@@ -85,6 +150,7 @@ pub async fn list_operations(pool: &SqlitePool, limit: u32) -> Result<Vec<Operat
 #[cfg(test)]
 mod tests {
     use super::*;
+    use novelforge_core::ids::NovelId;
 
     #[tokio::test]
     async fn records_and_lists_operations_newest_first() {
@@ -141,5 +207,35 @@ mod tests {
         assert_eq!(operations[0].operation_kind, "provider_call");
         assert_eq!(operations[0].status, "error");
         assert_eq!(operations[2].operation_kind, "restore");
+    }
+
+    #[tokio::test]
+    async fn records_operation_domain_event_when_novel_context_is_available() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let novel_id = NovelId::new();
+
+        record_operation_for_novel(
+            &pool,
+            novel_id,
+            "backup",
+            "ok",
+            "backup created",
+            serde_json::json!({ "path": "backup-a" }),
+        )
+        .await
+        .unwrap();
+
+        let event_store = crate::EventStore::new(pool);
+        let events = event_store.load_all(novel_id).await.unwrap();
+
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0].event_type,
+            novelforge_core::events::DomainEventType::OperationRecorded
+        );
+        assert_eq!(events[0].payload_json["operation_kind"], "backup");
+        assert_eq!(events[0].payload_json["status"], "ok");
+        assert_eq!(events[0].payload_json["message"], "backup created");
+        assert_eq!(events[0].payload_json["payload"]["path"], "backup-a");
     }
 }

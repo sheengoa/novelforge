@@ -76,13 +76,26 @@ pub async fn projection_is_current(
     projection_name: &str,
     novel_id: NovelId,
 ) -> Result<bool> {
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM projection_status WHERE projection_name = ? AND novel_id = ?",
+    let projection_last_event_id: Option<String> = sqlx::query_scalar(
+        "SELECT last_event_id FROM projection_status WHERE projection_name = ? AND novel_id = ?",
     )
     .bind(projection_name)
     .bind(novel_id.0.to_string())
-    .fetch_one(pool)
+    .fetch_optional(pool)
     .await?;
 
-    Ok(count > 0)
+    let latest_event_id: Option<String> = sqlx::query_scalar(
+        r#"
+        SELECT event_id
+        FROM event_store
+        WHERE novel_id = ?
+        ORDER BY sequence DESC
+        LIMIT 1
+        "#,
+    )
+    .bind(novel_id.0.to_string())
+    .fetch_optional(pool)
+    .await?;
+
+    Ok(projection_last_event_id.is_some() && projection_last_event_id == latest_event_id)
 }

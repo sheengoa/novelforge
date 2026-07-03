@@ -1,18 +1,31 @@
 use axum::{
-    extract::{rejection::JsonRejection, Json as ExtractJson, Path, State},
+    extract::{rejection::JsonRejection, Json as ExtractJson, Path, Query, State},
     http::{HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
 use novelforge_core::api::{
-    CreateNovelRequest, CurrentReadModel, GeneratePreviewRequest, GeneratePreviewResponse,
-    JobRequest, JobResponse, JobStatusResponse, ListNovelsResponse, NovelExportFormat,
-    ProviderHealthResponse, ProviderSettingsRequest, QualityConfirmationRequest,
-    QualityConfirmationResponse, RecoveryActionResponse, SaveSceneDraftRequest, SceneDraftResponse,
-    SettingsResponse, StartWriteChapterRequest, ValidationError,
+    ApplyRevisionHunkRequest, ApplyRevisionHunkResponse, ArcDto, ChapterAnnotationDto,
+    ChapterResponse, ChapterSnapshotResponse, CharacterResponse, CreateChapterRequest,
+    CreateCharacterRequest, CreateNovelRequest, CrossEntityFindingDto, CrossEntityValidationReport,
+    CurrentReadModel, DeferGuidedSetupCrossValidationRequest, GeneratePreviewRequest,
+    GeneratePreviewResponse, GuidedSetupDraftRequest, GuidedSetupDraftResponse, GuidedSetupRequest,
+    GuidedSetupResponse, InterventionResponse, JobRequest, JobResponse, JobStatusResponse,
+    ListChapterSnapshotsResponse, ListChaptersResponse, ListCharactersResponse,
+    ListInterventionsResponse, ListMasterOutlineBranchesResponse,
+    ListMasterOutlineSnapshotsResponse, ListNovelsResponse, MasterBeatDto,
+    MasterOutlineBranchDiffItem, MasterOutlineBranchMergeDecision, MasterOutlineBranchResponse,
+    MasterOutlineResponse, MasterOutlineSnapshotResponse, MergeMasterOutlineBranchRequest,
+    NovelExportFormat, PendingInterventionDto, ProduceNextChapterRequest,
+    ProduceNextChapterResponse, ProviderHealthResponse, ProviderSettingsRequest,
+    QualityConfirmationRequest, QualityConfirmationResponse, RecoveryActionResponse,
+    ResolveInterventionRequest, ResolveInterventionResponse, RevisionRepairJobResponse,
+    RevisionRepairJobStatus, SaveSceneDraftRequest, SceneDraftResponse, SettingsResponse,
+    StageHistoryDto, StartWriteChapterRequest, UpdateChapterRequest, UpsertMasterOutlineRequest,
+    UpsertWorldBibleRequest, ValidationError, WorldBibleResponse,
 };
 use novelforge_core::events::WorkflowEventType;
-use novelforge_core::ids::{JobId, NovelId, SceneId};
+use novelforge_core::ids::{ChapterId, JobId, NovelId, SceneId};
 use novelforge_core::models::{AuditSeverity, FinalVerdict, RiskAction};
 use novelforge_engine::{
     agent_runtime::{build_agent_request, record_agent_call, AgentCallTelemetry, AgentKind},
@@ -20,6 +33,10 @@ use novelforge_engine::{
         load_or_rebuild_demo_read_model, persist_submitted_write_chapter_command,
         persist_write_chapter_with_provider_metadata_target, PersistedWriteChapterResult,
         SubmittedWriteChapterCommand,
+    },
+    series::{
+        master_outline::{BeatType, Constraint, MasterBeat},
+        validation::{validate_cross_entity, ValidationSeverity},
     },
     workflow::{SubmittedSceneDraft, WorkflowResult},
 };
@@ -40,9 +57,59 @@ use std::{
     pin::Pin,
     time::{SystemTime, UNIX_EPOCH},
 };
+use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::app::AppState;
+use crate::{app::AppState, ws::V2WsFrame};
+
+#[derive(Debug, Default)]
+struct OutlineUpdateDecision {
+    note: Option<String>,
+    target_node: Option<String>,
+    merge_strategy: Option<String>,
+    dependency_impact: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ArcUpdateField {
+    Title,
+    Summary,
+    ChapterRangeStart,
+    ChapterRangeEnd,
+    Status,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BeatUpdateField {
+    Summary,
+    BeatType,
+    ChapterSlot,
+    Constraints,
+    Foreshadowing,
+    CharacterRefs,
+    Plotlines,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BeatJsonPathTarget {
+    arc_index: u32,
+    beat_index: u32,
+    field: BeatUpdateField,
+    path: Vec<JsonPathSegment>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum JsonPathSegment {
+    Key(String),
+    Index(usize),
+}
+
+#[derive(Clone, Debug)]
+struct AutoBindWorldRule {
+    id: String,
+    description: String,
+    params: serde_json::Map<String, serde_json::Value>,
+}
 
 #[derive(Debug, Serialize)]
 pub struct HealthResponse {
@@ -59,6 +126,11 @@ pub struct WriteChapterResponse {
 #[derive(Debug, Serialize)]
 pub struct ErrorResponse {
     error: &'static str,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct ListInterventionsQuery {
+    status: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -149,6 +221,2979 @@ pub async fn list_novels(State(state): State<AppState>) -> Response {
                 .into_response()
         }
     }
+}
+
+pub async fn create_chapter(
+    State(state): State<AppState>,
+    Path(novel_id): Path<String>,
+    ExtractJson(request): ExtractJson<CreateChapterRequest>,
+) -> Response {
+    let Ok(novel_uuid) = novel_id.parse() else {
+        return bad_request("invalid_novel_id");
+    };
+    if let Err(error) = request.validate() {
+        return validation_error(error);
+    }
+
+    let novel_id = NovelId(novel_uuid);
+    let index =
+        match novelforge_engine::series::persistence::next_chapter_index(&state.pool, novel_id)
+            .await
+        {
+            Ok(index) => index,
+            Err(error) => {
+                tracing::error!(error = %error, "failed to allocate chapter index");
+                return internal_error("chapter_unavailable");
+            }
+        };
+    let chapter = novelforge_engine::series::chapter::Chapter {
+        id: ChapterId::new(),
+        novel_id,
+        index,
+        title: request.title.trim().to_owned(),
+        status: novelforge_engine::series::chapter::ChapterStatus::Draft,
+        draft: request.draft,
+        content: None,
+        annotations: vec![],
+        word_count: 0,
+        length_target_min: request.length_target_min,
+        length_target_max: request.length_target_max,
+        body: None,
+        final_verdict: None,
+        published_at: None,
+    };
+
+    match novelforge_engine::series::persistence::save_chapter_with_event(&state.pool, &chapter)
+        .await
+    {
+        Ok(()) => (StatusCode::CREATED, Json(chapter_response(chapter))).into_response(),
+        Err(error) => {
+            tracing::error!(error = %error, "failed to create chapter");
+            internal_error("chapter_unavailable")
+        }
+    }
+}
+
+pub async fn list_chapters(
+    State(state): State<AppState>,
+    Path(novel_id): Path<String>,
+) -> Response {
+    let Ok(novel_uuid) = novel_id.parse() else {
+        return bad_request("invalid_novel_id");
+    };
+
+    match novelforge_engine::series::persistence::list_chapters(&state.pool, NovelId(novel_uuid))
+        .await
+    {
+        Ok(chapters) => (
+            StatusCode::OK,
+            Json(ListChaptersResponse {
+                chapters: chapters.into_iter().map(chapter_response).collect(),
+            }),
+        )
+            .into_response(),
+        Err(error) => {
+            tracing::error!(error = %error, "failed to list chapters");
+            internal_error("chapter_unavailable")
+        }
+    }
+}
+
+pub async fn get_chapter(
+    State(state): State<AppState>,
+    Path((novel_id, chapter_id)): Path<(String, String)>,
+) -> Response {
+    let Some((novel_id, chapter_id)) = parse_novel_chapter_ids(&novel_id, &chapter_id) else {
+        return bad_request("invalid_chapter_id");
+    };
+
+    match novelforge_engine::series::persistence::load_chapter_by_id(
+        &state.pool,
+        novel_id,
+        chapter_id,
+    )
+    .await
+    {
+        Ok(Some(chapter)) => (StatusCode::OK, Json(chapter_response(chapter))).into_response(),
+        Ok(None) => not_found("chapter_not_found"),
+        Err(error) => {
+            tracing::error!(error = %error, "failed to load chapter");
+            internal_error("chapter_unavailable")
+        }
+    }
+}
+
+pub async fn update_chapter(
+    State(state): State<AppState>,
+    Path((novel_id, chapter_id)): Path<(String, String)>,
+    ExtractJson(request): ExtractJson<UpdateChapterRequest>,
+) -> Response {
+    let Some((novel_id, chapter_id)) = parse_novel_chapter_ids(&novel_id, &chapter_id) else {
+        return bad_request("invalid_chapter_id");
+    };
+    if let Err(error) = request.validate() {
+        return validation_error(error);
+    }
+
+    let mut chapter = match novelforge_engine::series::persistence::load_chapter_by_id(
+        &state.pool,
+        novel_id,
+        chapter_id,
+    )
+    .await
+    {
+        Ok(Some(chapter)) => chapter,
+        Ok(None) => return not_found("chapter_not_found"),
+        Err(error) => {
+            tracing::error!(error = %error, "failed to load chapter for update");
+            return internal_error("chapter_unavailable");
+        }
+    };
+
+    if let Some(title) = request.title {
+        chapter.title = title.trim().to_owned();
+    }
+    if request.draft.is_some() {
+        chapter.draft = request.draft;
+    }
+    if request.content.is_some() {
+        chapter.content = request.content;
+    }
+    if let Some(status) = request.status {
+        chapter.status = novelforge_engine::series::chapter::ChapterStatus::parse_str(&status);
+    }
+    if let Some(annotations) = request.annotations {
+        chapter.annotations = annotations
+            .into_iter()
+            .map(annotation_from_dto)
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap_or_default();
+    }
+    if request.length_target_min.is_some() {
+        chapter.length_target_min = request.length_target_min;
+    }
+    if request.length_target_max.is_some() {
+        chapter.length_target_max = request.length_target_max;
+    }
+    if let Some(content) = chapter.content.as_deref() {
+        chapter.word_count = content.chars().count() as u32;
+    }
+
+    match novelforge_engine::series::persistence::save_chapter_with_event(&state.pool, &chapter)
+        .await
+    {
+        Ok(()) => (StatusCode::OK, Json(chapter_response(chapter))).into_response(),
+        Err(error) => {
+            tracing::error!(error = %error, "failed to update chapter");
+            internal_error("chapter_unavailable")
+        }
+    }
+}
+
+pub async fn publish_chapter(
+    State(state): State<AppState>,
+    Path((novel_id, chapter_id)): Path<(String, String)>,
+) -> Response {
+    let Some((novel_id, chapter_id)) = parse_novel_chapter_ids(&novel_id, &chapter_id) else {
+        return bad_request("invalid_chapter_id");
+    };
+
+    let mut chapter = match novelforge_engine::series::persistence::load_chapter_by_id(
+        &state.pool,
+        novel_id,
+        chapter_id,
+    )
+    .await
+    {
+        Ok(Some(chapter)) => chapter,
+        Ok(None) => return not_found("chapter_not_found"),
+        Err(error) => {
+            tracing::error!(error = %error, "failed to load chapter for publish");
+            return internal_error("chapter_unavailable");
+        }
+    };
+
+    let before = chapter.content.clone().unwrap_or_default();
+    let now = now_rfc3339();
+    chapter.status = novelforge_engine::series::chapter::ChapterStatus::Published;
+    chapter.word_count = before.chars().count() as u32;
+    chapter.published_at = Some(now.clone());
+
+    if let Err(error) =
+        novelforge_engine::series::persistence::save_chapter_with_event(&state.pool, &chapter).await
+    {
+        tracing::error!(error = %error, "failed to publish chapter");
+        return internal_error("chapter_unavailable");
+    }
+
+    if let Err(error) = persist_character_change_interventions(&state, &chapter, &now).await {
+        tracing::error!(error = %error, "failed to persist character change interventions");
+        return internal_error("intervention_unavailable");
+    }
+
+    for (snapshot_type, content) in [
+        ("pre_revise", before.clone()),
+        ("post_revise", chapter.content.clone().unwrap_or_default()),
+    ] {
+        let snapshot = novelforge_store::chapters::ChapterSnapshotRow {
+            id: Uuid::now_v7(),
+            chapter_id,
+            snapshot_type: snapshot_type.to_owned(),
+            content,
+            created_at: now.clone(),
+        };
+        if let Err(error) = novelforge_store::chapters::insert_chapter_snapshot_with_event(
+            &state.pool,
+            novel_id,
+            &snapshot,
+        )
+        .await
+        {
+            tracing::error!(error = %error, "failed to record chapter snapshot");
+            return internal_error("chapter_unavailable");
+        }
+    }
+
+    (StatusCode::OK, Json(chapter_response(chapter))).into_response()
+}
+
+async fn persist_character_change_interventions(
+    state: &AppState,
+    chapter: &novelforge_engine::series::chapter::Chapter,
+    now: &str,
+) -> anyhow::Result<()> {
+    let Some(content) = chapter.content.as_deref() else {
+        return Ok(());
+    };
+    let existing_characters =
+        novelforge_store::characters::list_characters(&state.pool, chapter.novel_id)
+            .await?
+            .into_iter()
+            .map(|character| (character.name.clone(), character))
+            .collect::<std::collections::HashMap<_, _>>();
+
+    for candidate in
+        novelforge_engine::series::updater::SeriesUpdater::extract_character_update_candidates(
+            chapter.index,
+            content,
+        )
+        .into_iter()
+        .filter(|candidate| candidate.requires_review)
+    {
+        let conflicts = character_change_conflicts(
+            existing_characters.get(&candidate.name),
+            &candidate.relationships,
+        );
+        let detail = serde_json::json!({
+            "name": candidate.name,
+            "first_seen_chapter": candidate.first_seen_chapter,
+            "traits": candidate.traits,
+            "relationships": candidate.relationships.into_iter().map(|relationship| {
+                serde_json::json!({
+                    "target": relationship.target,
+                    "relation": relationship.relation,
+                    "evidence": relationship.evidence,
+                })
+            }).collect::<Vec<_>>(),
+            "evidence": candidate.evidence,
+            "conflicts": conflicts,
+        });
+        let row = novelforge_store::interventions::InterventionRow {
+            id: Uuid::now_v7(),
+            novel_id: chapter.novel_id,
+            chapter_id: Some(chapter.id),
+            point: "character_change".to_owned(),
+            label: "人物变更".to_owned(),
+            description: format!("审阅人物库更新建议：{}", detail),
+            actions_json: r#"["approve","reject"]"#.to_owned(),
+            status: "pending".to_owned(),
+            decision: None,
+            decision_note: None,
+            created_at: now.to_owned(),
+            updated_at: now.to_owned(),
+            resolved_at: None,
+        };
+        novelforge_store::interventions::insert_intervention_with_event(&state.pool, &row).await?;
+        broadcast_pending_intervention(state, &row);
+    }
+
+    Ok(())
+}
+
+fn character_change_conflicts(
+    existing: Option<&novelforge_store::characters::CharacterRow>,
+    candidate_relationships: &[novelforge_engine::series::updater::CharacterRelationshipCandidate],
+) -> Vec<String> {
+    let Some(existing) = existing else {
+        return vec![];
+    };
+
+    let mut conflicts = match existing.status.as_str() {
+        "dead" => vec![format!(
+            "人物已在第 {} 章标记为死亡，新的章节抽取仍包含出场或关系更新",
+            existing
+                .died_in_chapter
+                .map(|chapter| chapter.to_string())
+                .unwrap_or_else(|| "未知".to_owned())
+        )],
+        "dormant" => vec!["人物当前为休眠状态，新的章节抽取仍包含出场或关系更新".to_owned()],
+        _ => vec![],
+    };
+
+    if let Ok(existing_relationships) =
+        serde_json::from_str::<serde_json::Value>(&existing.relationships_json)
+    {
+        for candidate in candidate_relationships {
+            if let Some(existing_relation) =
+                relationship_relation_for_target(&existing_relationships, &candidate.target)
+            {
+                if existing_relation != candidate.relation {
+                    conflicts.push(format!(
+                        "关系字段冲突：{} 已记录为“{}”，候选为“{}”",
+                        candidate.target, existing_relation, candidate.relation
+                    ));
+                }
+            }
+        }
+    }
+
+    conflicts
+}
+
+fn relationship_relation_for_target(
+    relationships: &serde_json::Value,
+    target: &str,
+) -> Option<String> {
+    relationships.as_array()?.iter().find_map(|relationship| {
+        let record = relationship.as_object()?;
+        let relationship_target = record.get("target")?.as_str()?;
+        if relationship_target != target {
+            return None;
+        }
+
+        record
+            .get("relation")
+            .or_else(|| record.get("type"))
+            .and_then(|value| value.as_str())
+            .map(str::to_owned)
+    })
+}
+
+pub async fn list_chapter_snapshots(
+    State(state): State<AppState>,
+    Path((novel_id, chapter_id)): Path<(String, String)>,
+) -> Response {
+    let Some((novel_id, chapter_id)) = parse_novel_chapter_ids(&novel_id, &chapter_id) else {
+        return bad_request("invalid_chapter_id");
+    };
+    match novelforge_engine::series::persistence::load_chapter_by_id(
+        &state.pool,
+        novel_id,
+        chapter_id,
+    )
+    .await
+    {
+        Ok(Some(_)) => {}
+        Ok(None) => return not_found("chapter_not_found"),
+        Err(error) => {
+            tracing::error!(error = %error, "failed to load chapter for snapshots");
+            return internal_error("chapter_unavailable");
+        }
+    }
+
+    match novelforge_store::chapters::list_chapter_snapshots(&state.pool, chapter_id).await {
+        Ok(snapshots) => (
+            StatusCode::OK,
+            Json(ListChapterSnapshotsResponse {
+                snapshots: snapshots
+                    .into_iter()
+                    .map(|snapshot| ChapterSnapshotResponse {
+                        id: snapshot.id.to_string(),
+                        chapter_id: snapshot.chapter_id,
+                        snapshot_type: snapshot.snapshot_type,
+                        content: snapshot.content,
+                        created_at: snapshot.created_at,
+                    })
+                    .collect(),
+            }),
+        )
+            .into_response(),
+        Err(error) => {
+            tracing::error!(error = %error, "failed to list chapter snapshots");
+            internal_error("chapter_unavailable")
+        }
+    }
+}
+
+pub async fn apply_revision_hunk(
+    State(state): State<AppState>,
+    Path((novel_id, chapter_id)): Path<(String, String)>,
+    ExtractJson(request): ExtractJson<ApplyRevisionHunkRequest>,
+) -> Response {
+    let Some((novel_id, chapter_id)) = parse_novel_chapter_ids(&novel_id, &chapter_id) else {
+        return bad_request("invalid_chapter_id");
+    };
+    if let Err(error) = request.validate() {
+        return validation_error(error);
+    }
+
+    let mut chapter = match novelforge_engine::series::persistence::load_chapter_by_id(
+        &state.pool,
+        novel_id,
+        chapter_id,
+    )
+    .await
+    {
+        Ok(Some(chapter)) => chapter,
+        Ok(None) => return not_found("chapter_not_found"),
+        Err(error) => {
+            tracing::error!(error = %error, "failed to load chapter for revision hunk");
+            return internal_error("chapter_unavailable");
+        }
+    };
+
+    let content = chapter.content.clone().unwrap_or_default();
+    let next_content = match request.action.as_str() {
+        "accept" => {
+            if !content.contains(&request.before) {
+                return bad_request("revision_hunk_not_found");
+            }
+            content.replacen(&request.before, &request.after, 1)
+        }
+        "revert" => {
+            if content.contains(&request.after) {
+                content.replacen(&request.after, &request.before, 1)
+            } else if content.contains(&request.before) {
+                content
+            } else {
+                return bad_request("revision_hunk_not_found");
+            }
+        }
+        _ => return bad_request("invalid_revision_action"),
+    };
+
+    chapter.content = Some(next_content.clone());
+    chapter.word_count = next_content.chars().count() as u32;
+
+    if let Err(error) =
+        novelforge_engine::series::persistence::save_chapter_with_event(&state.pool, &chapter).await
+    {
+        tracing::error!(error = %error, "failed to save revision hunk decision");
+        return internal_error("chapter_unavailable");
+    }
+
+    if let Err(error) = novelforge_store::revision_hunks::record_revision_hunk_applied(
+        &state.pool,
+        &novelforge_store::revision_hunks::RevisionHunkAppliedRow {
+            novel_id,
+            chapter_id,
+            hunk_id: request.hunk_id.clone(),
+            before: request.before.clone(),
+            after: request.after.clone(),
+            action: request.action.clone(),
+            content: next_content.clone(),
+            word_count: chapter.word_count,
+        },
+    )
+    .await
+    {
+        tracing::error!(error = %error, "failed to record revision hunk event");
+        return internal_error("chapter_unavailable");
+    }
+    broadcast_revision_hunk(
+        &state,
+        chapter_id,
+        &request.hunk_id,
+        &request.before,
+        &request.after,
+        "applied",
+        Some(&request.action),
+    );
+
+    (
+        StatusCode::OK,
+        Json(ApplyRevisionHunkResponse {
+            hunk_id: request.hunk_id,
+            action: request.action,
+            chapter_id,
+            content: next_content,
+            word_count: chapter.word_count,
+        }),
+    )
+        .into_response()
+}
+
+pub async fn upsert_master_outline(
+    State(state): State<AppState>,
+    Path(novel_id): Path<String>,
+    ExtractJson(request): ExtractJson<UpsertMasterOutlineRequest>,
+) -> Response {
+    let Ok(novel_uuid) = novel_id.parse() else {
+        return bad_request("invalid_novel_id");
+    };
+    let novel_id = NovelId(novel_uuid);
+    match save_master_outline(
+        &state.pool,
+        novel_id,
+        request.title,
+        request.premise,
+        request.ending_anchor,
+        request.arcs,
+    )
+    .await
+    {
+        Ok(response) => (StatusCode::OK, Json(response)).into_response(),
+        Err(error) => {
+            tracing::error!(error = %error, "failed to save master outline");
+            internal_error("outline_unavailable")
+        }
+    }
+}
+
+pub async fn get_master_outline(
+    State(state): State<AppState>,
+    Path(novel_id): Path<String>,
+) -> Response {
+    let Ok(novel_uuid) = novel_id.parse() else {
+        return bad_request("invalid_novel_id");
+    };
+    let novel_id = NovelId(novel_uuid);
+
+    let outline =
+        match novelforge_store::master_outline::load_active_master_outline(&state.pool, novel_id)
+            .await
+        {
+            Ok(Some(outline)) => outline,
+            Ok(None) => return not_found("outline_not_found"),
+            Err(error) => {
+                tracing::error!(error = %error, "failed to load outline");
+                return internal_error("outline_unavailable");
+            }
+        };
+
+    let arcs = match load_arc_dtos(&state.pool, outline.id).await {
+        Ok(arcs) => arcs,
+        Err(error) => {
+            tracing::error!(error = %error, "failed to load outline arcs");
+            return internal_error("outline_unavailable");
+        }
+    };
+
+    (StatusCode::OK, Json(master_outline_response(outline, arcs))).into_response()
+}
+
+pub async fn list_master_outline_snapshots(
+    State(state): State<AppState>,
+    Path(novel_id): Path<String>,
+) -> Response {
+    let Ok(novel_uuid) = novel_id.parse() else {
+        return bad_request("invalid_novel_id");
+    };
+    let novel_id = NovelId(novel_uuid);
+
+    let outline =
+        match novelforge_store::master_outline::load_active_master_outline(&state.pool, novel_id)
+            .await
+        {
+            Ok(Some(outline)) => outline,
+            Ok(None) => return not_found("outline_not_found"),
+            Err(error) => {
+                tracing::error!(error = %error, "failed to load outline for snapshots");
+                return internal_error("outline_unavailable");
+            }
+        };
+
+    match novelforge_store::master_outline::list_master_outline_snapshots(&state.pool, outline.id)
+        .await
+    {
+        Ok(snapshots) => (
+            StatusCode::OK,
+            Json(ListMasterOutlineSnapshotsResponse {
+                snapshots: snapshots
+                    .into_iter()
+                    .map(master_outline_snapshot_response)
+                    .collect(),
+            }),
+        )
+            .into_response(),
+        Err(error) => {
+            tracing::error!(error = %error, "failed to list outline snapshots");
+            internal_error("outline_unavailable")
+        }
+    }
+}
+
+pub async fn restore_master_outline_snapshot(
+    State(state): State<AppState>,
+    Path((novel_id, snapshot_id)): Path<(String, String)>,
+) -> Response {
+    let Ok(novel_uuid) = novel_id.parse() else {
+        return bad_request("invalid_novel_id");
+    };
+    let Ok(snapshot_id) = Uuid::parse_str(&snapshot_id) else {
+        return bad_request("invalid_snapshot_id");
+    };
+    let novel_id = NovelId(novel_uuid);
+
+    let snapshot = match novelforge_store::master_outline::load_master_outline_snapshot(
+        &state.pool,
+        snapshot_id,
+    )
+    .await
+    {
+        Ok(Some(snapshot)) => snapshot,
+        Ok(None) => return not_found("outline_snapshot_not_found"),
+        Err(error) => {
+            tracing::error!(error = %error, "failed to load outline snapshot");
+            return internal_error("outline_unavailable");
+        }
+    };
+    let request = match master_outline_request_from_snapshot_json(&snapshot.outline_json) {
+        Ok(request) => request,
+        Err(error) => {
+            tracing::error!(error = %error, snapshot_id = %snapshot.id, "failed to parse outline snapshot");
+            return internal_error("outline_unavailable");
+        }
+    };
+
+    match restore_master_outline_from_snapshot(&state.pool, novel_id, request).await {
+        Ok(response) => (StatusCode::OK, Json(response)).into_response(),
+        Err(error) => {
+            tracing::error!(error = %error, "failed to restore outline snapshot");
+            internal_error("outline_unavailable")
+        }
+    }
+}
+
+pub async fn merge_master_outline_branch(
+    State(state): State<AppState>,
+    Path((novel_id, branch_id)): Path<(String, String)>,
+) -> Response {
+    let Ok(novel_uuid) = novel_id.parse() else {
+        return bad_request("invalid_novel_id");
+    };
+    let Ok(branch_id) = Uuid::parse_str(&branch_id) else {
+        return bad_request("invalid_branch_id");
+    };
+    let novel_id = NovelId(novel_uuid);
+
+    match novelforge_store::master_outline::merge_master_outline_branch_with_event(
+        &state.pool,
+        novel_id,
+        branch_id,
+    )
+    .await
+    {
+        Ok(row) => (StatusCode::OK, Json(master_outline_branch_response(row))).into_response(),
+        Err(error) => {
+            tracing::error!(error = %error, branch_id = %branch_id, "failed to merge outline branch");
+            internal_error("outline_branch_unavailable")
+        }
+    }
+}
+
+pub async fn merge_master_outline_branch_selected(
+    State(state): State<AppState>,
+    Path((novel_id, branch_id)): Path<(String, String)>,
+    ExtractJson(request): ExtractJson<MergeMasterOutlineBranchRequest>,
+) -> Response {
+    let Ok(novel_uuid) = novel_id.parse() else {
+        return bad_request("invalid_novel_id");
+    };
+    let Ok(branch_id) = Uuid::parse_str(&branch_id) else {
+        return bad_request("invalid_branch_id");
+    };
+    let novel_id = NovelId(novel_uuid);
+    let selections = request
+        .selections
+        .into_iter()
+        .map(
+            |selection| novelforge_store::master_outline::BranchMergeSelection {
+                kind: selection.kind,
+                label: selection.label,
+                decision: match selection.decision {
+                    MasterOutlineBranchMergeDecision::UseBranch => {
+                        novelforge_store::master_outline::BranchMergeDecision::UseBranch
+                    }
+                    MasterOutlineBranchMergeDecision::KeepMain => {
+                        novelforge_store::master_outline::BranchMergeDecision::KeepMain
+                    }
+                },
+            },
+        )
+        .collect::<Vec<_>>();
+
+    match novelforge_store::master_outline::merge_master_outline_branch_with_selection_with_event(
+        &state.pool,
+        novel_id,
+        branch_id,
+        &selections,
+    )
+    .await
+    {
+        Ok(row) => (StatusCode::OK, Json(master_outline_branch_response(row))).into_response(),
+        Err(error) => {
+            tracing::error!(error = %error, branch_id = %branch_id, "failed to merge selected outline branch");
+            internal_error("outline_branch_unavailable")
+        }
+    }
+}
+
+pub async fn list_master_outline_branches(
+    State(state): State<AppState>,
+    Path(novel_id): Path<String>,
+) -> Response {
+    let Ok(novel_uuid) = novel_id.parse() else {
+        return bad_request("invalid_novel_id");
+    };
+    let novel_id = NovelId(novel_uuid);
+
+    let outline =
+        match novelforge_store::master_outline::load_active_master_outline(&state.pool, novel_id)
+            .await
+        {
+            Ok(Some(outline)) => outline,
+            Ok(None) => return not_found("outline_not_found"),
+            Err(error) => {
+                tracing::error!(error = %error, "failed to load outline for branch list");
+                return internal_error("outline_unavailable");
+            }
+        };
+
+    let branches = match novelforge_store::master_outline::list_master_outline_branches(
+        &state.pool,
+        outline.id,
+    )
+    .await
+    {
+        Ok(branches) => branches,
+        Err(error) => {
+            tracing::error!(error = %error, outline_id = %outline.id, "failed to list outline branches");
+            return internal_error("outline_branch_unavailable");
+        }
+    };
+
+    let parent_arcs = match novelforge_store::master_outline::list_arcs(&state.pool, outline.id)
+        .await
+    {
+        Ok(arcs) => arcs,
+        Err(error) => {
+            tracing::error!(error = %error, outline_id = %outline.id, "failed to load parent outline arcs");
+            return internal_error("outline_unavailable");
+        }
+    };
+
+    let mut responses = Vec::with_capacity(branches.len());
+    for branch in branches {
+        match master_outline_branch_response_with_summary(
+            &state.pool,
+            novel_id,
+            &outline,
+            &parent_arcs,
+            branch,
+        )
+        .await
+        {
+            Ok(response) => responses.push(response),
+            Err(error) => {
+                tracing::error!(error = %error, "failed to summarize outline branch");
+                return internal_error("outline_branch_unavailable");
+            }
+        }
+    }
+
+    (
+        StatusCode::OK,
+        Json(ListMasterOutlineBranchesResponse {
+            branches: responses,
+        }),
+    )
+        .into_response()
+}
+
+pub async fn abandon_master_outline_branch(
+    State(state): State<AppState>,
+    Path((novel_id, branch_id)): Path<(String, String)>,
+) -> Response {
+    update_master_outline_branch_status(state, novel_id, branch_id, "Abandoned").await
+}
+
+async fn update_master_outline_branch_status(
+    state: AppState,
+    novel_id: String,
+    branch_id: String,
+    status: &str,
+) -> Response {
+    let Ok(novel_uuid) = novel_id.parse() else {
+        return bad_request("invalid_novel_id");
+    };
+    let Ok(branch_id) = Uuid::parse_str(&branch_id) else {
+        return bad_request("invalid_branch_id");
+    };
+    let novel_id = NovelId(novel_uuid);
+    let merged_from_branch_id = (status == "Merged").then_some(branch_id);
+
+    match novelforge_store::master_outline::update_master_outline_branch_status_with_event(
+        &state.pool,
+        novel_id,
+        branch_id,
+        status,
+        merged_from_branch_id,
+    )
+    .await
+    {
+        Ok(row) => (StatusCode::OK, Json(master_outline_branch_response(row))).into_response(),
+        Err(error) => {
+            tracing::error!(error = %error, branch_id = %branch_id, "failed to update outline branch");
+            internal_error("outline_branch_unavailable")
+        }
+    }
+}
+
+pub async fn upsert_world_bible(
+    State(state): State<AppState>,
+    Path(novel_id): Path<String>,
+    ExtractJson(request): ExtractJson<UpsertWorldBibleRequest>,
+) -> Response {
+    let Ok(novel_uuid) = novel_id.parse() else {
+        return bad_request("invalid_novel_id");
+    };
+    let novel_id = NovelId(novel_uuid);
+    let next_version =
+        match novelforge_store::world_bible::load_world_bible(&state.pool, novel_id).await {
+            Ok(Some(existing)) => existing.version.saturating_add(1),
+            Ok(None) => 1,
+            Err(error) => {
+                tracing::error!(error = %error, "failed to load world bible version");
+                return internal_error("world_bible_unavailable");
+            }
+        };
+    let row = match world_bible_row_from_request(novel_id, request, next_version) {
+        Ok(row) => row,
+        Err(error) => {
+            tracing::error!(error = %error, "failed to serialize world bible");
+            return internal_error("world_bible_unavailable");
+        }
+    };
+
+    match novelforge_store::world_bible::upsert_world_bible_with_event(&state.pool, &row).await {
+        Ok(()) => {
+            if let Err(error) = auto_bind_world_rules_to_outline(&state.pool, novel_id, &row).await
+            {
+                tracing::error!(error = %error, "failed to auto bind world rules to outline");
+                return internal_error("world_bible_unavailable");
+            }
+            (StatusCode::OK, Json(world_bible_response(row))).into_response()
+        }
+        Err(error) => {
+            tracing::error!(error = %error, "failed to save world bible");
+            internal_error("world_bible_unavailable")
+        }
+    }
+}
+
+pub async fn get_world_bible(
+    State(state): State<AppState>,
+    Path(novel_id): Path<String>,
+) -> Response {
+    let Ok(novel_uuid) = novel_id.parse() else {
+        return bad_request("invalid_novel_id");
+    };
+    match novelforge_store::world_bible::load_world_bible(&state.pool, NovelId(novel_uuid)).await {
+        Ok(Some(row)) => (StatusCode::OK, Json(world_bible_response(row))).into_response(),
+        Ok(None) => not_found("world_bible_not_found"),
+        Err(error) => {
+            tracing::error!(error = %error, "failed to load world bible");
+            internal_error("world_bible_unavailable")
+        }
+    }
+}
+
+pub async fn create_character(
+    State(state): State<AppState>,
+    Path(novel_id): Path<String>,
+    ExtractJson(request): ExtractJson<CreateCharacterRequest>,
+) -> Response {
+    let Ok(novel_uuid) = novel_id.parse() else {
+        return bad_request("invalid_novel_id");
+    };
+    let row = match character_row_from_request(NovelId(novel_uuid), request) {
+        Ok(row) => row,
+        Err(error) => {
+            tracing::error!(error = %error, "failed to serialize character");
+            return internal_error("character_unavailable");
+        }
+    };
+
+    match novelforge_store::characters::upsert_character_with_event(&state.pool, &row).await {
+        Ok(()) => (StatusCode::CREATED, Json(character_response(row))).into_response(),
+        Err(error) => {
+            tracing::error!(error = %error, "failed to save character");
+            internal_error("character_unavailable")
+        }
+    }
+}
+
+pub async fn list_characters(
+    State(state): State<AppState>,
+    Path(novel_id): Path<String>,
+) -> Response {
+    let Ok(novel_uuid) = novel_id.parse() else {
+        return bad_request("invalid_novel_id");
+    };
+    match novelforge_store::characters::list_characters(&state.pool, NovelId(novel_uuid)).await {
+        Ok(characters) => (
+            StatusCode::OK,
+            Json(ListCharactersResponse {
+                characters: characters.into_iter().map(character_response).collect(),
+            }),
+        )
+            .into_response(),
+        Err(error) => {
+            tracing::error!(error = %error, "failed to list characters");
+            internal_error("character_unavailable")
+        }
+    }
+}
+
+pub async fn complete_guided_setup(
+    State(state): State<AppState>,
+    Path(novel_id): Path<String>,
+    ExtractJson(request): ExtractJson<GuidedSetupRequest>,
+) -> Response {
+    let Ok(novel_uuid) = novel_id.parse() else {
+        return bad_request("invalid_novel_id");
+    };
+    let novel_id = NovelId(novel_uuid);
+
+    let outline = match save_master_outline(
+        &state.pool,
+        novel_id,
+        "默认总纲".to_owned(),
+        request.premise,
+        request.ending_anchor,
+        request.arcs,
+    )
+    .await
+    {
+        Ok(outline) => outline,
+        Err(error) => {
+            tracing::error!(error = %error, "guided setup outline save failed");
+            return internal_error("guided_setup_unavailable");
+        }
+    };
+    let world_row = match world_bible_row_from_request(novel_id, request.world_bible, 1) {
+        Ok(row) => row,
+        Err(error) => {
+            tracing::error!(error = %error, "guided setup world serialization failed");
+            return internal_error("guided_setup_unavailable");
+        }
+    };
+    if let Err(error) =
+        novelforge_store::world_bible::upsert_world_bible_with_event(&state.pool, &world_row).await
+    {
+        tracing::error!(error = %error, "guided setup world save failed");
+        return internal_error("guided_setup_unavailable");
+    }
+
+    let mut characters = Vec::with_capacity(request.characters.len());
+    for character in request.characters {
+        let row = match character_row_from_request(novel_id, character) {
+            Ok(row) => row,
+            Err(error) => {
+                tracing::error!(error = %error, "guided setup character serialization failed");
+                return internal_error("guided_setup_unavailable");
+            }
+        };
+        if let Err(error) =
+            novelforge_store::characters::upsert_character_with_event(&state.pool, &row).await
+        {
+            tracing::error!(error = %error, "guided setup character save failed");
+            return internal_error("guided_setup_unavailable");
+        }
+        characters.push(character_response(row));
+    }
+
+    (
+        StatusCode::CREATED,
+        Json(GuidedSetupResponse {
+            outline,
+            world_bible: world_bible_response(world_row),
+            characters,
+            initial_cross_validation: match initial_cross_validation_report(&state.pool, novel_id)
+                .await
+            {
+                Ok(report) => report,
+                Err(error) => {
+                    tracing::error!(error = %error, "guided setup initial cross validation failed");
+                    CrossEntityValidationReport {
+                        finding_count: 0,
+                        findings: Vec::new(),
+                    }
+                }
+            },
+        }),
+    )
+        .into_response()
+}
+
+pub async fn defer_guided_setup_cross_validation(
+    State(state): State<AppState>,
+    Path(novel_id): Path<String>,
+    ExtractJson(request): ExtractJson<DeferGuidedSetupCrossValidationRequest>,
+) -> Response {
+    let Ok(novel_uuid) = novel_id.parse() else {
+        return bad_request("invalid_novel_id");
+    };
+    let novel_id = NovelId(novel_uuid);
+    let actions = vec!["modify".to_owned(), "ignore".to_owned()];
+    let actions_json = match serde_json::to_string(&actions) {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::error!(error = %error, "failed to serialize guided setup intervention actions");
+            return internal_error("intervention_unavailable");
+        }
+    };
+    let now = now_rfc3339();
+    let row = novelforge_store::interventions::InterventionRow {
+        id: Uuid::now_v7(),
+        novel_id,
+        chapter_id: None,
+        point: "cross_entity_validation".to_owned(),
+        label: "初始交叉校验".to_owned(),
+        description: format!(
+            "{}：{}（{}）",
+            request.category, request.message, request.severity
+        ),
+        actions_json,
+        status: "pending".to_owned(),
+        decision: None,
+        decision_note: None,
+        created_at: now.clone(),
+        updated_at: now,
+        resolved_at: None,
+    };
+
+    if let Err(error) =
+        novelforge_store::interventions::insert_intervention_with_event(&state.pool, &row).await
+    {
+        tracing::error!(error = %error, "failed to persist guided setup cross validation intervention");
+        return internal_error("intervention_unavailable");
+    }
+    broadcast_pending_intervention(&state, &row);
+
+    match intervention_response(row) {
+        Ok(response) => (StatusCode::CREATED, Json(response)).into_response(),
+        Err(error) => {
+            tracing::error!(error = %error, "failed to map guided setup cross validation intervention");
+            internal_error("intervention_unavailable")
+        }
+    }
+}
+
+pub async fn get_guided_setup_draft(
+    State(state): State<AppState>,
+    Path(novel_id): Path<String>,
+) -> Response {
+    let Ok(novel_uuid) = novel_id.parse() else {
+        return bad_request("invalid_novel_id");
+    };
+    let novel_id = NovelId(novel_uuid);
+
+    match novelforge_store::guided_setup::load_guided_setup_draft(&state.pool, novel_id).await {
+        Ok(Some(row)) => match guided_setup_draft_response(row) {
+            Ok(response) => (StatusCode::OK, Json(response)).into_response(),
+            Err(error) => {
+                tracing::error!(error = %error, "failed to map guided setup draft");
+                internal_error("guided_setup_draft_unavailable")
+            }
+        },
+        Ok(None) => (
+            StatusCode::OK,
+            Json(GuidedSetupDraftResponse {
+                current_step: None,
+                draft: serde_json::json!({}),
+                updated_at: String::new(),
+            }),
+        )
+            .into_response(),
+        Err(error) => {
+            tracing::error!(error = %error, "failed to load guided setup draft");
+            internal_error("guided_setup_draft_unavailable")
+        }
+    }
+}
+
+pub async fn upsert_guided_setup_draft(
+    State(state): State<AppState>,
+    Path(novel_id): Path<String>,
+    ExtractJson(request): ExtractJson<GuidedSetupDraftRequest>,
+) -> Response {
+    let Ok(novel_uuid) = novel_id.parse() else {
+        return bad_request("invalid_novel_id");
+    };
+    let novel_id = NovelId(novel_uuid);
+    let draft_json = match serde_json::to_string(&request.draft) {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::error!(error = %error, "failed to serialize guided setup draft");
+            return internal_error("guided_setup_draft_unavailable");
+        }
+    };
+    let row = novelforge_store::guided_setup::GuidedSetupDraftRow {
+        novel_id,
+        current_step: request.current_step,
+        draft_json,
+        updated_at: now_rfc3339(),
+    };
+
+    if let Err(error) =
+        novelforge_store::guided_setup::upsert_guided_setup_draft_with_event(&state.pool, &row)
+            .await
+    {
+        tracing::error!(error = %error, "failed to save guided setup draft");
+        return internal_error("guided_setup_draft_unavailable");
+    }
+
+    match guided_setup_draft_response(row) {
+        Ok(response) => (StatusCode::OK, Json(response)).into_response(),
+        Err(error) => {
+            tracing::error!(error = %error, "failed to map saved guided setup draft");
+            internal_error("guided_setup_draft_unavailable")
+        }
+    }
+}
+
+fn guided_setup_draft_response(
+    row: novelforge_store::guided_setup::GuidedSetupDraftRow,
+) -> serde_json::Result<GuidedSetupDraftResponse> {
+    Ok(GuidedSetupDraftResponse {
+        current_step: row.current_step,
+        draft: serde_json::from_str(&row.draft_json)?,
+        updated_at: row.updated_at,
+    })
+}
+
+pub async fn produce_next_chapter_plan(
+    State(state): State<AppState>,
+    Path(novel_id): Path<String>,
+    ExtractJson(request): ExtractJson<ProduceNextChapterRequest>,
+) -> Response {
+    let Ok(novel_uuid) = novel_id.parse() else {
+        return bad_request("invalid_novel_id");
+    };
+    let novel_id = NovelId(novel_uuid);
+    let outline =
+        match novelforge_store::master_outline::load_active_master_outline(&state.pool, novel_id)
+            .await
+        {
+            Ok(outline) => {
+                outline.map(
+                    |row| novelforge_engine::series::master_outline::MasterOutline {
+                        id: row.id,
+                        novel_id: row.novel_id,
+                        branch_id: row.branch_id,
+                        version: row.version,
+                        title: row.title,
+                        premise: row.premise,
+                        ending_anchor: row.ending_anchor,
+                        arcs: vec![],
+                    },
+                )
+            }
+            Err(error) => {
+                tracing::error!(error = %error, "failed to load outline for next chapter plan");
+                return internal_error("chapter_plan_unavailable");
+            }
+        };
+    let plan = novelforge_engine::series::controller::SeriesController::produce_next_chapter_plan(
+        outline.as_ref(),
+        request.human_intervention_required,
+        request
+            .intervention_point
+            .as_deref()
+            .and_then(intervention_point_from_str),
+    );
+    let mut plan = plan;
+    if !request.human_intervention_required {
+        match cross_entity_preflight_intervention(&state.pool, novel_id).await {
+            Ok(Some(intervention)) => {
+                plan.stages =
+                    vec![novelforge_engine::series::controller::ProductionStage::PausedForHuman];
+                plan.history = vec![novelforge_engine::series::controller::StageHistoryEntry {
+                    stage: novelforge_engine::series::controller::ProductionStage::PausedForHuman,
+                    status: "waiting".to_owned(),
+                }];
+                plan.pending_intervention = Some(intervention);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::error!(error = %error, "failed to run cross entity preflight");
+                return internal_error("chapter_plan_unavailable");
+            }
+        }
+    }
+    let pending_intervention = if let Some(intervention) = plan.pending_intervention {
+        let actions: Vec<String> = intervention
+            .actions
+            .into_iter()
+            .map(|action| intervention_action_str(action).to_owned())
+            .collect();
+        let intervention_id = Uuid::now_v7();
+        let now = now_rfc3339();
+        let intervention_row = novelforge_store::interventions::InterventionRow {
+            id: intervention_id,
+            novel_id,
+            chapter_id: None,
+            point: intervention_point_str(intervention.point).to_owned(),
+            label: intervention.label.clone(),
+            description: intervention.description.clone(),
+            actions_json: match serde_json::to_string(&actions) {
+                Ok(value) => value,
+                Err(error) => {
+                    tracing::error!(error = %error, "failed to serialize intervention actions");
+                    return internal_error("intervention_unavailable");
+                }
+            },
+            status: "pending".to_owned(),
+            decision: None,
+            decision_note: None,
+            created_at: now.clone(),
+            updated_at: now,
+            resolved_at: None,
+        };
+        if let Err(error) = novelforge_store::interventions::insert_intervention_with_event(
+            &state.pool,
+            &intervention_row,
+        )
+        .await
+        {
+            tracing::error!(error = %error, "failed to persist pending intervention");
+            return internal_error("intervention_unavailable");
+        }
+        broadcast_pending_intervention(&state, &intervention_row);
+
+        Some(PendingInterventionDto {
+            id: Some(intervention_id.to_string()),
+            point: intervention_point_str(intervention.point).to_owned(),
+            label: intervention.label,
+            description: intervention.description,
+            actions,
+        })
+    } else {
+        None
+    };
+
+    (
+        StatusCode::OK,
+        Json(ProduceNextChapterResponse {
+            mode: production_mode_str(plan.mode).to_owned(),
+            stages: plan
+                .stages
+                .into_iter()
+                .map(|stage| production_stage_str(stage).to_owned())
+                .collect(),
+            history: plan
+                .history
+                .into_iter()
+                .map(|entry| StageHistoryDto {
+                    stage: production_stage_str(entry.stage).to_owned(),
+                    status: entry.status,
+                })
+                .collect(),
+            pending_intervention,
+        }),
+    )
+        .into_response()
+}
+
+async fn cross_entity_preflight_intervention(
+    pool: &SqlitePool,
+    novel_id: NovelId,
+) -> anyhow::Result<Option<novelforge_engine::series::controller::PendingIntervention>> {
+    let report = initial_cross_validation_report(pool, novel_id).await?;
+    let fatal_messages: Vec<String> = report
+        .findings
+        .into_iter()
+        .filter(|finding| finding.severity == "fatal")
+        .map(|finding| finding.message)
+        .collect();
+
+    if fatal_messages.is_empty() {
+        return Ok(None);
+    }
+
+    let mut intervention =
+        novelforge_engine::series::controller::SeriesController::pending_intervention(
+            novelforge_engine::series::controller::InterventionPoint::OutlineExpansion,
+        );
+    intervention.description = format!(
+        "规划检查发现 {} 个致命跨实体矛盾：{}",
+        fatal_messages.len(),
+        fatal_messages.join("；")
+    );
+    Ok(Some(intervention))
+}
+
+async fn initial_cross_validation_report(
+    pool: &SqlitePool,
+    novel_id: NovelId,
+) -> anyhow::Result<CrossEntityValidationReport> {
+    let Some(outline) =
+        novelforge_store::master_outline::load_active_master_outline(pool, novel_id).await?
+    else {
+        return Ok(CrossEntityValidationReport {
+            finding_count: 0,
+            findings: Vec::new(),
+        });
+    };
+    if outline.ending_anchor.trim().is_empty() {
+        return Ok(CrossEntityValidationReport {
+            finding_count: 0,
+            findings: Vec::new(),
+        });
+    }
+
+    let characters = novelforge_store::characters::list_characters(pool, novel_id).await?;
+    let mut findings = Vec::new();
+    for arc in novelforge_store::master_outline::list_arcs(pool, outline.id).await? {
+        for beat_row in novelforge_store::master_outline::list_master_beats(pool, arc.id).await? {
+            let beat = master_beat_from_row(&beat_row, &characters)?;
+            findings.extend(
+                validate_cross_entity(&beat, "", &[])
+                    .into_iter()
+                    .map(|finding| CrossEntityFindingDto {
+                        severity: match finding.severity {
+                            ValidationSeverity::Fatal => "fatal".to_owned(),
+                            ValidationSeverity::Warning => "warning".to_owned(),
+                        },
+                        category: finding.category,
+                        message: finding.message,
+                    }),
+            );
+        }
+    }
+
+    Ok(CrossEntityValidationReport {
+        finding_count: findings.len(),
+        findings,
+    })
+}
+
+fn master_beat_from_row(
+    row: &novelforge_store::master_outline::MasterBeatRow,
+    characters: &[novelforge_store::characters::CharacterRow],
+) -> anyhow::Result<MasterBeat> {
+    Ok(MasterBeat {
+        id: row.id,
+        arc_id: row.arc_id,
+        beat_type: beat_type_from_str(&row.beat_type),
+        chapter_slot: row.chapter_slot,
+        anchored: row.anchored,
+        intensity: row.intensity as f32,
+        summary: row.summary.clone(),
+        constraints: enrich_constraints_with_character_state(
+            serde_json::from_str(&row.constraints_json)?,
+            characters,
+        ),
+        foreshadowing: serde_json::from_str(&row.foreshadowing_json).unwrap_or_default(),
+        character_refs: serde_json::from_str(&row.character_refs_json).unwrap_or_default(),
+        plotlines_advanced: serde_json::from_str(&row.plotlines_json).unwrap_or_default(),
+        dependencies: serde_json::from_str(&row.dependencies_json).unwrap_or_default(),
+        sort_order: row.sort_order,
+    })
+}
+
+fn beat_type_from_str(value: &str) -> BeatType {
+    match value {
+        "Confrontation" => BeatType::Confrontation,
+        "Climax" => BeatType::Climax,
+        "Resolution" => BeatType::Resolution,
+        "Twist" => BeatType::Twist,
+        "Transition" => BeatType::Transition,
+        _ => BeatType::Setup,
+    }
+}
+
+fn enrich_constraints_with_character_state(
+    constraints: Vec<Constraint>,
+    characters: &[novelforge_store::characters::CharacterRow],
+) -> Vec<Constraint> {
+    constraints
+        .into_iter()
+        .map(|mut constraint| {
+            if let Some(required) = constraint
+                .params
+                .get_mut("requires_characters")
+                .and_then(|value| value.as_array_mut())
+            {
+                for requirement in required {
+                    enrich_character_requirement(requirement, characters);
+                }
+            }
+            constraint
+        })
+        .collect()
+}
+
+fn enrich_character_requirement(
+    requirement: &mut serde_json::Value,
+    characters: &[novelforge_store::characters::CharacterRow],
+) {
+    let Some(character_id) = requirement
+        .get("character_id")
+        .and_then(|value| value.as_str())
+        .and_then(|value| uuid::Uuid::parse_str(value).ok())
+    else {
+        return;
+    };
+    let Some(character) = characters
+        .iter()
+        .find(|character| character.id == character_id)
+    else {
+        return;
+    };
+    if let Some(object) = requirement.as_object_mut() {
+        object.insert(
+            "name".to_owned(),
+            serde_json::Value::String(character.name.clone()),
+        );
+        object.insert(
+            "status".to_owned(),
+            serde_json::Value::String(character.status.clone()),
+        );
+        if let Some(chapter) = character.died_in_chapter {
+            object.insert(
+                "died_in_chapter".to_owned(),
+                serde_json::Value::Number(serde_json::Number::from(chapter)),
+            );
+        }
+    }
+}
+
+fn broadcast_pending_intervention(
+    state: &AppState,
+    row: &novelforge_store::interventions::InterventionRow,
+) {
+    if row.status != "pending" {
+        return;
+    }
+
+    let _ = state
+        .intervention_events
+        .send(V2WsFrame::InterventionCreated {
+            intervention_id: row.id.to_string(),
+            novel_id: row.novel_id.0.to_string(),
+            chapter_id: row.chapter_id.map(|chapter_id| chapter_id.0.to_string()),
+            point: row.point.clone(),
+            label: row.label.clone(),
+            status: row.status.clone(),
+        });
+}
+
+fn broadcast_revision_hunk(
+    state: &AppState,
+    chapter_id: ChapterId,
+    hunk_id: &str,
+    before: &str,
+    after: &str,
+    status: &str,
+    action: Option<&str>,
+) {
+    let _ = state.intervention_events.send(V2WsFrame::RevisionHunk {
+        chapter_id,
+        hunk_id: hunk_id.to_owned(),
+        before: before.to_owned(),
+        after: after.to_owned(),
+        status: status.to_owned(),
+        action: action.map(str::to_owned),
+    });
+}
+
+#[cfg(test)]
+mod intervention_notification_tests {
+    use std::{
+        collections::HashMap,
+        sync::{Arc, Mutex},
+    };
+
+    use tokio::sync::broadcast;
+
+    use super::*;
+    use crate::app::JobWsTicket;
+
+    #[tokio::test]
+    async fn pending_intervention_notification_is_broadcast() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let (sender, mut receiver) = broadcast::channel(8);
+        let state = AppState {
+            pool,
+            ws_tickets: Arc::new(Mutex::new(HashMap::<String, JobWsTicket>::new())),
+            intervention_events: sender,
+            active_jobs: Arc::new(Mutex::new(HashMap::new())),
+        };
+        let row = novelforge_store::interventions::InterventionRow {
+            id: Uuid::now_v7(),
+            novel_id: NovelId::new(),
+            chapter_id: None,
+            point: "pacing_allocation".to_owned(),
+            label: "节奏分配".to_owned(),
+            description: "审阅本章节奏。".to_owned(),
+            actions_json: r#"["approve"]"#.to_owned(),
+            status: "pending".to_owned(),
+            decision: None,
+            decision_note: None,
+            created_at: "2026-07-01T12:00:00Z".to_owned(),
+            updated_at: "2026-07-01T12:00:00Z".to_owned(),
+            resolved_at: None,
+        };
+
+        broadcast_pending_intervention(&state, &row);
+
+        assert_eq!(
+            receiver.recv().await.unwrap(),
+            V2WsFrame::InterventionCreated {
+                intervention_id: row.id.to_string(),
+                novel_id: row.novel_id.0.to_string(),
+                chapter_id: None,
+                point: "pacing_allocation".to_owned(),
+                label: "节奏分配".to_owned(),
+                status: "pending".to_owned(),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn next_chapter_plan_broadcasts_created_intervention() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let (sender, mut receiver) = broadcast::channel(8);
+        let state = AppState {
+            pool,
+            ws_tickets: Arc::new(Mutex::new(HashMap::<String, JobWsTicket>::new())),
+            intervention_events: sender,
+            active_jobs: Arc::new(Mutex::new(HashMap::new())),
+        };
+        let novel_id = NovelId::new();
+
+        let response = produce_next_chapter_plan(
+            State(state),
+            Path(novel_id.0.to_string()),
+            ExtractJson(ProduceNextChapterRequest {
+                human_intervention_required: true,
+                intervention_point: Some("pacing_allocation".to_owned()),
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let frame = tokio::time::timeout(std::time::Duration::from_millis(100), receiver.recv())
+            .await
+            .expect("intervention notification should be broadcast")
+            .expect("broadcast frame should be readable");
+
+        assert!(matches!(
+            frame,
+            V2WsFrame::InterventionCreated {
+                novel_id: broadcast_novel_id,
+                point,
+                label,
+                status,
+                ..
+            } if broadcast_novel_id == novel_id.0.to_string()
+                && point == "pacing_allocation"
+                && label == "节奏分配"
+                && status == "pending"
+        ));
+    }
+
+    #[tokio::test]
+    async fn guided_setup_cross_validation_deferral_is_broadcast() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let (sender, mut receiver) = broadcast::channel(8);
+        let state = AppState {
+            pool,
+            ws_tickets: Arc::new(Mutex::new(HashMap::<String, JobWsTicket>::new())),
+            intervention_events: sender,
+            active_jobs: Arc::new(Mutex::new(HashMap::new())),
+        };
+        let novel_id = NovelId::new();
+
+        let response = defer_guided_setup_cross_validation(
+            State(state),
+            Path(novel_id.0.to_string()),
+            ExtractJson(DeferGuidedSetupCrossValidationRequest {
+                severity: "fatal".to_owned(),
+                category: "BeatMissed".to_owned(),
+                message: "缺少必须发生事件：护法者见证传承".to_owned(),
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+
+        let frame = tokio::time::timeout(std::time::Duration::from_millis(100), receiver.recv())
+            .await
+            .expect("guided setup intervention notification should be broadcast")
+            .expect("broadcast frame should be readable");
+
+        assert!(matches!(
+            frame,
+            V2WsFrame::InterventionCreated {
+                novel_id: broadcast_novel_id,
+                point,
+                label,
+                status,
+                ..
+            } if broadcast_novel_id == novel_id.0.to_string()
+                && point == "cross_entity_validation"
+                && label == "初始交叉校验"
+                && status == "pending"
+        ));
+    }
+
+    #[tokio::test]
+    async fn character_change_interventions_are_broadcast() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let (sender, mut receiver) = broadcast::channel(8);
+        let state = AppState {
+            pool,
+            ws_tickets: Arc::new(Mutex::new(HashMap::<String, JobWsTicket>::new())),
+            intervention_events: sender,
+            active_jobs: Arc::new(Mutex::new(HashMap::new())),
+        };
+        let novel_id = NovelId::new();
+        let chapter = novelforge_engine::series::chapter::Chapter {
+            id: ChapterId::new(),
+            novel_id,
+            index: 1,
+            title: "第一章".to_owned(),
+            draft: None,
+            content: Some("林越沉默地望向苏瑶。苏瑶冷静地说：必须去雷劫峰。".to_owned()),
+            annotations: vec![],
+            word_count: 0,
+            length_target_min: None,
+            length_target_max: None,
+            body: None,
+            final_verdict: None,
+            status: novelforge_engine::series::chapter::ChapterStatus::Published,
+            published_at: None,
+        };
+
+        persist_character_change_interventions(&state, &chapter, "2026-07-01T12:00:00Z")
+            .await
+            .unwrap();
+
+        let frame = receiver.recv().await.unwrap();
+        assert!(matches!(
+            frame,
+            V2WsFrame::InterventionCreated {
+                novel_id: broadcast_novel_id,
+                chapter_id: Some(broadcast_chapter_id),
+                point,
+                label,
+                status,
+                ..
+            } if broadcast_novel_id == novel_id.0.to_string()
+                && broadcast_chapter_id == chapter.id.0.to_string()
+                && point == "character_change"
+                && label == "人物变更"
+                && status == "pending"
+        ));
+    }
+
+    #[tokio::test]
+    async fn revision_arbitration_intervention_is_broadcast() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let (sender, mut receiver) = broadcast::channel(8);
+        let state = AppState {
+            pool,
+            ws_tickets: Arc::new(Mutex::new(HashMap::<String, JobWsTicket>::new())),
+            intervention_events: sender,
+            active_jobs: Arc::new(Mutex::new(HashMap::new())),
+        };
+        let novel_id = NovelId::new();
+        let chapter_id = ChapterId::new();
+        let job_id = JobId::new();
+        novelforge_store::chapters::upsert_chapter(
+            &state.pool,
+            &novelforge_store::chapters::ChapterRow {
+                chapter_id,
+                novel_id,
+                chapter_index: 1,
+                title: "第一章".to_owned(),
+                status: "published".to_owned(),
+                plan_json: None,
+                body_json: None,
+                final_verdict: None,
+                draft: None,
+                content: Some("夜色如墨，林越盘膝坐于山巅。".to_owned()),
+                annotations_json: "[]".to_owned(),
+                word_count: 16,
+                length_target_min: None,
+                length_target_max: None,
+                published_at: Some("2026-07-01T12:00:00Z".to_owned()),
+            },
+        )
+        .await
+        .unwrap();
+        novelforge_store::revision_requests::insert_revision_request_with_event(
+            &state.pool,
+            novel_id,
+            &novelforge_store::revision_requests::RevisionRequestRow {
+                id: Uuid::now_v7(),
+                job_id,
+                chapter_id,
+                status: "queued".to_owned(),
+                decision: "queue".to_owned(),
+                revision_hunk_id: None,
+                instruction: "这段改得更克制".to_owned(),
+                quote_text: "夜色如墨".to_owned(),
+                quote_start_char: 0,
+                quote_end_char: 4,
+                created_at: "2026-07-01T12:00:00Z".to_owned(),
+                updated_at: "2026-07-01T12:00:00Z".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+
+        let pool = state.pool.clone();
+        let response = create_revision_repair_job(State(state), Path(job_id.0.to_string())).await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+
+        let frame = receiver.recv().await.unwrap();
+        assert!(matches!(
+            frame,
+            V2WsFrame::InterventionCreated {
+                novel_id: broadcast_novel_id,
+                chapter_id: Some(broadcast_chapter_id),
+                point,
+                label,
+                status,
+                ..
+            } if broadcast_novel_id == novel_id.0.to_string()
+                && broadcast_chapter_id == chapter_id.0.to_string()
+                && point == "revision_arbitration"
+                && label == "返修裁定"
+                && status == "pending"
+        ));
+        let events = novelforge_store::EventStore::new(pool)
+            .load_all(novel_id)
+            .await
+            .unwrap();
+        assert!(events.iter().any(|event| {
+            event.event_type == novelforge_core::events::DomainEventType::RevisionRequestUpserted
+                && event.payload_json["status"] == "processing"
+        }));
+    }
+
+    #[tokio::test]
+    async fn revision_hunk_notification_is_broadcast() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let (sender, mut receiver) = broadcast::channel(8);
+        let state = AppState {
+            pool,
+            ws_tickets: Arc::new(Mutex::new(HashMap::<String, JobWsTicket>::new())),
+            intervention_events: sender,
+            active_jobs: Arc::new(Mutex::new(HashMap::new())),
+        };
+        let chapter_id = ChapterId::new();
+
+        broadcast_revision_hunk(
+            &state,
+            chapter_id,
+            "hunk-1",
+            "自己还有退路",
+            "自己已经没有退路",
+            "applied",
+            Some("accept"),
+        );
+
+        assert_eq!(
+            receiver.recv().await.unwrap(),
+            V2WsFrame::RevisionHunk {
+                chapter_id,
+                hunk_id: "hunk-1".to_owned(),
+                before: "自己还有退路".to_owned(),
+                after: "自己已经没有退路".to_owned(),
+                status: "applied".to_owned(),
+                action: Some("accept".to_owned()),
+            }
+        );
+    }
+}
+
+pub async fn resolve_intervention(
+    State(state): State<AppState>,
+    Path((novel_id, intervention_id)): Path<(String, String)>,
+    ExtractJson(request): ExtractJson<ResolveInterventionRequest>,
+) -> Response {
+    let Ok(novel_uuid) = novel_id.parse() else {
+        return bad_request("invalid_novel_id");
+    };
+    let novel_id = NovelId(novel_uuid);
+    if let Some(deviation_id) = intervention_id.strip_prefix("deviation:") {
+        return resolve_deviation_intervention(state, novel_id, deviation_id, request).await;
+    }
+    let Ok(intervention_id) = Uuid::parse_str(&intervention_id) else {
+        return bad_request("invalid_intervention_id");
+    };
+    if !is_valid_intervention_decision(&request.decision) {
+        return bad_request("invalid_intervention_decision");
+    }
+
+    let interventions =
+        match novelforge_store::interventions::list_interventions_for_novel(&state.pool, novel_id)
+            .await
+        {
+            Ok(interventions) => interventions,
+            Err(error) => {
+                tracing::error!(error = %error, "failed to load interventions for resolve");
+                return internal_error("intervention_unavailable");
+            }
+        };
+    let Some(intervention) = interventions.iter().find(|intervention| {
+        intervention.id == intervention_id && intervention.status == "pending"
+    }) else {
+        return bad_request("intervention_not_found");
+    };
+
+    if intervention.point == "character_change" && request.decision == "approve" {
+        let merge_selection =
+            CharacterChangeMergeSelection::from_note(request.decision_note.as_deref());
+        if let Err(error) = apply_character_change_intervention(
+            &state.pool,
+            novel_id,
+            intervention,
+            merge_selection,
+        )
+        .await
+        {
+            tracing::error!(error = %error, "failed to apply character change intervention");
+            return internal_error("character_change_apply_failed");
+        }
+    }
+
+    if intervention.point == "outline_rollback" && request.decision == "restore_snapshot" {
+        let Some(snapshot_id) = snapshot_id_from_decision(request.decision_note.as_deref()) else {
+            return bad_request("missing_outline_snapshot_id");
+        };
+        if let Err(error) =
+            restore_outline_snapshot_for_intervention(&state.pool, novel_id, snapshot_id).await
+        {
+            tracing::error!(error = %error, "failed to restore outline snapshot intervention");
+            return internal_error("outline_restore_failed");
+        }
+    }
+
+    if intervention.point == "branch_switch" && request.decision == "switch_branch" {
+        let Some(branch_id) = branch_id_from_decision(request.decision_note.as_deref()) else {
+            return bad_request("missing_outline_branch_id");
+        };
+        if let Err(error) =
+            switch_outline_branch_for_intervention(&state.pool, novel_id, branch_id).await
+        {
+            tracing::error!(error = %error, "failed to switch outline branch intervention");
+            return internal_error("outline_branch_switch_failed");
+        }
+    }
+
+    if let Err(error) = novelforge_store::interventions::resolve_intervention_with_event(
+        &state.pool,
+        novel_id,
+        intervention_id,
+        &request.decision,
+        request.decision_note.as_deref(),
+    )
+    .await
+    {
+        tracing::error!(error = %error, "failed to resolve intervention");
+        return internal_error("intervention_unavailable");
+    }
+
+    (
+        StatusCode::OK,
+        Json(ResolveInterventionResponse {
+            intervention_id: intervention_id.to_string(),
+            status: "resolved".to_owned(),
+            decision: request.decision,
+            decision_note: request.decision_note,
+        }),
+    )
+        .into_response()
+}
+
+async fn restore_outline_snapshot_for_intervention(
+    pool: &SqlitePool,
+    novel_id: NovelId,
+    snapshot_id: Uuid,
+) -> anyhow::Result<()> {
+    let snapshot =
+        novelforge_store::master_outline::load_master_outline_snapshot(pool, snapshot_id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("outline snapshot not found: {snapshot_id}"))?;
+    let request = master_outline_request_from_snapshot_json(&snapshot.outline_json)?;
+    restore_master_outline_from_snapshot(pool, novel_id, request).await?;
+    Ok(())
+}
+
+async fn switch_outline_branch_for_intervention(
+    pool: &SqlitePool,
+    novel_id: NovelId,
+    branch_id: Uuid,
+) -> anyhow::Result<()> {
+    novelforge_store::master_outline::merge_master_outline_branch_with_event(
+        pool, novel_id, branch_id,
+    )
+    .await?;
+    Ok(())
+}
+
+async fn apply_character_change_intervention(
+    pool: &SqlitePool,
+    novel_id: NovelId,
+    intervention: &novelforge_store::interventions::InterventionRow,
+    merge_selection: CharacterChangeMergeSelection,
+) -> anyhow::Result<()> {
+    let Some(detail_json) = intervention
+        .description
+        .strip_prefix("审阅人物库更新建议：")
+    else {
+        return Ok(());
+    };
+    let detail: serde_json::Value = serde_json::from_str(detail_json)?;
+    let Some(name) = detail
+        .get("name")
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(());
+    };
+
+    let mut existing_characters = novelforge_store::characters::list_characters(pool, novel_id)
+        .await?
+        .into_iter();
+    let existing = existing_characters.find(|character| character.name == name);
+    let trait_candidates = detail.get("traits").map(|value| {
+        filter_json_array(value, |item| {
+            match merge_selection.selected_traits.as_ref() {
+                Some(selected) => item
+                    .as_str()
+                    .is_some_and(|trait_name| selected.iter().any(|value| value == trait_name)),
+                None => true,
+            }
+        })
+    });
+    let traits = if merge_selection.include_traits {
+        merge_json_arrays(
+            existing
+                .as_ref()
+                .map(|character| character.traits_json.as_str()),
+            trait_candidates.as_ref(),
+        )?
+    } else {
+        json_array_from_existing(
+            existing
+                .as_ref()
+                .map(|character| character.traits_json.as_str()),
+        )?
+    };
+    let relationship_candidates = detail.get("relationships").map(|value| {
+        filter_json_array(value, |item| {
+            match merge_selection.selected_relationship_targets.as_ref() {
+                Some(selected) => item
+                    .get("target")
+                    .and_then(|value| value.as_str())
+                    .is_some_and(|target| selected.iter().any(|value| value == target)),
+                None => true,
+            }
+        })
+    });
+    let relationships = if merge_selection.include_relationships {
+        merge_json_arrays(
+            existing
+                .as_ref()
+                .map(|character| character.relationships_json.as_str()),
+            relationship_candidates.as_ref(),
+        )?
+    } else {
+        json_array_from_existing(
+            existing
+                .as_ref()
+                .map(|character| character.relationships_json.as_str()),
+        )?
+    };
+    let first_seen_chapter = detail
+        .get("first_seen_chapter")
+        .and_then(|value| value.as_u64())
+        .and_then(|value| u32::try_from(value).ok());
+    let now = now_rfc3339();
+
+    novelforge_store::characters::upsert_character_with_event(
+        pool,
+        &novelforge_store::characters::CharacterRow {
+            id: existing
+                .as_ref()
+                .map(|character| character.id)
+                .unwrap_or_else(Uuid::now_v7),
+            novel_id,
+            name: name.to_owned(),
+            aliases_json: existing
+                .as_ref()
+                .map(|character| character.aliases_json.clone())
+                .unwrap_or_else(|| "[]".to_owned()),
+            role: existing
+                .as_ref()
+                .map(|character| character.role.clone())
+                .unwrap_or_else(|| "supporting".to_owned()),
+            traits_json: serde_json::to_string(&traits)?,
+            relationships_json: serde_json::to_string(&relationships)?,
+            arc_stage: existing
+                .as_ref()
+                .map(|character| character.arc_stage.clone())
+                .unwrap_or_else(|| "introduced".to_owned()),
+            arc_beats_json: existing
+                .as_ref()
+                .map(|character| character.arc_beats_json.clone())
+                .unwrap_or_else(|| "[]".to_owned()),
+            rule_bindings_json: existing
+                .as_ref()
+                .map(|character| character.rule_bindings_json.clone())
+                .unwrap_or_else(|| "[]".to_owned()),
+            first_appearance_chapter: existing
+                .as_ref()
+                .and_then(|character| character.first_appearance_chapter)
+                .or(first_seen_chapter),
+            status: existing
+                .as_ref()
+                .map(|character| character.status.clone())
+                .unwrap_or_else(|| "active".to_owned()),
+            died_in_chapter: existing
+                .as_ref()
+                .and_then(|character| character.died_in_chapter),
+            updated_at: now,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+struct CharacterChangeMergeSelection {
+    include_traits: bool,
+    include_relationships: bool,
+    selected_traits: Option<Vec<String>>,
+    selected_relationship_targets: Option<Vec<String>>,
+}
+
+impl CharacterChangeMergeSelection {
+    fn from_note(note: Option<&str>) -> Self {
+        let Some(note) = note else {
+            return Self::all();
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(note) else {
+            return Self::all();
+        };
+
+        Self {
+            include_traits: value
+                .get("include_traits")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(true),
+            include_relationships: value
+                .get("include_relationships")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(true),
+            selected_traits: string_array_field(&value, "selected_traits"),
+            selected_relationship_targets: string_array_field(
+                &value,
+                "selected_relationship_targets",
+            ),
+        }
+    }
+
+    fn all() -> Self {
+        Self {
+            include_traits: true,
+            include_relationships: true,
+            selected_traits: None,
+            selected_relationship_targets: None,
+        }
+    }
+}
+
+fn string_array_field(value: &serde_json::Value, key: &str) -> Option<Vec<String>> {
+    value.get(key).and_then(|value| {
+        value.as_array().map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+        })
+    })
+}
+
+fn filter_json_array(
+    value: &serde_json::Value,
+    mut keep: impl FnMut(&serde_json::Value) -> bool,
+) -> serde_json::Value {
+    serde_json::Value::Array(
+        value
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter(|item| keep(item))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default(),
+    )
+}
+
+fn json_array_from_existing(existing_json: Option<&str>) -> anyhow::Result<Vec<serde_json::Value>> {
+    Ok(existing_json
+        .map(serde_json::from_str::<Vec<serde_json::Value>>)
+        .transpose()?
+        .unwrap_or_default())
+}
+
+fn merge_json_arrays(
+    existing_json: Option<&str>,
+    incoming: Option<&serde_json::Value>,
+) -> anyhow::Result<Vec<serde_json::Value>> {
+    let mut values = json_array_from_existing(existing_json)?;
+    if let Some(incoming_values) = incoming.and_then(|value| value.as_array()) {
+        for value in incoming_values {
+            if !values.iter().any(|existing| existing == value) {
+                values.push(value.clone());
+            }
+        }
+    }
+    Ok(values)
+}
+
+async fn resolve_deviation_intervention(
+    state: AppState,
+    novel_id: NovelId,
+    deviation_id: &str,
+    request: ResolveInterventionRequest,
+) -> Response {
+    if !matches!(
+        request.decision.as_str(),
+        "ignore" | "revise_chapter" | "update_outline"
+    ) {
+        return bad_request("unsupported_deviation_decision");
+    }
+    let Ok(deviation_id) = Uuid::parse_str(deviation_id) else {
+        return bad_request("invalid_intervention_id");
+    };
+
+    let deviations =
+        match novelforge_store::plotlines::list_deviations_for_novel(&state.pool, novel_id).await {
+            Ok(deviations) => deviations,
+            Err(error) => {
+                tracing::error!(error = %error, "failed to load deviations for resolve");
+                return internal_error("intervention_unavailable");
+            }
+        };
+    let Some(deviation) = deviations.into_iter().find(|deviation| {
+        deviation.id == deviation_id
+            && deviation.resolution == "None"
+            && deviation.resolved_at.is_none()
+    }) else {
+        return bad_request("intervention_not_found");
+    };
+
+    let resolution = match request.decision.as_str() {
+        "ignore" => "UserOverridden",
+        "revise_chapter" => {
+            let chapter_revision_instruction =
+                chapter_revision_instruction_from_decision(request.decision_note.as_deref());
+            if let Err(error) = enqueue_deviation_revision_job(
+                &state.pool,
+                novel_id,
+                &deviation,
+                chapter_revision_instruction.as_deref(),
+            )
+            .await
+            {
+                tracing::error!(error = %error, "failed to enqueue deviation revision job");
+                return internal_error("job_enqueue_failed");
+            }
+            "ChapterRevised"
+        }
+        "update_outline" => {
+            let outline_update = outline_update_from_decision(request.decision_note.as_deref());
+            if let Err(error) =
+                record_deviation_outline_update(&state.pool, novel_id, &deviation, &outline_update)
+                    .await
+            {
+                tracing::error!(error = %error, "failed to record deviation outline update");
+                return internal_error("outline_update_failed");
+            }
+            "OutlineUpdated"
+        }
+        _ => unreachable!("unsupported deviation decision is checked above"),
+    };
+
+    if let Err(error) = novelforge_store::plotlines::resolve_deviation_log_with_event(
+        &state.pool,
+        novel_id,
+        deviation_id,
+        resolution,
+    )
+    .await
+    {
+        tracing::error!(error = %error, "failed to resolve deviation intervention");
+        return internal_error("intervention_unavailable");
+    }
+
+    (
+        StatusCode::OK,
+        Json(ResolveInterventionResponse {
+            intervention_id: format!("deviation:{deviation_id}"),
+            status: "resolved".to_owned(),
+            decision: request.decision,
+            decision_note: request.decision_note,
+        }),
+    )
+        .into_response()
+}
+
+async fn record_deviation_outline_update(
+    pool: &SqlitePool,
+    novel_id: NovelId,
+    deviation: &novelforge_store::plotlines::DeviationLogRow,
+    outline_update: &OutlineUpdateDecision,
+) -> anyhow::Result<()> {
+    let Some(outline) =
+        novelforge_store::master_outline::load_active_master_outline(pool, novel_id).await?
+    else {
+        anyhow::bail!("active master outline not found: {}", novel_id.0);
+    };
+    let outline = apply_outline_update_decision(pool, novel_id, &outline, outline_update)
+        .await?
+        .unwrap_or(outline);
+    let now = now_rfc3339();
+    let outline_json = serde_json::json!({
+        "outline": {
+            "id": outline.id.to_string(),
+            "novel_id": outline.novel_id.0.to_string(),
+            "branch_id": outline.branch_id.map(|id| id.to_string()),
+            "version": outline.version,
+            "title": outline.title,
+            "premise": outline.premise,
+            "ending_anchor": outline.ending_anchor,
+            "status": outline.status,
+        },
+        "deviation": {
+            "id": deviation.id.to_string(),
+            "chapter_id": deviation.chapter_id.0.to_string(),
+            "beat_id": deviation.beat_id.to_string(),
+            "severity": deviation.severity,
+            "category": deviation.category,
+            "description": deviation.description,
+            "resolution": "OutlineUpdated",
+        },
+        "outline_update_note": outline_update.note,
+        "outline_update": {
+            "target_node": outline_update.target_node,
+            "merge_strategy": outline_update.merge_strategy,
+            "dependency_impact": outline_update.dependency_impact,
+        },
+    });
+
+    novelforge_store::master_outline::insert_master_outline_snapshot_with_event(
+        pool,
+        novel_id,
+        &novelforge_store::master_outline::MasterOutlineSnapshotRow {
+            id: Uuid::now_v7(),
+            outline_id: outline.id,
+            snapshot_type: "auto_post_chapter".to_owned(),
+            triggered_by_chapter: Some(deviation.chapter_id),
+            outline_json: outline_json.to_string(),
+            created_at: now,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+async fn apply_outline_update_decision(
+    pool: &SqlitePool,
+    novel_id: NovelId,
+    outline: &novelforge_store::master_outline::MasterOutlineRow,
+    outline_update: &OutlineUpdateDecision,
+) -> anyhow::Result<Option<novelforge_store::master_outline::MasterOutlineRow>> {
+    let Some(target_node) = outline_update.target_node.as_deref() else {
+        return Ok(None);
+    };
+    let Some(title) = outline_update.merge_strategy.as_deref() else {
+        return Ok(None);
+    };
+    let arcs = novelforge_store::master_outline::list_arcs(pool, outline.id).await?;
+    let updates_outline_title = matches!(target_node, "总纲标题" | "outline_title" | "title");
+    let target_arc = arc_target_from_outline_target(target_node);
+    let target_beat = beat_target_from_outline_target(target_node);
+    let target_beat_json_path = beat_json_path_target_from_outline_target(target_node);
+    let target_arc_range = match target_arc {
+        Some((_, ArcUpdateField::ChapterRangeStart | ArcUpdateField::ChapterRangeEnd)) => {
+            match title.trim().parse::<u32>() {
+                Ok(value) if value > 0 => Some(value),
+                _ => return Ok(None),
+            }
+        }
+        _ => None,
+    };
+    let target_chapter_slot = if matches!(target_beat, Some((_, _, BeatUpdateField::ChapterSlot))) {
+        match title.trim().parse::<u32>() {
+            Ok(value) if value > 0 => Some(value),
+            _ => return Ok(None),
+        }
+    } else {
+        None
+    };
+    if !updates_outline_title
+        && !target_arc
+            .map(|(target_index, _)| target_index)
+            .is_some_and(|target_index| arcs.iter().any(|arc| arc.arc_index == target_index))
+        && !target_beat
+            .map(|(target_arc_index, _, _)| target_arc_index)
+            .is_some_and(|target_index| arcs.iter().any(|arc| arc.arc_index == target_index))
+        && !target_beat_json_path
+            .as_ref()
+            .is_some_and(|target| arcs.iter().any(|arc| arc.arc_index == target.arc_index))
+    {
+        return Ok(None);
+    }
+    let now = now_rfc3339();
+    let updated_outline = novelforge_store::master_outline::MasterOutlineRow {
+        id: Uuid::now_v7(),
+        novel_id,
+        branch_id: None,
+        version: outline.version + 1,
+        title: if updates_outline_title {
+            title.to_owned()
+        } else {
+            outline.title.clone()
+        },
+        premise: outline.premise.clone(),
+        ending_anchor: outline.ending_anchor.clone(),
+        status: "Active".to_owned(),
+        created_at: now.clone(),
+        updated_at: now.clone(),
+    };
+    let mut arcs_with_beats = Vec::with_capacity(arcs.len());
+    for arc in arcs {
+        let arc_id = arc.id;
+        let arc_index = arc.arc_index;
+        let updated_arc = novelforge_store::master_outline::ArcRow {
+            id: Uuid::now_v7(),
+            outline_id: updated_outline.id,
+            arc_index,
+            title: if target_arc == Some((arc_index, ArcUpdateField::Title)) {
+                title.to_owned()
+            } else {
+                arc.title
+            },
+            summary: if target_arc == Some((arc_index, ArcUpdateField::Summary)) {
+                title.to_owned()
+            } else {
+                arc.summary
+            },
+            chapter_range_start: if target_arc
+                == Some((arc_index, ArcUpdateField::ChapterRangeStart))
+            {
+                target_arc_range
+            } else {
+                arc.chapter_range_start
+            },
+            chapter_range_end: if target_arc == Some((arc_index, ArcUpdateField::ChapterRangeEnd)) {
+                target_arc_range
+            } else {
+                arc.chapter_range_end
+            },
+            status: if target_arc == Some((arc_index, ArcUpdateField::Status)) {
+                title.to_owned()
+            } else {
+                arc.status
+            },
+            created_at: now.clone(),
+            updated_at: now.clone(),
+        };
+        let source_beats =
+            novelforge_store::master_outline::list_master_beats(pool, arc_id).await?;
+        let updated_beats = source_beats
+            .into_iter()
+            .map(|beat| novelforge_store::master_outline::MasterBeatRow {
+                id: Uuid::now_v7(),
+                arc_id: updated_arc.id,
+                beat_type: if target_beat
+                    == Some((arc_index, beat.sort_order + 1, BeatUpdateField::BeatType))
+                {
+                    title.to_owned()
+                } else {
+                    beat.beat_type
+                },
+                chapter_slot: if target_beat
+                    == Some((arc_index, beat.sort_order + 1, BeatUpdateField::ChapterSlot))
+                {
+                    target_chapter_slot
+                } else {
+                    beat.chapter_slot
+                },
+                anchored: beat.anchored,
+                intensity: beat.intensity,
+                summary: if target_beat
+                    == Some((arc_index, beat.sort_order + 1, BeatUpdateField::Summary))
+                {
+                    title.to_owned()
+                } else {
+                    beat.summary
+                },
+                constraints_json: if let Some(updated) = update_beat_json_path(
+                    target_beat_json_path.as_ref(),
+                    arc_index,
+                    beat.sort_order + 1,
+                    BeatUpdateField::Constraints,
+                    &beat.constraints_json,
+                    title,
+                ) {
+                    updated
+                } else if target_beat
+                    == Some((arc_index, beat.sort_order + 1, BeatUpdateField::Constraints))
+                {
+                    title.to_owned()
+                } else {
+                    beat.constraints_json
+                },
+                foreshadowing_json: if let Some(updated) = update_beat_json_path(
+                    target_beat_json_path.as_ref(),
+                    arc_index,
+                    beat.sort_order + 1,
+                    BeatUpdateField::Foreshadowing,
+                    &beat.foreshadowing_json,
+                    title,
+                ) {
+                    updated
+                } else if target_beat
+                    == Some((
+                        arc_index,
+                        beat.sort_order + 1,
+                        BeatUpdateField::Foreshadowing,
+                    ))
+                {
+                    title.to_owned()
+                } else {
+                    beat.foreshadowing_json
+                },
+                character_refs_json: if let Some(updated) = update_beat_json_path(
+                    target_beat_json_path.as_ref(),
+                    arc_index,
+                    beat.sort_order + 1,
+                    BeatUpdateField::CharacterRefs,
+                    &beat.character_refs_json,
+                    title,
+                ) {
+                    updated
+                } else if target_beat
+                    == Some((
+                        arc_index,
+                        beat.sort_order + 1,
+                        BeatUpdateField::CharacterRefs,
+                    ))
+                {
+                    title.to_owned()
+                } else {
+                    beat.character_refs_json
+                },
+                plotlines_json: if let Some(updated) = update_beat_json_path(
+                    target_beat_json_path.as_ref(),
+                    arc_index,
+                    beat.sort_order + 1,
+                    BeatUpdateField::Plotlines,
+                    &beat.plotlines_json,
+                    title,
+                ) {
+                    updated
+                } else if target_beat
+                    == Some((arc_index, beat.sort_order + 1, BeatUpdateField::Plotlines))
+                {
+                    title.to_owned()
+                } else {
+                    beat.plotlines_json
+                },
+                dependencies_json: beat.dependencies_json,
+                sort_order: beat.sort_order,
+                created_at: now.clone(),
+                updated_at: now.clone(),
+            })
+            .collect::<Vec<_>>();
+        arcs_with_beats.push((updated_arc, updated_beats));
+    }
+
+    novelforge_store::master_outline::archive_active_master_outlines(pool, novel_id).await?;
+    novelforge_store::master_outline::insert_master_outline_tree_with_event(
+        pool,
+        &updated_outline,
+        &arcs_with_beats,
+    )
+    .await?;
+    Ok(Some(updated_outline))
+}
+
+fn arc_index_from_outline_target(target_node: &str) -> Option<u32> {
+    let normalized = target_node.trim().to_ascii_lowercase();
+    let index = normalized
+        .strip_prefix("arc")
+        .map(str::trim)
+        .and_then(|value| {
+            value
+                .strip_prefix([' ', ':', '_'])
+                .unwrap_or(value)
+                .parse()
+                .ok()
+        })?;
+    (index > 0).then_some(index)
+}
+
+fn arc_target_from_outline_target(target_node: &str) -> Option<(u32, ArcUpdateField)> {
+    let parts = target_node
+        .trim()
+        .split('/')
+        .map(str::trim)
+        .collect::<Vec<_>>();
+    if !(1..=2).contains(&parts.len()) {
+        return None;
+    }
+    let arc_index = arc_index_from_outline_target(parts[0])?;
+    let field = match parts.get(1).map(|value| value.to_ascii_lowercase()) {
+        None => ArcUpdateField::Title,
+        Some(value) if matches!(value.as_str(), "title" | "标题") => ArcUpdateField::Title,
+        Some(value) if matches!(value.as_str(), "summary" | "摘要") => ArcUpdateField::Summary,
+        Some(value)
+            if matches!(
+                value.as_str(),
+                "chapter_range_start" | "range_start" | "start" | "起始章节"
+            ) =>
+        {
+            ArcUpdateField::ChapterRangeStart
+        }
+        Some(value)
+            if matches!(
+                value.as_str(),
+                "chapter_range_end" | "range_end" | "end" | "结束章节"
+            ) =>
+        {
+            ArcUpdateField::ChapterRangeEnd
+        }
+        Some(value) if matches!(value.as_str(), "status" | "状态") => ArcUpdateField::Status,
+        Some(_) => return None,
+    };
+    Some((arc_index, field))
+}
+
+fn beat_target_from_outline_target(target_node: &str) -> Option<(u32, u32, BeatUpdateField)> {
+    let parts = target_node
+        .trim()
+        .split('/')
+        .map(str::trim)
+        .collect::<Vec<_>>();
+    if !(2..=3).contains(&parts.len()) {
+        return None;
+    }
+    let arc_part = parts[0];
+    let beat_part = parts[1];
+    let arc_index = arc_index_from_outline_target(arc_part)?;
+    let normalized_beat = beat_part.trim().to_ascii_lowercase();
+    let beat_index = normalized_beat
+        .strip_prefix("beat")
+        .map(str::trim)
+        .and_then(|value| {
+            value
+                .strip_prefix([' ', ':', '_'])
+                .unwrap_or(value)
+                .parse()
+                .ok()
+        })?;
+    if beat_index == 0 {
+        return None;
+    }
+    let field = match parts.get(2).map(|value| value.to_ascii_lowercase()) {
+        None => BeatUpdateField::Summary,
+        Some(value) if matches!(value.as_str(), "summary" | "摘要") => BeatUpdateField::Summary,
+        Some(value) if matches!(value.as_str(), "type" | "beat_type" | "类型") => {
+            BeatUpdateField::BeatType
+        }
+        Some(value)
+            if matches!(
+                value.as_str(),
+                "chapter_slot" | "chapter" | "slot" | "章节位" | "章节"
+            ) =>
+        {
+            BeatUpdateField::ChapterSlot
+        }
+        Some(value) if matches!(value.as_str(), "constraints" | "constraint" | "约束") => {
+            BeatUpdateField::Constraints
+        }
+        Some(value) if matches!(value.as_str(), "foreshadowing" | "foreshadow" | "伏笔") => {
+            BeatUpdateField::Foreshadowing
+        }
+        Some(value)
+            if matches!(
+                value.as_str(),
+                "character_refs" | "characters" | "character_refs_json" | "人物引用" | "人物"
+            ) =>
+        {
+            BeatUpdateField::CharacterRefs
+        }
+        Some(value)
+            if matches!(
+                value.as_str(),
+                "plotlines" | "plotline" | "plotlines_json" | "主线绑定" | "主线"
+            ) =>
+        {
+            BeatUpdateField::Plotlines
+        }
+        Some(_) => return None,
+    };
+    Some((arc_index, beat_index, field))
+}
+
+fn beat_json_path_target_from_outline_target(target_node: &str) -> Option<BeatJsonPathTarget> {
+    let parts = target_node
+        .trim()
+        .split('/')
+        .map(str::trim)
+        .collect::<Vec<_>>();
+    if parts.len() != 3 {
+        return None;
+    }
+    let arc_index = arc_index_from_outline_target(parts[0])?;
+    let normalized_beat = parts[1].trim().to_ascii_lowercase();
+    let beat_index = normalized_beat
+        .strip_prefix("beat")
+        .map(str::trim)
+        .and_then(|value| {
+            value
+                .strip_prefix([' ', ':', '_'])
+                .unwrap_or(value)
+                .parse()
+                .ok()
+        })?;
+    if beat_index == 0 {
+        return None;
+    }
+
+    let (field, suffix) = beat_json_field_and_suffix(parts[2])?;
+    let path = parse_json_path_suffix(suffix)?;
+    (!path.is_empty()).then_some(BeatJsonPathTarget {
+        arc_index,
+        beat_index,
+        field,
+        path,
+    })
+}
+
+fn beat_json_field_and_suffix(value: &str) -> Option<(BeatUpdateField, &str)> {
+    let trimmed = value.trim();
+    let normalized = trimmed.to_ascii_lowercase();
+    for (prefix, field) in [
+        ("constraints", BeatUpdateField::Constraints),
+        ("constraint", BeatUpdateField::Constraints),
+        ("foreshadowing", BeatUpdateField::Foreshadowing),
+        ("foreshadow", BeatUpdateField::Foreshadowing),
+        ("character_refs", BeatUpdateField::CharacterRefs),
+        ("characters", BeatUpdateField::CharacterRefs),
+        ("plotlines", BeatUpdateField::Plotlines),
+        ("plotline", BeatUpdateField::Plotlines),
+    ] {
+        if normalized == prefix {
+            return None;
+        }
+        if normalized.starts_with(prefix) {
+            let suffix = &trimmed[prefix.len()..];
+            if suffix.starts_with(['[', '.']) {
+                return Some((field, suffix));
+            }
+        }
+    }
+    None
+}
+
+fn parse_json_path_suffix(value: &str) -> Option<Vec<JsonPathSegment>> {
+    let mut chars = value.trim().chars().peekable();
+    let mut path = Vec::new();
+    while let Some(ch) = chars.peek().copied() {
+        match ch {
+            '.' => {
+                chars.next();
+                let mut key = String::new();
+                while let Some(next) = chars.peek().copied() {
+                    if next == '.' || next == '[' {
+                        break;
+                    }
+                    key.push(next);
+                    chars.next();
+                }
+                if key.trim().is_empty() {
+                    return None;
+                }
+                path.push(JsonPathSegment::Key(key.trim().to_owned()));
+            }
+            '[' => {
+                chars.next();
+                let mut index = String::new();
+                for next in chars.by_ref() {
+                    if next == ']' {
+                        break;
+                    }
+                    index.push(next);
+                }
+                let index = index.trim().parse::<usize>().ok()?;
+                path.push(JsonPathSegment::Index(index));
+            }
+            _ => return None,
+        }
+    }
+    Some(path)
+}
+
+fn update_beat_json_path(
+    target: Option<&BeatJsonPathTarget>,
+    arc_index: u32,
+    beat_index: u32,
+    field: BeatUpdateField,
+    source_json: &str,
+    value: &str,
+) -> Option<String> {
+    let target = target?;
+    if target.arc_index != arc_index || target.beat_index != beat_index || target.field != field {
+        return None;
+    }
+    let mut json = serde_json::from_str::<serde_json::Value>(source_json).ok()?;
+    let replacement = serde_json::from_str::<serde_json::Value>(value)
+        .unwrap_or_else(|_| serde_json::Value::String(value.to_owned()));
+    update_json_path_value(&mut json, &target.path, replacement)?;
+    serde_json::to_string(&json).ok()
+}
+
+fn update_json_path_value(
+    value: &mut serde_json::Value,
+    path: &[JsonPathSegment],
+    replacement: serde_json::Value,
+) -> Option<()> {
+    let Some((head, tail)) = path.split_first() else {
+        *value = replacement;
+        return Some(());
+    };
+    match head {
+        JsonPathSegment::Key(key) => {
+            let child = value.as_object_mut()?.get_mut(key)?;
+            update_json_path_value(child, tail, replacement)
+        }
+        JsonPathSegment::Index(index) => {
+            let child = value.as_array_mut()?.get_mut(*index)?;
+            update_json_path_value(child, tail, replacement)
+        }
+    }
+}
+
+fn outline_update_from_decision(decision_note: Option<&str>) -> OutlineUpdateDecision {
+    let Some(note) = decision_note.map(str::trim) else {
+        return OutlineUpdateDecision::default();
+    };
+    if note.is_empty() {
+        return OutlineUpdateDecision::default();
+    }
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(note) else {
+        return OutlineUpdateDecision::default();
+    };
+    OutlineUpdateDecision {
+        note: string_field(&value, "outline_update_note"),
+        target_node: string_field(&value, "target_node"),
+        merge_strategy: string_field(&value, "merge_strategy"),
+        dependency_impact: string_field(&value, "dependency_impact"),
+    }
+}
+
+fn string_field(value: &serde_json::Value, key: &str) -> Option<String> {
+    value
+        .get(key)
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+fn chapter_revision_instruction_from_decision(decision_note: Option<&str>) -> Option<String> {
+    let note = decision_note?.trim();
+    if note.is_empty() {
+        return None;
+    }
+    let value = serde_json::from_str::<serde_json::Value>(note).ok()?;
+    value
+        .get("chapter_revision_instruction")
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+fn snapshot_id_from_decision(decision_note: Option<&str>) -> Option<Uuid> {
+    let note = decision_note?.trim();
+    if note.is_empty() {
+        return None;
+    }
+    let value = serde_json::from_str::<serde_json::Value>(note).ok()?;
+    value
+        .get("snapshot_id")
+        .and_then(|value| value.as_str())
+        .and_then(|value| Uuid::parse_str(value).ok())
+}
+
+fn branch_id_from_decision(decision_note: Option<&str>) -> Option<Uuid> {
+    let note = decision_note?.trim();
+    if note.is_empty() {
+        return None;
+    }
+    let value = serde_json::from_str::<serde_json::Value>(note).ok()?;
+    value
+        .get("branch_id")
+        .and_then(|value| value.as_str())
+        .and_then(|value| Uuid::parse_str(value).ok())
+}
+
+async fn enqueue_deviation_revision_job(
+    pool: &SqlitePool,
+    novel_id: NovelId,
+    deviation: &novelforge_store::plotlines::DeviationLogRow,
+    chapter_revision_instruction: Option<&str>,
+) -> anyhow::Result<()> {
+    let Some(chapter) =
+        novelforge_store::chapters::load_chapter_by_chapter_id(pool, deviation.chapter_id).await?
+    else {
+        anyhow::bail!("deviation chapter not found: {}", deviation.chapter_id.0);
+    };
+    if chapter.novel_id != novel_id {
+        anyhow::bail!("deviation chapter does not belong to novel");
+    }
+
+    let content = chapter.content.or(chapter.draft).unwrap_or_default();
+    let revision_request_id = Uuid::now_v7();
+    let source_job_id = JobId::new();
+    let now = now_rfc3339();
+    let instruction = chapter_revision_instruction
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("按反向校验偏差返修章节：{}", deviation.description));
+    novelforge_store::revision_requests::insert_revision_request_with_event(
+        pool,
+        novel_id,
+        &novelforge_store::revision_requests::RevisionRequestRow {
+            id: revision_request_id,
+            job_id: source_job_id,
+            chapter_id: deviation.chapter_id,
+            status: "processing".to_owned(),
+            decision: "revise_chapter".to_owned(),
+            revision_hunk_id: None,
+            instruction: instruction.clone(),
+            quote_text: content.clone(),
+            quote_start_char: 0,
+            quote_end_char: content.chars().count() as u32,
+            created_at: now.clone(),
+            updated_at: now,
+        },
+    )
+    .await?;
+
+    let payload = serde_json::json!({
+        "revision_request_id": revision_request_id.to_string(),
+        "source_job_id": source_job_id.0.to_string(),
+        "deviation_id": deviation.id.to_string(),
+        "chapter_id": deviation.chapter_id.0.to_string(),
+        "instruction": instruction,
+        "quote": {
+            "text": content,
+            "start_char": 0,
+            "end_char": content.chars().count(),
+        },
+    });
+    novelforge_store::job_queue::enqueue_job(pool, Some(novel_id), "revision_repair", payload)
+        .await?;
+
+    Ok(())
+}
+
+pub async fn list_interventions(
+    State(state): State<AppState>,
+    Path(novel_id): Path<String>,
+    Query(query): Query<ListInterventionsQuery>,
+) -> Response {
+    let Ok(novel_uuid) = novel_id.parse() else {
+        return bad_request("invalid_novel_id");
+    };
+    let novel_id = NovelId(novel_uuid);
+    let rows =
+        match novelforge_store::interventions::list_interventions_for_novel(&state.pool, novel_id)
+            .await
+        {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::error!(error = %error, "failed to load interventions");
+                return internal_error("intervention_unavailable");
+            }
+        };
+    let interventions = rows
+        .into_iter()
+        .filter(|row| {
+            query
+                .status
+                .as_deref()
+                .map(|status| row.status == status)
+                .unwrap_or(true)
+        })
+        .map(intervention_response)
+        .collect::<Result<Vec<_>, _>>();
+    let interventions = match interventions {
+        Ok(interventions) => interventions,
+        Err(error) => {
+            tracing::error!(error = %error, "failed to map intervention response");
+            return internal_error("intervention_unavailable");
+        }
+    };
+    let mut interventions = interventions;
+    if query
+        .status
+        .as_deref()
+        .map(|status| status == "pending")
+        .unwrap_or(true)
+    {
+        let deviations =
+            match novelforge_store::plotlines::list_deviations_for_novel(&state.pool, novel_id)
+                .await
+            {
+                Ok(deviations) => deviations,
+                Err(error) => {
+                    tracing::error!(error = %error, "failed to load deviation interventions");
+                    return internal_error("intervention_unavailable");
+                }
+            };
+        interventions.extend(
+            deviations
+                .into_iter()
+                .filter(|deviation| {
+                    deviation.resolved_at.is_none() && deviation.resolution == "None"
+                })
+                .map(deviation_intervention_response),
+        );
+    }
+
+    (
+        StatusCode::OK,
+        Json(ListInterventionsResponse { interventions }),
+    )
+        .into_response()
 }
 
 pub async fn write_chapter(
@@ -280,14 +3325,21 @@ pub async fn generate_preview(
     }
 
     let pool = state.pool.clone();
+    let active_jobs = state.active_jobs.clone();
     let prompt = request.prompt;
-    tokio::spawn(async move {
+    let handle = tokio::spawn(async move {
         if let Err(error) =
             run_generate_preview_job(pool, job_id, novel_id, operation, prompt).await
         {
             tracing::error!(error = %error, "preview generation failed");
         }
+        if let Ok(mut active_jobs) = active_jobs.lock() {
+            active_jobs.remove(&job_id);
+        }
     });
+    if let Ok(mut active_jobs) = state.active_jobs.lock() {
+        active_jobs.insert(job_id, handle.abort_handle());
+    }
 
     (
         StatusCode::CREATED,
@@ -536,7 +3588,10 @@ pub async fn cancel_queue_job(
     Path(queue_job_id): Path<String>,
 ) -> Response {
     match novelforge_engine::job_runner::cancel_background_job(&state.pool, &queue_job_id).await {
-        Ok(()) => get_queue_job(State(state), Path(queue_job_id)).await,
+        Ok(()) => {
+            abort_registered_active_job(&state, &queue_job_id);
+            get_queue_job(State(state), Path(queue_job_id)).await
+        }
         Err(error) => {
             tracing::error!(error = %error, "failed to cancel queue job");
             (
@@ -547,6 +3602,80 @@ pub async fn cancel_queue_job(
             )
                 .into_response()
         }
+    }
+}
+
+fn abort_registered_active_job(state: &AppState, queue_job_id: &str) {
+    let Ok(job_uuid) = Uuid::parse_str(queue_job_id) else {
+        return;
+    };
+    if let Ok(mut active_jobs) = state.active_jobs.lock() {
+        if let Some(handle) = active_jobs.remove(&JobId(job_uuid)) {
+            handle.abort();
+        }
+    }
+}
+
+#[cfg(test)]
+mod queue_job_route_tests {
+    use std::{
+        collections::HashMap,
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+
+    use axum::{
+        extract::{Path, State},
+        http::StatusCode,
+    };
+    use tokio::sync::broadcast;
+
+    use super::*;
+    use crate::app::JobWsTicket;
+
+    #[tokio::test]
+    async fn cancelling_queue_job_aborts_registered_active_job_handle() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let state = AppState {
+            pool: pool.clone(),
+            ws_tickets: Arc::new(Mutex::new(HashMap::<String, JobWsTicket>::new())),
+            intervention_events: broadcast::channel(8).0,
+            active_jobs: Arc::new(Mutex::new(HashMap::new())),
+        };
+        let job = novelforge_store::job_queue::enqueue_job(
+            &pool,
+            None,
+            "write_chapter",
+            serde_json::json!({ "source": "manual-cancel" }),
+        )
+        .await
+        .unwrap();
+        novelforge_store::job_queue::update_job_progress(
+            &pool,
+            &job.queue_job_id,
+            "running",
+            "writer_streaming",
+            20,
+        )
+        .await
+        .unwrap();
+        let job_id = JobId(Uuid::parse_str(&job.queue_job_id).unwrap());
+        let handle = tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        });
+        let abort_handle = handle.abort_handle();
+        state
+            .active_jobs
+            .lock()
+            .unwrap()
+            .insert(job_id, abort_handle.clone());
+
+        let response = cancel_queue_job(State(state.clone()), Path(job.queue_job_id.clone())).await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(abort_handle.is_finished());
+        assert!(!state.active_jobs.lock().unwrap().contains_key(&job_id));
+        assert!(handle.await.unwrap_err().is_cancelled());
     }
 }
 
@@ -566,6 +3695,169 @@ pub async fn retry_queue_job(
             )
                 .into_response()
         }
+    }
+}
+
+pub async fn create_revision_repair_job(
+    State(state): State<AppState>,
+    Path(job_id): Path<String>,
+) -> Response {
+    let Ok(job_id) = Uuid::parse_str(&job_id).map(JobId) else {
+        return bad_request("invalid_job_id");
+    };
+
+    let request =
+        match novelforge_store::revision_requests::claim_next_revision_request(&state.pool, job_id)
+            .await
+        {
+            Ok(Some(request)) => request,
+            Ok(None) => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(ErrorResponse {
+                        error: "revision_request_not_found",
+                    }),
+                )
+                    .into_response();
+            }
+            Err(error) => {
+                tracing::error!(error = %error, "failed to claim revision request");
+                return internal_error("revision_request_unavailable");
+            }
+        };
+
+    let chapter = match novelforge_store::chapters::load_chapter_by_chapter_id(
+        &state.pool,
+        request.chapter_id,
+    )
+    .await
+    {
+        Ok(Some(chapter)) => chapter,
+        Ok(None) => {
+            tracing::error!(
+                chapter_id = %request.chapter_id.0,
+                "revision request chapter not found"
+            );
+            return internal_error("chapter_unavailable");
+        }
+        Err(error) => {
+            tracing::error!(error = %error, "failed to load revision request chapter");
+            return internal_error("chapter_unavailable");
+        }
+    };
+
+    if let Err(error) = novelforge_store::revision_requests::record_revision_request_event(
+        &state.pool,
+        chapter.novel_id,
+        &request,
+    )
+    .await
+    {
+        tracing::error!(error = %error, "failed to record revision request event");
+        return internal_error("revision_request_unavailable");
+    }
+
+    let payload = serde_json::json!({
+        "revision_request_id": request.id.to_string(),
+        "source_job_id": request.job_id.0.to_string(),
+        "chapter_id": request.chapter_id.0.to_string(),
+        "instruction": request.instruction,
+        "quote": {
+            "text": request.quote_text,
+            "start_char": request.quote_start_char,
+            "end_char": request.quote_end_char,
+        },
+    });
+
+    match novelforge_store::job_queue::enqueue_job(&state.pool, None, "revision_repair", payload)
+        .await
+    {
+        Ok(job) => {
+            let repair_pool = state.pool.clone();
+            let repair_queue_job_id = job.queue_job_id.clone();
+            tokio::spawn(async move {
+                if let Err(error) =
+                    run_configured_revision_repair_job(&repair_pool, &repair_queue_job_id).await
+                {
+                    tracing::error!(error = %error, queue_job_id = %repair_queue_job_id, "revision repair job failed");
+                }
+            });
+
+            let now = now_rfc3339();
+            let intervention_row = novelforge_store::interventions::InterventionRow {
+                id: Uuid::now_v7(),
+                novel_id: chapter.novel_id,
+                chapter_id: Some(request.chapter_id),
+                point: "revision_arbitration".to_owned(),
+                label: "返修裁定".to_owned(),
+                description: "确认审查结果或覆盖误报。".to_owned(),
+                actions_json: r#"["approve","modify","override_false_positive"]"#.to_owned(),
+                status: "pending".to_owned(),
+                decision: None,
+                decision_note: None,
+                created_at: now.clone(),
+                updated_at: now,
+                resolved_at: None,
+            };
+            if let Err(error) = novelforge_store::interventions::insert_intervention_with_event(
+                &state.pool,
+                &intervention_row,
+            )
+            .await
+            {
+                tracing::error!(error = %error, "failed to persist revision arbitration intervention");
+                return internal_error("intervention_unavailable");
+            }
+            broadcast_pending_intervention(&state, &intervention_row);
+
+            (
+                StatusCode::CREATED,
+                Json(RevisionRepairJobResponse {
+                    revision_request_id: request.id.to_string(),
+                    chapter_id: request.chapter_id,
+                    job: RevisionRepairJobStatus {
+                        queue_job_id: job.queue_job_id,
+                        job_kind: job.job_kind,
+                        status: job.status,
+                        progress_step: job.progress_step,
+                        progress_percent: job.progress_percent,
+                        payload_json: job.payload_json,
+                    },
+                }),
+            )
+                .into_response()
+        }
+        Err(error) => {
+            tracing::error!(error = %error, "failed to enqueue revision repair job");
+            internal_error("job_enqueue_failed")
+        }
+    }
+}
+
+async fn run_configured_revision_repair_job(
+    pool: &SqlitePool,
+    queue_job_id: &str,
+) -> anyhow::Result<String> {
+    let settings = novelforge_store::settings::load_provider_settings(pool)
+        .await?
+        .unwrap_or_else(default_provider_settings);
+
+    match settings.provider_kind.as_str() {
+        "mock" => novelforge_engine::job_runner::run_revision_repair_job(pool, queue_job_id).await,
+        "openai_compatible"
+        | "anthropic_messages"
+        | "gemini_generate_content"
+        | "ollama_chat"
+        | "azure_openai_chat_completions" => {
+            let provider = build_provider_from_settings(settings)?;
+            novelforge_engine::job_runner::run_revision_repair_job_with_provider(
+                pool,
+                queue_job_id,
+                provider.as_ref(),
+            )
+            .await
+        }
+        other => anyhow::bail!("unsupported provider kind: {other}"),
     }
 }
 
@@ -934,6 +4226,18 @@ fn bad_request(error: &'static str) -> Response {
     (StatusCode::BAD_REQUEST, Json(ErrorResponse { error })).into_response()
 }
 
+fn not_found(error: &'static str) -> Response {
+    (StatusCode::NOT_FOUND, Json(ErrorResponse { error })).into_response()
+}
+
+fn internal_error(error: &'static str) -> Response {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(ErrorResponse { error }),
+    )
+        .into_response()
+}
+
 fn payload_too_large(error: &'static str) -> Response {
     (StatusCode::PAYLOAD_TOO_LARGE, Json(ErrorResponse { error })).into_response()
 }
@@ -942,6 +4246,1127 @@ fn validation_error(error: ValidationError) -> Response {
     match error {
         ValidationError::BadRequest(_) => bad_request(error.code()),
         ValidationError::PayloadTooLarge(_) => payload_too_large(error.code()),
+    }
+}
+
+fn parse_novel_chapter_ids(novel_id: &str, chapter_id: &str) -> Option<(NovelId, ChapterId)> {
+    Some((
+        NovelId(novel_id.parse().ok()?),
+        ChapterId(chapter_id.parse().ok()?),
+    ))
+}
+
+fn now_rfc3339() -> String {
+    OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_owned())
+}
+
+fn chapter_response(chapter: novelforge_engine::series::chapter::Chapter) -> ChapterResponse {
+    ChapterResponse {
+        chapter_id: chapter.id,
+        novel_id: chapter.novel_id,
+        chapter_number: chapter.index,
+        title: chapter.title,
+        status: chapter.status.as_str().to_owned(),
+        draft: chapter.draft,
+        content: chapter.content,
+        annotations: chapter
+            .annotations
+            .into_iter()
+            .map(annotation_to_dto)
+            .collect(),
+        word_count: chapter.word_count,
+        length_target_min: chapter.length_target_min,
+        length_target_max: chapter.length_target_max,
+        published_at: chapter.published_at,
+    }
+}
+
+fn annotation_to_dto(
+    annotation: novelforge_engine::series::chapter::ChapterAnnotation,
+) -> ChapterAnnotationDto {
+    ChapterAnnotationDto {
+        id: annotation.id,
+        start_char: annotation.start_char,
+        end_char: annotation.end_char,
+        severity: match annotation.severity {
+            novelforge_engine::series::chapter::ChapterAnnotationSeverity::Fatal => "fatal",
+            novelforge_engine::series::chapter::ChapterAnnotationSeverity::Important => "important",
+            novelforge_engine::series::chapter::ChapterAnnotationSeverity::WorldRule => {
+                "world_rule"
+            }
+            novelforge_engine::series::chapter::ChapterAnnotationSeverity::Suggestion => {
+                "suggestion"
+            }
+        }
+        .to_owned(),
+        agent: annotation.agent,
+        category: annotation.category,
+        message: annotation.message,
+        suggestion: annotation.suggestion,
+        created_at: annotation.created_at,
+        resolved: annotation.resolved,
+    }
+}
+
+fn annotation_from_dto(
+    annotation: ChapterAnnotationDto,
+) -> Result<novelforge_engine::series::chapter::ChapterAnnotation, ()> {
+    let severity = match annotation.severity.trim() {
+        "fatal" => novelforge_engine::series::chapter::ChapterAnnotationSeverity::Fatal,
+        "important" => novelforge_engine::series::chapter::ChapterAnnotationSeverity::Important,
+        "world_rule" => novelforge_engine::series::chapter::ChapterAnnotationSeverity::WorldRule,
+        "suggestion" => novelforge_engine::series::chapter::ChapterAnnotationSeverity::Suggestion,
+        _ => return Err(()),
+    };
+
+    Ok(novelforge_engine::series::chapter::ChapterAnnotation {
+        id: annotation.id,
+        start_char: annotation.start_char,
+        end_char: annotation.end_char,
+        severity,
+        agent: annotation.agent,
+        category: annotation.category,
+        message: annotation.message,
+        suggestion: annotation.suggestion,
+        created_at: annotation.created_at,
+        resolved: annotation.resolved,
+    })
+}
+
+fn master_outline_response(
+    row: novelforge_store::master_outline::MasterOutlineRow,
+    arcs: Vec<ArcDto>,
+) -> MasterOutlineResponse {
+    MasterOutlineResponse {
+        outline_id: row.id.to_string(),
+        novel_id: row.novel_id,
+        title: row.title,
+        premise: row.premise,
+        ending_anchor: row.ending_anchor,
+        version: row.version,
+        arcs,
+    }
+}
+
+fn master_outline_snapshot_response(
+    row: novelforge_store::master_outline::MasterOutlineSnapshotRow,
+) -> MasterOutlineSnapshotResponse {
+    MasterOutlineSnapshotResponse {
+        id: row.id.to_string(),
+        outline_id: row.outline_id.to_string(),
+        snapshot_type: row.snapshot_type,
+        triggered_by_chapter: row.triggered_by_chapter,
+        created_at: row.created_at,
+    }
+}
+
+fn master_outline_branch_response(
+    row: novelforge_store::master_outline::MasterOutlineBranchRow,
+) -> MasterOutlineBranchResponse {
+    MasterOutlineBranchResponse {
+        id: row.id.to_string(),
+        parent_outline_id: row.parent_outline_id.to_string(),
+        label: row.label,
+        status: row.status,
+        merged_from_branch_id: row.merged_from_branch_id.map(|id| id.to_string()),
+        parent_label: None,
+        diff_summary: None,
+        conflict_count: None,
+        diff_items: Vec::new(),
+        created_at: row.created_at,
+    }
+}
+
+fn default_master_outline_arcs() -> Vec<ArcDto> {
+    vec![
+        default_master_outline_arc(1, "第一幕", 1, 15),
+        default_master_outline_arc(2, "第二幕", 16, 30),
+        default_master_outline_arc(3, "第三幕", 31, 45),
+    ]
+}
+
+fn default_master_outline_arc(
+    index: u32,
+    title: &str,
+    chapter_range_start: u32,
+    chapter_range_end: u32,
+) -> ArcDto {
+    ArcDto {
+        index,
+        title: title.to_owned(),
+        summary: "待细化".to_owned(),
+        chapter_range_start: Some(chapter_range_start),
+        chapter_range_end: Some(chapter_range_end),
+        status: "Draft".to_owned(),
+        beats: default_master_outline_beats(chapter_range_start, chapter_range_end),
+    }
+}
+
+fn default_master_outline_beats(
+    chapter_range_start: u32,
+    chapter_range_end: u32,
+) -> Vec<MasterBeatDto> {
+    let midpoint = chapter_range_start + (chapter_range_end - chapter_range_start) / 2;
+    vec![
+        default_master_outline_beat("Setup", chapter_range_start, 0),
+        default_master_outline_beat("Confrontation", midpoint, 1),
+        default_master_outline_beat("Climax", chapter_range_end, 2),
+    ]
+}
+
+fn default_master_outline_beat(
+    beat_type: &str,
+    chapter_slot: u32,
+    sort_order: u32,
+) -> MasterBeatDto {
+    MasterBeatDto {
+        beat_type: beat_type.to_owned(),
+        chapter_slot: Some(chapter_slot),
+        anchored: false,
+        intensity: 0.5,
+        summary: "待细化".to_owned(),
+        constraints: Vec::new(),
+        foreshadowing: Vec::new(),
+        character_refs: Vec::new(),
+        plotlines: Vec::new(),
+        dependencies: Vec::new(),
+        sort_order,
+    }
+}
+
+fn normalize_master_outline_arcs(arcs: Vec<ArcDto>) -> Vec<ArcDto> {
+    let arcs = if arcs.is_empty() {
+        default_master_outline_arcs()
+    } else {
+        arcs
+    };
+
+    arcs.into_iter()
+        .map(|mut arc| {
+            if arc.beats.is_empty() {
+                let start = arc.chapter_range_start.unwrap_or(1);
+                let end = arc.chapter_range_end.unwrap_or(start + 2).max(start);
+                arc.beats = default_master_outline_beats(start, end);
+            }
+            arc
+        })
+        .collect()
+}
+
+async fn master_outline_branch_response_with_summary(
+    pool: &SqlitePool,
+    novel_id: NovelId,
+    parent: &novelforge_store::master_outline::MasterOutlineRow,
+    parent_arcs: &[novelforge_store::master_outline::ArcRow],
+    row: novelforge_store::master_outline::MasterOutlineBranchRow,
+) -> anyhow::Result<MasterOutlineBranchResponse> {
+    let branch_outline =
+        novelforge_store::master_outline::load_master_outline_by_branch_id(pool, novel_id, row.id)
+            .await
+            .ok();
+    let (diff_summary, diff_items) = if let Some(branch_outline) = branch_outline {
+        let branch_arcs =
+            novelforge_store::master_outline::list_arcs(pool, branch_outline.id).await?;
+        let diff_items =
+            outline_diff_items(pool, parent, &branch_outline, parent_arcs, &branch_arcs).await?;
+        let first_arc = branch_arcs
+            .first()
+            .map(|arc| arc.title.as_str())
+            .unwrap_or("暂无 Arc");
+        (
+            Some(format!(
+                "{} → {}；首个 Arc：{}",
+                parent.title, branch_outline.title, first_arc
+            )),
+            diff_items,
+        )
+    } else {
+        (None, Vec::new())
+    };
+    let conflict_count = diff_items.len() as u32;
+
+    let mut response = master_outline_branch_response(row);
+    response.parent_label = Some(parent.title.clone());
+    response.diff_summary = diff_summary;
+    response.conflict_count = Some(conflict_count);
+    response.diff_items = diff_items;
+    Ok(response)
+}
+
+async fn outline_diff_items(
+    pool: &SqlitePool,
+    parent: &novelforge_store::master_outline::MasterOutlineRow,
+    branch: &novelforge_store::master_outline::MasterOutlineRow,
+    parent_arcs: &[novelforge_store::master_outline::ArcRow],
+    branch_arcs: &[novelforge_store::master_outline::ArcRow],
+) -> anyhow::Result<Vec<MasterOutlineBranchDiffItem>> {
+    let mut items = Vec::new();
+    if parent.title != branch.title {
+        items.push(MasterOutlineBranchDiffItem {
+            kind: "outline_title".to_owned(),
+            label: "总纲标题".to_owned(),
+            before: parent.title.clone(),
+            after: branch.title.clone(),
+        });
+    }
+
+    items.extend(
+        parent_arcs
+            .iter()
+            .zip(branch_arcs.iter())
+            .filter(|(parent_arc, branch_arc)| parent_arc.title != branch_arc.title)
+            .map(|(parent_arc, branch_arc)| MasterOutlineBranchDiffItem {
+                kind: "arc_title".to_owned(),
+                label: format!("Arc {}", parent_arc.arc_index),
+                before: parent_arc.title.clone(),
+                after: branch_arc.title.clone(),
+            }),
+    );
+
+    items.extend(
+        parent_arcs
+            .iter()
+            .skip(branch_arcs.len())
+            .map(|parent_arc| MasterOutlineBranchDiffItem {
+                kind: "arc_removed".to_owned(),
+                label: format!("Arc {}", parent_arc.arc_index),
+                before: parent_arc.title.clone(),
+                after: String::new(),
+            }),
+    );
+    items.extend(
+        branch_arcs
+            .iter()
+            .skip(parent_arcs.len())
+            .map(|branch_arc| MasterOutlineBranchDiffItem {
+                kind: "arc_added".to_owned(),
+                label: format!("Arc {}", branch_arc.arc_index),
+                before: String::new(),
+                after: branch_arc.title.clone(),
+            }),
+    );
+
+    for (parent_arc, branch_arc) in parent_arcs.iter().zip(branch_arcs.iter()) {
+        let parent_beats =
+            novelforge_store::master_outline::list_master_beats(pool, parent_arc.id).await?;
+        let branch_beats =
+            novelforge_store::master_outline::list_master_beats(pool, branch_arc.id).await?;
+        for (parent_beat, branch_beat) in parent_beats.iter().zip(branch_beats.iter()) {
+            let beat_label = format!(
+                "Arc {} / Beat {}",
+                parent_arc.arc_index,
+                parent_beat.sort_order + 1
+            );
+            if parent_beat.summary != branch_beat.summary {
+                items.push(MasterOutlineBranchDiffItem {
+                    kind: "beat_summary".to_owned(),
+                    label: beat_label.clone(),
+                    before: parent_beat.summary.clone(),
+                    after: branch_beat.summary.clone(),
+                });
+            }
+            if parent_beat.beat_type != branch_beat.beat_type {
+                items.push(MasterOutlineBranchDiffItem {
+                    kind: "beat_type".to_owned(),
+                    label: beat_label.clone(),
+                    before: parent_beat.beat_type.clone(),
+                    after: branch_beat.beat_type.clone(),
+                });
+            }
+            if parent_beat.chapter_slot != branch_beat.chapter_slot {
+                items.push(MasterOutlineBranchDiffItem {
+                    kind: "beat_chapter_slot".to_owned(),
+                    label: beat_label.clone(),
+                    before: chapter_slot_diff_value(parent_beat.chapter_slot),
+                    after: chapter_slot_diff_value(branch_beat.chapter_slot),
+                });
+            }
+            push_json_array_item_diffs(
+                &mut items,
+                "beat_constraints",
+                "beat_constraints_item",
+                &beat_label,
+                "constraints",
+                &parent_beat.constraints_json,
+                &branch_beat.constraints_json,
+            );
+            push_json_array_item_diffs(
+                &mut items,
+                "beat_foreshadowing",
+                "beat_foreshadowing_item",
+                &beat_label,
+                "foreshadowing",
+                &parent_beat.foreshadowing_json,
+                &branch_beat.foreshadowing_json,
+            );
+            push_json_array_item_diffs(
+                &mut items,
+                "beat_character_refs",
+                "beat_character_refs_item",
+                &beat_label,
+                "character_refs",
+                &parent_beat.character_refs_json,
+                &branch_beat.character_refs_json,
+            );
+            push_json_array_item_diffs(
+                &mut items,
+                "beat_plotlines",
+                "beat_plotlines_item",
+                &beat_label,
+                "plotlines",
+                &parent_beat.plotlines_json,
+                &branch_beat.plotlines_json,
+            );
+        }
+    }
+
+    Ok(items)
+}
+
+fn push_string_diff(
+    items: &mut Vec<MasterOutlineBranchDiffItem>,
+    kind: &str,
+    label: &str,
+    before: &str,
+    after: &str,
+) {
+    if before != after {
+        items.push(MasterOutlineBranchDiffItem {
+            kind: kind.to_owned(),
+            label: label.to_owned(),
+            before: before.to_owned(),
+            after: after.to_owned(),
+        });
+    }
+}
+
+fn push_json_array_item_diffs(
+    items: &mut Vec<MasterOutlineBranchDiffItem>,
+    fallback_kind: &str,
+    item_kind: &str,
+    beat_label: &str,
+    field_name: &str,
+    before: &str,
+    after: &str,
+) {
+    let Ok(before_items) = serde_json::from_str::<Vec<serde_json::Value>>(before) else {
+        push_string_diff(items, fallback_kind, beat_label, before, after);
+        return;
+    };
+    let Ok(after_items) = serde_json::from_str::<Vec<serde_json::Value>>(after) else {
+        push_string_diff(items, fallback_kind, beat_label, before, after);
+        return;
+    };
+    for index in 0..before_items.len().max(after_items.len()) {
+        let before_item = before_items.get(index);
+        let after_item = after_items.get(index);
+        if before_item == after_item {
+            continue;
+        }
+        push_json_value_diffs(
+            items,
+            item_kind,
+            &format!("{beat_label} / {field_name}[{index}]"),
+            before_item,
+            after_item,
+        );
+    }
+}
+
+fn push_json_value_diffs(
+    items: &mut Vec<MasterOutlineBranchDiffItem>,
+    item_kind: &str,
+    label: &str,
+    before: Option<&serde_json::Value>,
+    after: Option<&serde_json::Value>,
+) {
+    if before == after {
+        return;
+    }
+    match (
+        before.and_then(|value| value.as_object()),
+        after.and_then(|value| value.as_object()),
+    ) {
+        (Some(before_object), Some(after_object)) => {
+            let mut keys = before_object
+                .keys()
+                .chain(after_object.keys())
+                .collect::<Vec<_>>();
+            keys.sort();
+            keys.dedup();
+            for key in keys {
+                push_json_value_diffs(
+                    items,
+                    item_kind,
+                    &format!("{label}.{key}"),
+                    before_object.get(key),
+                    after_object.get(key),
+                );
+            }
+        }
+        _ => match (
+            before.and_then(|value| value.as_array()),
+            after.and_then(|value| value.as_array()),
+        ) {
+            (Some(before_array), Some(after_array)) => {
+                for index in 0..before_array.len().max(after_array.len()) {
+                    push_json_value_diffs(
+                        items,
+                        item_kind,
+                        &format!("{label}[{index}]"),
+                        before_array.get(index),
+                        after_array.get(index),
+                    );
+                }
+            }
+            _ => items.push(MasterOutlineBranchDiffItem {
+                kind: item_kind.to_owned(),
+                label: label.to_owned(),
+                before: diff_value_display(before),
+                after: diff_value_display(after),
+            }),
+        },
+    }
+}
+
+fn diff_value_display(value: Option<&serde_json::Value>) -> String {
+    value
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_else(|| value.map(|value| value.to_string()).unwrap_or_default())
+}
+
+fn chapter_slot_diff_value(value: Option<u32>) -> String {
+    value.map(|value| value.to_string()).unwrap_or_default()
+}
+
+async fn save_master_outline(
+    pool: &SqlitePool,
+    novel_id: NovelId,
+    title: String,
+    premise: String,
+    ending_anchor: String,
+    arcs: Vec<ArcDto>,
+) -> anyhow::Result<MasterOutlineResponse> {
+    let now = now_rfc3339();
+    let arcs = normalize_master_outline_arcs(arcs);
+    let current_outline =
+        novelforge_store::master_outline::load_active_master_outline(pool, novel_id).await?;
+    let version = current_outline
+        .as_ref()
+        .map(|outline| outline.version + 1)
+        .unwrap_or(1);
+    if current_outline.is_some() {
+        novelforge_store::master_outline::archive_active_master_outlines(pool, novel_id).await?;
+    }
+    let outline_id = Uuid::now_v7();
+    let outline = novelforge_store::master_outline::MasterOutlineRow {
+        id: outline_id,
+        novel_id,
+        branch_id: None,
+        version,
+        title: title.trim().to_owned(),
+        premise: premise.trim().to_owned(),
+        ending_anchor: ending_anchor.trim().to_owned(),
+        status: "Active".to_owned(),
+        created_at: now.clone(),
+        updated_at: now.clone(),
+    };
+
+    let mut arcs_with_beats = Vec::with_capacity(arcs.len());
+    for arc in &arcs {
+        let arc_id = Uuid::now_v7();
+        let arc_row = novelforge_store::master_outline::ArcRow {
+            id: arc_id,
+            outline_id,
+            arc_index: arc.index,
+            title: arc.title.clone(),
+            summary: arc.summary.clone(),
+            chapter_range_start: arc.chapter_range_start,
+            chapter_range_end: arc.chapter_range_end,
+            status: arc.status.clone(),
+            created_at: now.clone(),
+            updated_at: now.clone(),
+        };
+
+        let mut beat_rows = Vec::with_capacity(arc.beats.len());
+        for beat in &arc.beats {
+            let beat_row = beat_row_from_dto(arc_id, beat, &now)?;
+            beat_rows.push(beat_row);
+        }
+        arcs_with_beats.push((arc_row, beat_rows));
+    }
+
+    novelforge_store::master_outline::insert_master_outline_tree_with_event(
+        pool,
+        &outline,
+        &arcs_with_beats,
+    )
+    .await?;
+
+    let response = master_outline_response(outline.clone(), arcs);
+    let outline_json = serde_json::json!({
+        "outline": response,
+        "trigger": "manual_upsert",
+    });
+    novelforge_store::master_outline::insert_master_outline_snapshot_with_event(
+        pool,
+        novel_id,
+        &novelforge_store::master_outline::MasterOutlineSnapshotRow {
+            id: Uuid::now_v7(),
+            outline_id: outline.id,
+            snapshot_type: "manual".to_owned(),
+            triggered_by_chapter: None,
+            outline_json: outline_json.to_string(),
+            created_at: now,
+        },
+    )
+    .await?;
+
+    Ok(response)
+}
+
+async fn restore_master_outline_from_snapshot(
+    pool: &SqlitePool,
+    novel_id: NovelId,
+    request: UpsertMasterOutlineRequest,
+) -> anyhow::Result<MasterOutlineResponse> {
+    save_master_outline(
+        pool,
+        novel_id,
+        request.title,
+        request.premise,
+        request.ending_anchor,
+        request.arcs,
+    )
+    .await
+}
+
+fn master_outline_request_from_snapshot_json(
+    outline_json: &str,
+) -> anyhow::Result<UpsertMasterOutlineRequest> {
+    let value = serde_json::from_str::<serde_json::Value>(outline_json)?;
+    if value.get("title").is_some()
+        && value.get("premise").is_some()
+        && value.get("ending_anchor").is_some()
+    {
+        return Ok(serde_json::from_value::<UpsertMasterOutlineRequest>(value)?);
+    }
+
+    let Some(outline) = value.get("outline").cloned() else {
+        anyhow::bail!("outline snapshot JSON is missing outline payload");
+    };
+    let response = serde_json::from_value::<MasterOutlineResponse>(outline)?;
+    Ok(UpsertMasterOutlineRequest {
+        title: response.title,
+        premise: response.premise,
+        ending_anchor: response.ending_anchor,
+        arcs: response.arcs,
+    })
+}
+
+fn beat_row_from_dto(
+    arc_id: Uuid,
+    beat: &MasterBeatDto,
+    now: &str,
+) -> anyhow::Result<novelforge_store::master_outline::MasterBeatRow> {
+    Ok(novelforge_store::master_outline::MasterBeatRow {
+        id: Uuid::now_v7(),
+        arc_id,
+        beat_type: beat.beat_type.clone(),
+        chapter_slot: beat.chapter_slot,
+        anchored: beat.anchored,
+        intensity: beat.intensity as f64,
+        summary: beat.summary.clone(),
+        constraints_json: serde_json::to_string(&beat.constraints)?,
+        foreshadowing_json: serde_json::to_string(&beat.foreshadowing)?,
+        character_refs_json: serde_json::to_string(&beat.character_refs)?,
+        plotlines_json: serde_json::to_string(&beat.plotlines)?,
+        dependencies_json: serde_json::to_string(&beat.dependencies)?,
+        sort_order: beat.sort_order,
+        created_at: now.to_owned(),
+        updated_at: now.to_owned(),
+    })
+}
+
+async fn load_arc_dtos(pool: &SqlitePool, outline_id: Uuid) -> anyhow::Result<Vec<ArcDto>> {
+    let arcs = novelforge_store::master_outline::list_arcs(pool, outline_id).await?;
+    let mut dtos = Vec::with_capacity(arcs.len());
+
+    for arc in arcs {
+        let beats = novelforge_store::master_outline::list_master_beats(pool, arc.id)
+            .await?
+            .into_iter()
+            .map(beat_dto_from_row)
+            .collect::<anyhow::Result<Vec<_>>>()?;
+
+        dtos.push(ArcDto {
+            index: arc.arc_index,
+            title: arc.title,
+            summary: arc.summary,
+            chapter_range_start: arc.chapter_range_start,
+            chapter_range_end: arc.chapter_range_end,
+            status: arc.status,
+            beats,
+        });
+    }
+
+    Ok(dtos)
+}
+
+fn arc_dtos_from_rows(
+    arcs_with_beats: &[(
+        novelforge_store::master_outline::ArcRow,
+        Vec<novelforge_store::master_outline::MasterBeatRow>,
+    )],
+) -> anyhow::Result<Vec<ArcDto>> {
+    arcs_with_beats
+        .iter()
+        .map(|(arc, beats)| {
+            let beats = beats
+                .iter()
+                .cloned()
+                .map(beat_dto_from_row)
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            Ok(ArcDto {
+                index: arc.arc_index,
+                title: arc.title.clone(),
+                summary: arc.summary.clone(),
+                chapter_range_start: arc.chapter_range_start,
+                chapter_range_end: arc.chapter_range_end,
+                status: arc.status.clone(),
+                beats,
+            })
+        })
+        .collect()
+}
+
+fn beat_dto_from_row(
+    row: novelforge_store::master_outline::MasterBeatRow,
+) -> anyhow::Result<MasterBeatDto> {
+    Ok(MasterBeatDto {
+        beat_type: row.beat_type,
+        chapter_slot: row.chapter_slot,
+        anchored: row.anchored,
+        intensity: row.intensity as f32,
+        summary: row.summary,
+        constraints: serde_json::from_str(&row.constraints_json)?,
+        foreshadowing: serde_json::from_str(&row.foreshadowing_json)?,
+        character_refs: serde_json::from_str(&row.character_refs_json)?,
+        plotlines: serde_json::from_str(&row.plotlines_json)?,
+        dependencies: serde_json::from_str(&row.dependencies_json)?,
+        sort_order: row.sort_order,
+    })
+}
+
+fn world_bible_row_from_request(
+    novel_id: NovelId,
+    request: UpsertWorldBibleRequest,
+    version: u32,
+) -> anyhow::Result<novelforge_store::world_bible::WorldBibleRow> {
+    Ok(novelforge_store::world_bible::WorldBibleRow {
+        novel_id,
+        settings_json: serde_json::to_string(&request.settings)?,
+        rules_json: serde_json::to_string(&request.rules)?,
+        locations_json: serde_json::to_string(&request.locations)?,
+        timeline_json: serde_json::to_string(&request.timeline)?,
+        version,
+        updated_at: now_rfc3339(),
+    })
+}
+
+async fn auto_bind_world_rules_to_outline(
+    pool: &SqlitePool,
+    novel_id: NovelId,
+    world_bible: &novelforge_store::world_bible::WorldBibleRow,
+) -> anyhow::Result<()> {
+    let rules = serde_json::from_str::<Vec<serde_json::Value>>(&world_bible.rules_json)?;
+    let auto_bind_rules = rules
+        .into_iter()
+        .filter(|rule| {
+            rule.get("auto_bind_beats")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false)
+        })
+        .filter_map(|mut rule| {
+            let id = rule.get("id")?.as_str()?.trim().to_owned();
+            let description = rule.get("description")?.as_str()?.trim().to_owned();
+            if id.is_empty() || description.is_empty() {
+                return None;
+            }
+            let object = rule.as_object_mut()?;
+            object.remove("id");
+            object.remove("description");
+            object.remove("auto_bind_beats");
+            object.insert("auto_bound".to_owned(), serde_json::Value::Bool(true));
+            Some(AutoBindWorldRule {
+                id,
+                description,
+                params: object.clone(),
+            })
+        })
+        .collect::<Vec<_>>();
+    if auto_bind_rules.is_empty() {
+        return Ok(());
+    }
+
+    let Some(outline) =
+        novelforge_store::master_outline::load_active_master_outline(pool, novel_id).await?
+    else {
+        return Ok(());
+    };
+    let now = now_rfc3339();
+    let updated_outline = novelforge_store::master_outline::MasterOutlineRow {
+        id: Uuid::now_v7(),
+        novel_id,
+        branch_id: outline.branch_id,
+        version: outline.version + 1,
+        title: outline.title,
+        premise: outline.premise,
+        ending_anchor: outline.ending_anchor,
+        status: "Active".to_owned(),
+        created_at: now.clone(),
+        updated_at: now.clone(),
+    };
+
+    let mut changed = false;
+    let mut arcs_with_beats = Vec::new();
+    for arc in novelforge_store::master_outline::list_arcs(pool, outline.id).await? {
+        let updated_arc = novelforge_store::master_outline::ArcRow {
+            id: Uuid::now_v7(),
+            outline_id: updated_outline.id,
+            arc_index: arc.arc_index,
+            title: arc.title,
+            summary: arc.summary,
+            chapter_range_start: arc.chapter_range_start,
+            chapter_range_end: arc.chapter_range_end,
+            status: arc.status,
+            created_at: now.clone(),
+            updated_at: now.clone(),
+        };
+        let mut updated_beats = Vec::new();
+        for beat in novelforge_store::master_outline::list_master_beats(pool, arc.id).await? {
+            let (constraints_json, beat_changed) =
+                auto_bind_constraints_json(&beat, &auto_bind_rules)?;
+            changed |= beat_changed;
+            updated_beats.push(novelforge_store::master_outline::MasterBeatRow {
+                id: Uuid::now_v7(),
+                arc_id: updated_arc.id,
+                beat_type: beat.beat_type,
+                chapter_slot: beat.chapter_slot,
+                anchored: beat.anchored,
+                intensity: beat.intensity,
+                summary: beat.summary,
+                constraints_json,
+                foreshadowing_json: beat.foreshadowing_json,
+                character_refs_json: beat.character_refs_json,
+                plotlines_json: beat.plotlines_json,
+                dependencies_json: beat.dependencies_json,
+                sort_order: beat.sort_order,
+                created_at: now.clone(),
+                updated_at: now.clone(),
+            });
+        }
+        arcs_with_beats.push((updated_arc, updated_beats));
+    }
+
+    if !changed {
+        return Ok(());
+    }
+    novelforge_store::master_outline::archive_active_master_outlines(pool, novel_id).await?;
+    novelforge_store::master_outline::insert_master_outline_tree_with_event(
+        pool,
+        &updated_outline,
+        &arcs_with_beats,
+    )
+    .await?;
+
+    let outline_json = serde_json::json!({
+        "outline": master_outline_response(
+            updated_outline.clone(),
+            arc_dtos_from_rows(&arcs_with_beats)?,
+        ),
+        "trigger": "world_rule_auto_bind",
+        "world_bible_version": world_bible.version,
+    });
+    novelforge_store::master_outline::insert_master_outline_snapshot_with_event(
+        pool,
+        novel_id,
+        &novelforge_store::master_outline::MasterOutlineSnapshotRow {
+            id: Uuid::now_v7(),
+            outline_id: updated_outline.id,
+            snapshot_type: "auto_world_rule_bind".to_owned(),
+            triggered_by_chapter: None,
+            outline_json: outline_json.to_string(),
+            created_at: now,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+fn auto_bind_constraints_json(
+    beat: &novelforge_store::master_outline::MasterBeatRow,
+    rules: &[AutoBindWorldRule],
+) -> anyhow::Result<(String, bool)> {
+    let mut constraints =
+        serde_json::from_str::<Vec<serde_json::Value>>(&beat.constraints_json).unwrap_or_default();
+    let mut changed = false;
+    for rule in rules {
+        if !world_rule_matches_beat(&rule.description, &beat.summary) {
+            continue;
+        }
+        let kind = format!("WorldRule({})", rule.id);
+        if constraints.iter().any(|constraint| {
+            constraint.get("kind").and_then(|value| value.as_str()) == Some(&kind)
+        }) {
+            continue;
+        }
+        constraints.push(serde_json::json!({
+            "kind": kind,
+            "description": rule.description,
+            "params": rule.params
+        }));
+        changed = true;
+    }
+
+    Ok((serde_json::to_string(&constraints)?, changed))
+}
+
+fn world_rule_matches_beat(description: &str, beat_summary: &str) -> bool {
+    if beat_summary.contains(description) {
+        return true;
+    }
+    description
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|token| token.chars().count() >= 2)
+        .any(|token| beat_summary.contains(token))
+        || description_bigrams(description).any(|token| beat_summary.contains(&token))
+}
+
+fn description_bigrams(description: &str) -> impl Iterator<Item = String> + '_ {
+    let chars = description.chars().collect::<Vec<_>>();
+    (0..chars.len().saturating_sub(1)).map(move |index| chars[index..index + 2].iter().collect())
+}
+
+fn world_bible_response(row: novelforge_store::world_bible::WorldBibleRow) -> WorldBibleResponse {
+    WorldBibleResponse {
+        novel_id: row.novel_id,
+        settings: serde_json::from_str(&row.settings_json).unwrap_or_default(),
+        rules: serde_json::from_str(&row.rules_json).unwrap_or_default(),
+        locations: serde_json::from_str(&row.locations_json).unwrap_or_default(),
+        timeline: serde_json::from_str(&row.timeline_json).unwrap_or_default(),
+        version: row.version,
+    }
+}
+
+fn character_row_from_request(
+    novel_id: NovelId,
+    request: CreateCharacterRequest,
+) -> anyhow::Result<novelforge_store::characters::CharacterRow> {
+    Ok(novelforge_store::characters::CharacterRow {
+        id: Uuid::now_v7(),
+        novel_id,
+        name: request.name,
+        aliases_json: serde_json::to_string(&request.aliases)?,
+        role: request.role,
+        traits_json: serde_json::to_string(&request.traits)?,
+        relationships_json: serde_json::to_string(&request.relationships)?,
+        arc_stage: request.arc_stage,
+        arc_beats_json: serde_json::to_string(&request.arc_beats)?,
+        rule_bindings_json: serde_json::to_string(&request.rule_bindings)?,
+        first_appearance_chapter: request.first_appearance_chapter,
+        status: request.status,
+        died_in_chapter: request.died_in_chapter,
+        updated_at: now_rfc3339(),
+    })
+}
+
+fn character_response(row: novelforge_store::characters::CharacterRow) -> CharacterResponse {
+    CharacterResponse {
+        id: row.id.to_string(),
+        novel_id: row.novel_id,
+        name: row.name,
+        aliases: serde_json::from_str(&row.aliases_json).unwrap_or_default(),
+        role: row.role,
+        traits: serde_json::from_str(&row.traits_json).unwrap_or_default(),
+        relationships: serde_json::from_str(&row.relationships_json).unwrap_or_default(),
+        arc_stage: row.arc_stage,
+        arc_beats: serde_json::from_str(&row.arc_beats_json).unwrap_or_default(),
+        rule_bindings: serde_json::from_str(&row.rule_bindings_json).unwrap_or_default(),
+        first_appearance_chapter: row.first_appearance_chapter,
+        status: row.status,
+        died_in_chapter: row.died_in_chapter,
+    }
+}
+
+fn production_mode_str(
+    mode: novelforge_engine::series::controller::ProductionMode,
+) -> &'static str {
+    match mode {
+        novelforge_engine::series::controller::ProductionMode::SingleChapterFallback => {
+            "single_chapter_fallback"
+        }
+        novelforge_engine::series::controller::ProductionMode::SeriesClosedLoop => {
+            "series_closed_loop"
+        }
+    }
+}
+
+fn production_stage_str(
+    stage: novelforge_engine::series::controller::ProductionStage,
+) -> &'static str {
+    match stage {
+        novelforge_engine::series::controller::ProductionStage::Plan => "plan",
+        novelforge_engine::series::controller::ProductionStage::Draft => "draft",
+        novelforge_engine::series::controller::ProductionStage::Review => "review",
+        novelforge_engine::series::controller::ProductionStage::Polish => "polish",
+        novelforge_engine::series::controller::ProductionStage::Publish => "publish",
+        novelforge_engine::series::controller::ProductionStage::PausedForHuman => {
+            "paused_for_human"
+        }
+    }
+}
+
+fn intervention_point_from_str(
+    value: &str,
+) -> Option<novelforge_engine::series::controller::InterventionPoint> {
+    match value {
+        "master_outline" => {
+            Some(novelforge_engine::series::controller::InterventionPoint::MasterOutline)
+        }
+        "outline_expansion" => {
+            Some(novelforge_engine::series::controller::InterventionPoint::OutlineExpansion)
+        }
+        "pacing_allocation" => {
+            Some(novelforge_engine::series::controller::InterventionPoint::PacingAllocation)
+        }
+        "plotline_scheduling" => {
+            Some(novelforge_engine::series::controller::InterventionPoint::PlotlineScheduling)
+        }
+        "character_change" => {
+            Some(novelforge_engine::series::controller::InterventionPoint::CharacterChange)
+        }
+        "deviation_review" => {
+            Some(novelforge_engine::series::controller::InterventionPoint::DeviationReview)
+        }
+        "outline_rollback" => {
+            Some(novelforge_engine::series::controller::InterventionPoint::OutlineRollback)
+        }
+        "branch_switch" => {
+            Some(novelforge_engine::series::controller::InterventionPoint::BranchSwitch)
+        }
+        "revision_arbitration" => {
+            Some(novelforge_engine::series::controller::InterventionPoint::RevisionArbitration)
+        }
+        _ => None,
+    }
+}
+
+fn intervention_point_str(
+    point: novelforge_engine::series::controller::InterventionPoint,
+) -> &'static str {
+    match point {
+        novelforge_engine::series::controller::InterventionPoint::MasterOutline => "master_outline",
+        novelforge_engine::series::controller::InterventionPoint::OutlineExpansion => {
+            "outline_expansion"
+        }
+        novelforge_engine::series::controller::InterventionPoint::PacingAllocation => {
+            "pacing_allocation"
+        }
+        novelforge_engine::series::controller::InterventionPoint::PlotlineScheduling => {
+            "plotline_scheduling"
+        }
+        novelforge_engine::series::controller::InterventionPoint::CharacterChange => {
+            "character_change"
+        }
+        novelforge_engine::series::controller::InterventionPoint::DeviationReview => {
+            "deviation_review"
+        }
+        novelforge_engine::series::controller::InterventionPoint::OutlineRollback => {
+            "outline_rollback"
+        }
+        novelforge_engine::series::controller::InterventionPoint::BranchSwitch => "branch_switch",
+        novelforge_engine::series::controller::InterventionPoint::RevisionArbitration => {
+            "revision_arbitration"
+        }
+    }
+}
+
+fn intervention_action_str(
+    action: novelforge_engine::series::controller::InterventionAction,
+) -> &'static str {
+    match action {
+        novelforge_engine::series::controller::InterventionAction::Approve => "approve",
+        novelforge_engine::series::controller::InterventionAction::Modify => "modify",
+        novelforge_engine::series::controller::InterventionAction::Reject => "reject",
+        novelforge_engine::series::controller::InterventionAction::ReviseChapter => {
+            "revise_chapter"
+        }
+        novelforge_engine::series::controller::InterventionAction::UpdateOutline => {
+            "update_outline"
+        }
+        novelforge_engine::series::controller::InterventionAction::Ignore => "ignore",
+        novelforge_engine::series::controller::InterventionAction::RestoreSnapshot => {
+            "restore_snapshot"
+        }
+        novelforge_engine::series::controller::InterventionAction::SwitchBranch => "switch_branch",
+        novelforge_engine::series::controller::InterventionAction::OverrideFalsePositive => {
+            "override_false_positive"
+        }
+    }
+}
+
+fn is_valid_intervention_decision(value: &str) -> bool {
+    matches!(
+        value,
+        "approve"
+            | "modify"
+            | "reject"
+            | "revise_chapter"
+            | "update_outline"
+            | "ignore"
+            | "restore_snapshot"
+            | "switch_branch"
+            | "override_false_positive"
+    )
+}
+
+fn intervention_response(
+    row: novelforge_store::interventions::InterventionRow,
+) -> serde_json::Result<InterventionResponse> {
+    Ok(InterventionResponse {
+        id: row.id.to_string(),
+        point: row.point,
+        label: row.label,
+        description: row.description,
+        actions: serde_json::from_str(&row.actions_json)?,
+        status: row.status,
+        decision: row.decision,
+        decision_note: row.decision_note,
+    })
+}
+
+fn deviation_intervention_response(
+    deviation: novelforge_store::plotlines::DeviationLogRow,
+) -> InterventionResponse {
+    InterventionResponse {
+        id: format!("deviation:{}", deviation.id),
+        point: "deviation_review".to_owned(),
+        label: "反向校验偏差".to_owned(),
+        description: format!(
+            "{}：{}（{}）",
+            deviation.category, deviation.description, deviation.severity
+        ),
+        actions: vec![
+            "revise_chapter".to_owned(),
+            "update_outline".to_owned(),
+            "ignore".to_owned(),
+        ],
+        status: "pending".to_owned(),
+        decision: None,
+        decision_note: None,
     }
 }
 

@@ -5,9 +5,16 @@ CREATE TABLE IF NOT EXISTS chapters (
     chapter_index INTEGER NOT NULL,
     title TEXT NOT NULL,
     status TEXT NOT NULL,
+    draft TEXT,
+    content TEXT,
+    annotations_json TEXT NOT NULL DEFAULT '[]',
+    word_count INTEGER NOT NULL DEFAULT 0,
+    length_target_min INTEGER,
+    length_target_max INTEGER,
     plan_json TEXT,
     body_json TEXT,
     final_verdict TEXT,
+    published_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     UNIQUE(novel_id, chapter_index)
@@ -22,3 +29,15 @@ CREATE TABLE IF NOT EXISTS series_state (
     state_json TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS chapter_snapshots (
+    id TEXT PRIMARY KEY NOT NULL,
+    chapter_id TEXT NOT NULL,
+    snapshot_type TEXT NOT NULL,
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(chapter_id) REFERENCES chapters(chapter_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_chapter_snapshots_chapter_created
+    ON chapter_snapshots (chapter_id, created_at);

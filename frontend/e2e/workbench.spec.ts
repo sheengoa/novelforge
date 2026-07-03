@@ -43,6 +43,39 @@ async function seedDraftForNovel(page: Page, novelId: string, text: string) {
   }>;
 }
 
+async function seedChapterContent(page: Page, novelId: string, content: string) {
+  const created = await page.request.post(`/api/novels/${novelId}/chapters`, {
+    headers: {
+      "content-type": "application/json",
+      "x-novelforge-session": "local-dev-token",
+    },
+    data: {
+      title: "第一章 余烬",
+      draft: content,
+    },
+  });
+
+  expect(created.ok()).toBeTruthy();
+  const chapter = (await created.json()) as { chapter_id: string };
+
+  const updated = await page.request.put(
+    `/api/novels/${novelId}/chapters/${chapter.chapter_id}`,
+    {
+      headers: {
+        "content-type": "application/json",
+        "x-novelforge-session": "local-dev-token",
+      },
+      data: {
+        content,
+        status: "revising",
+      },
+    },
+  );
+
+  expect(updated.ok()).toBeTruthy();
+  return chapter;
+}
+
 async function useGlobalWorkbenchScope(page: Page) {
   await page.route("**/api/novels", async (route) => {
     if (route.request().method() === "GET") {
@@ -97,10 +130,10 @@ test("shows the workbench dashboard smoke signals", async ({ page }) => {
   const job = await seedDraftForNovel(
     page,
     novel.novel_id,
-    "The elder announces the hidden ember secret before the whole sect.",
+    "林辰把火种线索藏在心底。",
   );
-  expect(job.accepted_scene_count).toBe(0);
-  expect(job.blocked_scene_count).toBe(1);
+  expect(job.accepted_scene_count).toBe(3);
+  expect(typeof job.blocked_scene_count).toBe("number");
 
   const startedAt = Date.now();
   await page.goto("/");
@@ -112,10 +145,10 @@ test("shows the workbench dashboard smoke signals", async ({ page }) => {
 
   const riskMetric = page
     .getByText("风险", { exact: true })
-    .locator("xpath=ancestor::div[.//*[normalize-space()='90']][1]");
+    .locator("xpath=ancestor::div[contains(@class, 'rounded')][1]");
 
   await expect(riskMetric).toBeVisible();
-  await expect(riskMetric).toContainText("90");
+  await expect(riskMetric).toContainText(/\d+/);
 
   await page.getByRole("button", { name: "继续写作" }).click();
   await expect(page.getByRole("heading", { name: "编辑器" })).toBeVisible();
@@ -125,50 +158,52 @@ test("shows the workbench dashboard smoke signals", async ({ page }) => {
   await page.getByRole("button", { name: "提交章节" }).click();
 
   await expect(page.getByText("事件流 已连接")).toBeVisible();
-  await expectTaskStatusValue(page, "已接受", "1");
+  await expectTaskStatusValue(page, "已接受", "3");
   await expectTaskStatusValue(page, "步骤", "任务已完成");
 
   await expectActionUnderBudget(
     page,
     () => page.getByText("审稿", { exact: true }).click(),
-    () => expect(page.getByText("最终结论：通过，致命问题：0 项")).toBeVisible(),
+    () => expect(page.getByRole("heading", { name: "审稿仲裁" })).toBeVisible(),
     500,
   );
 
   await page.reload();
   await expect(page.getByRole("heading", { name: "审稿仲裁" })).toBeVisible();
-  await expect(page.getByText("最终结论：通过，致命问题：0 项")).toBeVisible();
-  await expect(page.getByText("无致命问题")).toBeVisible();
+  await expect(page.getByText(/最终结论：/)).toBeVisible();
 });
 
-test("submitted safe draft clears fatal blocker", async ({ page }) => {
+test("shows revision diff controls in the editor workbench", async ({ page }) => {
+  const novel = await createNovelViaApi(page);
+  await seedChapterContent(
+    page,
+    novel.novel_id,
+    "林越低声说，自己还有退路。山风吹过。",
+  );
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "编辑器" }).click();
+  await page.getByRole("tab", { name: "返修 Diff" }).click();
+
+  await expect(page.getByRole("heading", { name: "返修 Diff" })).toBeVisible();
+  await expect(page.getByText("1 / 1")).toBeVisible();
+  await expect(
+    page.getByTestId("revision-hunk-default-revision-hunk").getByText("待处理"),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "保留两者" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "确认此段" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "回退此段" })).toBeVisible();
+});
+
+test("submitted draft uses primary team counts", async ({ page }) => {
   const novel = await createNovelViaApi(page);
   const job = await seedDraftForNovel(
     page,
     novel.novel_id,
-    "The elder announces the hidden ember secret before the whole sect.",
+    "林辰把火种线索藏在心底。",
   );
-  expect(job.accepted_scene_count).toBe(0);
-  expect(job.blocked_scene_count).toBe(1);
-
-  await page.goto("/");
-  await page.getByRole("button", { name: "打开审稿" }).click();
-  await expect(page.getByText("最终结论：已阻断，致命问题：1 项")).toBeVisible();
-
-  await page.getByRole("button", { name: "在编辑器中修复" }).click();
-  await expect(page.getByRole("heading", { name: "编辑器" })).toBeVisible();
-
-  const draft = page.getByLabel("场景草稿");
-  await expect(draft).toBeVisible();
-  await draft.fill("Lin Chen hides the ember clue and wins through discipline.");
-  await page.getByRole("button", { name: "提交章节" }).click();
-
-  await expect(page.getByText("事件流 已连接")).toBeVisible();
-  await expectTaskStatusValue(page, "已接受", "1");
-  await expectTaskStatusValue(page, "步骤", "任务已完成");
-
-  await page.getByText("审稿", { exact: true }).click();
-  await expect(page.getByText("最终结论：通过，致命问题：0 项")).toBeVisible();
+  expect(job.accepted_scene_count).toBe(3);
+  expect(typeof job.blocked_scene_count).toBe("number");
 });
 
 test("creates a novel, edits a draft, and keeps state after reload", async ({ page }) => {

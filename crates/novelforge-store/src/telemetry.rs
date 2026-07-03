@@ -6,7 +6,8 @@ use novelforge_core::{
         BusinessQualityMetrics, CostSummary, DiagnosticsResponse, FailureClassSummary,
         LatencyBucketSummary,
     },
-    ids::NovelId,
+    events::{Actor, DomainEventType, EventEnvelope},
+    ids::{AggregateId, CorrelationId, EventId, NovelId},
 };
 use sqlx::SqlitePool;
 use time::OffsetDateTime;
@@ -27,6 +28,8 @@ pub struct NewLlmCall {
 
 pub async fn record_llm_call(pool: &SqlitePool, call: NewLlmCall) -> Result<()> {
     let total_tokens = call.prompt_tokens + call.completion_tokens;
+    let call_id = Uuid::now_v7();
+    let trace_id = Uuid::now_v7().to_string();
     let now = OffsetDateTime::now_utc().unix_timestamp_nanos().to_string();
 
     sqlx::query(
@@ -50,24 +53,72 @@ pub async fn record_llm_call(pool: &SqlitePool, call: NewLlmCall) -> Result<()> 
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         "#,
     )
-    .bind(Uuid::now_v7().to_string())
+    .bind(call_id.to_string())
     .bind(call.novel_id.map(|novel_id| novel_id.0.to_string()))
-    .bind(call.provider_kind)
-    .bind(call.model)
-    .bind(call.operation)
+    .bind(&call.provider_kind)
+    .bind(&call.model)
+    .bind(&call.operation)
     .bind(call.prompt_tokens as i64)
     .bind(call.completion_tokens as i64)
     .bind(total_tokens as i64)
     .bind(call.latency_ms as i64)
     .bind(call.retry_count as i64)
-    .bind(call.status)
-    .bind(call.error_kind)
-    .bind(Uuid::now_v7().to_string())
+    .bind(&call.status)
+    .bind(&call.error_kind)
+    .bind(&trace_id)
     .bind(now)
     .execute(pool)
     .await?;
 
+    if call.novel_id.is_some() {
+        record_llm_call_event(pool, &call, call_id, total_tokens, &trace_id).await?;
+    }
+
     Ok(())
+}
+
+async fn record_llm_call_event(
+    pool: &SqlitePool,
+    call: &NewLlmCall,
+    call_id: Uuid,
+    total_tokens: u64,
+    trace_id: &str,
+) -> Result<()> {
+    let novel_id = call
+        .novel_id
+        .expect("novel_id checked before recording event");
+    let aggregate_id = AggregateId(call_id);
+    let event_store = crate::EventStore::new(pool.clone());
+    let expected_version = event_store.aggregate_version(aggregate_id).await?;
+    let next_version = expected_version + 1;
+    let event = EventEnvelope {
+        event_id: EventId::new(),
+        novel_id,
+        aggregate_id,
+        aggregate_version: next_version,
+        event_type: DomainEventType::LlmCallRecorded,
+        payload_schema_version: 1,
+        payload_json: serde_json::json!({
+            "call_id": call_id,
+            "provider_kind": call.provider_kind,
+            "model": call.model,
+            "operation": call.operation,
+            "prompt_tokens": call.prompt_tokens,
+            "completion_tokens": call.completion_tokens,
+            "total_tokens": total_tokens,
+            "latency_ms": call.latency_ms,
+            "retry_count": call.retry_count,
+            "status": call.status,
+            "error_kind": call.error_kind,
+            "trace_id": trace_id,
+        }),
+        actor: Actor::System,
+        causation_id: None,
+        correlation_id: CorrelationId::new(),
+        idempotency_key: format!("llm-call-recorded:{call_id}:event-v{next_version}"),
+        created_at: OffsetDateTime::now_utc(),
+    };
+    event_store.append(&event, expected_version).await
 }
 
 pub async fn load_diagnostics(pool: &SqlitePool) -> Result<DiagnosticsResponse> {
@@ -484,5 +535,69 @@ mod tests {
         assert!(classes.contains(&"database_error".to_owned()));
         assert!(classes.contains(&"backup_integrity_error".to_owned()));
         assert!(classes.contains(&"job_interrupted".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn novel_scoped_llm_call_records_domain_event() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let novel_id = NovelId::new();
+
+        record_llm_call(
+            &pool,
+            NewLlmCall {
+                novel_id: Some(novel_id),
+                provider_kind: "mock".to_owned(),
+                model: "writer".to_owned(),
+                operation: "writer:draft".to_owned(),
+                prompt_tokens: 11,
+                completion_tokens: 13,
+                latency_ms: 250,
+                retry_count: 1,
+                status: "ok".to_owned(),
+                error_kind: None,
+            },
+        )
+        .await
+        .unwrap();
+        record_llm_call(
+            &pool,
+            NewLlmCall {
+                novel_id: None,
+                provider_kind: "mock".to_owned(),
+                model: "healthcheck".to_owned(),
+                operation: "provider:healthcheck".to_owned(),
+                prompt_tokens: 1,
+                completion_tokens: 1,
+                latency_ms: 10,
+                retry_count: 0,
+                status: "ok".to_owned(),
+                error_kind: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let telemetry_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM llm_call_telemetry")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let events = crate::EventStore::new(pool)
+            .load_all(novel_id)
+            .await
+            .unwrap();
+
+        assert_eq!(telemetry_count, 2);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].event_type, DomainEventType::LlmCallRecorded);
+        assert_eq!(events[0].aggregate_version, 1);
+        assert_eq!(events[0].payload_json["provider_kind"], "mock");
+        assert_eq!(events[0].payload_json["model"], "writer");
+        assert_eq!(events[0].payload_json["operation"], "writer:draft");
+        assert_eq!(events[0].payload_json["prompt_tokens"], 11);
+        assert_eq!(events[0].payload_json["completion_tokens"], 13);
+        assert_eq!(events[0].payload_json["total_tokens"], 24);
+        assert_eq!(events[0].payload_json["latency_ms"], 250);
+        assert_eq!(events[0].payload_json["retry_count"], 1);
+        assert_eq!(events[0].payload_json["status"], "ok");
     }
 }

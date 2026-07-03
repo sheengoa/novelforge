@@ -19,6 +19,9 @@ Auditor Agent 自动审查章节，检测知识泄漏、设定矛盾等问题，
 ### 故事线管理
 追踪主线/支线/暗线的推进状态，标记遗忘风险，确保承诺兑现。
 
+### V2 连载工作台
+编辑器提供 Agent 群聊 + 流式正文预览的分屏工作区，支持章节 CRUD、发布快照、总纲、世界观、人物库、主线进度板、偏差记录，以及「写下一章」闭环计划。
+
 ### 本地优先
 - 数据存本地 SQLite，不依赖任何云服务
 - API Key 只存环境变量，不落库、不入备份
@@ -88,6 +91,9 @@ cargo run -p novelforge-cli -- demo-seed
 
 > **安全提示**：API Key 只存在环境变量中，数据库和备份只保存变量名，密钥不会泄露。
 
+真实服务长流程验收可使用 `scripts/verify-real-provider.sh --profile openai_compatible`。
+配置 `NOVELFORGE_REAL_PROVIDER_OPENAI_COMPATIBLE_BASE_URL`、`NOVELFORGE_REAL_PROVIDER_OPENAI_COMPATIBLE_MODEL` 和 `NOVELFORGE_REAL_PROVIDER_OPENAI_COMPATIBLE_API_KEY` 后，脚本会运行真实 provider e2e，并在 `.novelforge/real-provider-matrix/trends/openai_compatible/real-provider-long-flow-trend.json` 记录端到端耗时趋势。
+
 ### 备份与恢复
 
 ```bash
@@ -97,6 +103,8 @@ cargo run -p novelforge-cli -- backup:./backups/2026-07-01
 # 恢复
 cargo run -p novelforge-cli -- restore:./backups/2026-07-01
 ```
+
+备份是 SQLite 整库快照，包含 V2 的章节正文、`series_state`、总纲、世界观、人物、主线、章节快照和偏差记录。恢复前会校验 manifest、SQLite integrity check 和迁移兼容性。
 
 ### 生产运维
 
@@ -204,6 +212,9 @@ An Auditor Agent automatically checks chapters for knowledge leaks, continuity c
 ### Story Line Management
 Track main arcs, subplots, and hidden plotlines with forget-risk indicators to ensure promises are kept.
 
+### V2 Series Workbench
+The editor includes a split Agent chat + streaming manuscript workbench, chapter CRUD, publish snapshots, master outline, world bible, character bible, plotline board, deviation log, and a one-click next-chapter closed-loop plan.
+
 ### Local-First
 - All data in local SQLite — no cloud dependency
 - API keys live only in environment variables, never in the database or backups
@@ -272,6 +283,9 @@ Default is Mock mode. To use a real LLM:
 
 > **Security**: API keys exist only in environment variables. The database and backups store only variable names — keys are never persisted.
 
+For real-service long-flow validation, run `scripts/verify-real-provider.sh --profile openai_compatible`.
+After setting `NOVELFORGE_REAL_PROVIDER_OPENAI_COMPATIBLE_BASE_URL`, `NOVELFORGE_REAL_PROVIDER_OPENAI_COMPATIBLE_MODEL`, and `NOVELFORGE_REAL_PROVIDER_OPENAI_COMPATIBLE_API_KEY`, the script runs the real provider e2e and writes the end-to-end timing trend to `.novelforge/real-provider-matrix/trends/openai_compatible/real-provider-long-flow-trend.json`.
+
 ### Backup & Restore
 
 ```bash
@@ -281,6 +295,8 @@ cargo run -p novelforge-cli -- backup:./backups/2026-07-01
 # Restore
 cargo run -p novelforge-cli -- restore:./backups/2026-07-01
 ```
+
+Backups are full SQLite snapshots and include V2 chapter content, `series_state`, master outline, world bible, characters, plotlines, chapter snapshots, and deviation records. Restore validates the manifest, SQLite integrity, and migration compatibility before replacing the target database.
 
 ### Production Operations
 

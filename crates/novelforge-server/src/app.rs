@@ -15,6 +15,8 @@ use std::{
     sync::{Arc, Mutex},
     time::Instant,
 };
+use tokio::sync::broadcast;
+use tokio::task::AbortHandle;
 use tower::limit::ConcurrencyLimitLayer;
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
@@ -35,6 +37,8 @@ const WAL_CHECKPOINT_INTERVAL_SECS: u64 = 300;
 pub struct AppState {
     pub pool: SqlitePool,
     pub ws_tickets: Arc<Mutex<HashMap<String, JobWsTicket>>>,
+    pub intervention_events: broadcast::Sender<ws::V2WsFrame>,
+    pub active_jobs: Arc<Mutex<HashMap<JobId, AbortHandle>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -219,6 +223,8 @@ fn app_with_pool_token_and_static(
     let state = AppState {
         pool,
         ws_tickets: Arc::new(Mutex::new(HashMap::new())),
+        intervention_events: broadcast::channel(128).0,
+        active_jobs: Arc::new(Mutex::new(HashMap::new())),
     };
     let protected = Router::new()
         .route(
@@ -228,6 +234,86 @@ fn app_with_pool_token_and_static(
         .route(
             "/api/novels/:novel_id/scenes/:scene_id/draft",
             get(routes::get_scene_draft).put(routes::save_scene_draft),
+        )
+        .route(
+            "/api/novels/:novel_id/chapters",
+            get(routes::list_chapters).post(routes::create_chapter),
+        )
+        .route(
+            "/api/novels/:novel_id/chapters/:chapter_id",
+            get(routes::get_chapter).put(routes::update_chapter),
+        )
+        .route(
+            "/api/novels/:novel_id/chapters/:chapter_id/publish",
+            post(routes::publish_chapter),
+        )
+        .route(
+            "/api/novels/:novel_id/chapters/:chapter_id/snapshots",
+            get(routes::list_chapter_snapshots),
+        )
+        .route(
+            "/api/novels/:novel_id/chapters/:chapter_id/revision-hunks",
+            post(routes::apply_revision_hunk),
+        )
+        .route(
+            "/api/novels/:novel_id/outline",
+            get(routes::get_master_outline).put(routes::upsert_master_outline),
+        )
+        .route(
+            "/api/novels/:novel_id/outline/snapshots",
+            get(routes::list_master_outline_snapshots),
+        )
+        .route(
+            "/api/novels/:novel_id/outline/snapshots/:snapshot_id/restore",
+            post(routes::restore_master_outline_snapshot),
+        )
+        .route(
+            "/api/novels/:novel_id/outline/branches",
+            get(routes::list_master_outline_branches),
+        )
+        .route(
+            "/api/novels/:novel_id/outline/branches/:branch_id/merge",
+            post(routes::merge_master_outline_branch),
+        )
+        .route(
+            "/api/novels/:novel_id/outline/branches/:branch_id/merge-selected",
+            post(routes::merge_master_outline_branch_selected),
+        )
+        .route(
+            "/api/novels/:novel_id/outline/branches/:branch_id/abandon",
+            post(routes::abandon_master_outline_branch),
+        )
+        .route(
+            "/api/novels/:novel_id/world-bible",
+            get(routes::get_world_bible).put(routes::upsert_world_bible),
+        )
+        .route(
+            "/api/novels/:novel_id/characters",
+            get(routes::list_characters).post(routes::create_character),
+        )
+        .route(
+            "/api/novels/:novel_id/guided-setup/complete",
+            post(routes::complete_guided_setup),
+        )
+        .route(
+            "/api/novels/:novel_id/guided-setup/draft",
+            get(routes::get_guided_setup_draft).put(routes::upsert_guided_setup_draft),
+        )
+        .route(
+            "/api/novels/:novel_id/guided-setup/defer-cross-validation",
+            post(routes::defer_guided_setup_cross_validation),
+        )
+        .route(
+            "/api/novels/:novel_id/chapters/next-plan",
+            post(routes::produce_next_chapter_plan),
+        )
+        .route(
+            "/api/novels/:novel_id/interventions",
+            get(routes::list_interventions),
+        )
+        .route(
+            "/api/novels/:novel_id/interventions/:intervention_id/resolve",
+            post(routes::resolve_intervention),
         )
         .route(
             "/api/novels/:novel_id/read-model/current",
@@ -256,6 +342,10 @@ fn app_with_pool_token_and_static(
         .route(
             "/api/jobs/:queue_job_id/retry",
             post(routes::retry_queue_job),
+        )
+        .route(
+            "/api/jobs/:job_id/revision-requests/next",
+            post(routes::create_revision_repair_job),
         )
         .route("/api/jobs/write-chapter", post(routes::write_chapter))
         .route("/api/read-model/current", get(routes::current_read_model))
@@ -365,6 +455,7 @@ fn static_assets_dir() -> Option<PathBuf> {
 }
 
 #[cfg(test)]
+#[allow(clippy::await_holding_lock)]
 mod tests {
     use axum::{
         body::{to_bytes, Body},
@@ -380,6 +471,10 @@ mod tests {
         let guard = TEAM_PIPELINE_ENV_LOCK.lock().unwrap();
         std::env::remove_var(novelforge_engine::team_runtime::TEAM_PIPELINE_FLAG);
         guard
+    }
+
+    fn set_team_pipeline_off() {
+        std::env::set_var(novelforge_engine::team_runtime::TEAM_PIPELINE_FLAG, "off");
     }
 
     #[test]
@@ -531,10 +626,11 @@ mod tests {
     #[tokio::test]
     async fn job_ws_ticket_route_requires_session_token() {
         let pool = novelforge_store::db::connect_memory().await.unwrap();
-        let app = super::app_with_pool(pool);
+        let app = super::app_with_pool(pool.clone());
         let job_id = uuid::Uuid::now_v7();
 
         let response = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .method("POST")
@@ -551,10 +647,11 @@ mod tests {
     #[tokio::test]
     async fn job_ws_ticket_route_returns_ticket_for_valid_session_token() {
         let pool = novelforge_store::db::connect_memory().await.unwrap();
-        let app = super::app_with_pool(pool);
+        let app = super::app_with_pool(pool.clone());
         let job_id = uuid::Uuid::now_v7();
 
         let response = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .method("POST")
@@ -598,7 +695,7 @@ mod tests {
     #[tokio::test]
     async fn create_novel_rejects_empty_title() {
         let pool = novelforge_store::db::connect_memory().await.unwrap();
-        let app = super::app_with_pool(pool);
+        let app = super::app_with_pool(pool.clone());
 
         let response = app
             .oneshot(
@@ -842,7 +939,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let app = super::app_with_pool(pool);
+        let app = super::app_with_pool(pool.clone());
 
         let response = app
             .oneshot(
@@ -898,8 +995,10 @@ mod tests {
     #[tokio::test]
     async fn recovery_backup_restore_returns_latest_operation_history() {
         let pool = novelforge_store::db::connect_memory().await.unwrap();
-        novelforge_store::operation_history::record_operation(
+        let novel_id = novelforge_core::ids::NovelId::new();
+        novelforge_store::operation_history::record_operation_for_novel(
             &pool,
+            novel_id,
             "backup",
             "ok",
             "backup created",
@@ -907,7 +1006,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let app = super::app_with_pool(pool);
+        let app = super::app_with_pool(pool.clone());
 
         let response = app
             .oneshot(
@@ -927,6 +1026,12 @@ mod tests {
         assert_eq!(json["action"], "backup-restore");
         assert_eq!(json["status"], "ok");
         assert_eq!(json["message"], "Latest backup operation: backup created");
+
+        let event_store = novelforge_store::EventStore::new(pool);
+        let events = event_store.load_all(novel_id).await.unwrap();
+        assert!(events.iter().any(|event| event.event_type
+            == novelforge_core::events::DomainEventType::OperationRecorded
+            && event.payload_json["operation_kind"] == "backup"));
     }
 
     #[tokio::test]
@@ -1005,6 +1110,244 @@ mod tests {
             .unwrap();
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json["status"], "retry_queued");
+    }
+
+    #[tokio::test]
+    async fn revision_request_route_creates_repair_job_and_claims_request() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let novel_id = novelforge_core::ids::NovelId::new();
+        let job_id = novelforge_core::ids::JobId::new();
+        let chapter_id = novelforge_core::ids::ChapterId::new();
+        let request_id = uuid::Uuid::now_v7();
+        novelforge_store::chapters::upsert_chapter(
+            &pool,
+            &novelforge_store::chapters::ChapterRow {
+                chapter_id,
+                novel_id,
+                chapter_index: 1,
+                title: "第一章".to_owned(),
+                status: "reviewing".to_owned(),
+                plan_json: None,
+                body_json: None,
+                final_verdict: None,
+                draft: None,
+                content: Some("夜风像刀一样刮过山脊。".to_owned()),
+                annotations_json: "[]".to_owned(),
+                word_count: 1,
+                length_target_min: None,
+                length_target_max: None,
+                published_at: None,
+            },
+        )
+        .await
+        .unwrap();
+        novelforge_store::revision_requests::insert_revision_request_with_event(
+            &pool,
+            novel_id,
+            &novelforge_store::revision_requests::RevisionRequestRow {
+                id: request_id,
+                job_id,
+                chapter_id,
+                status: "queued".to_owned(),
+                decision: "queue".to_owned(),
+                revision_hunk_id: None,
+                instruction: "这句措辞更克制一点".to_owned(),
+                quote_text: "夜风像刀一样刮过山脊。".to_owned(),
+                quote_start_char: 800,
+                quote_end_char: 840,
+                created_at: "2026-07-01T12:01:00Z".to_owned(),
+                updated_at: "2026-07-01T12:01:00Z".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        let app = super::app_with_pool(pool.clone());
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/jobs/{}/revision-requests/next", job_id.0))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["revision_request_id"], request_id.to_string());
+        assert_eq!(json["chapter_id"], chapter_id.0.to_string());
+        assert_eq!(json["job"]["job_kind"], "revision_repair");
+        assert_eq!(
+            json["job"]["payload_json"]["instruction"],
+            "这句措辞更克制一点"
+        );
+        assert_eq!(json["job"]["payload_json"]["quote"]["start_char"], 800);
+
+        let requests =
+            novelforge_store::revision_requests::list_revision_requests_for_job(&pool, job_id)
+                .await
+                .unwrap();
+        assert_eq!(requests[0].status, "processing");
+
+        let events = novelforge_store::EventStore::new(pool.clone())
+            .load_all(novel_id)
+            .await
+            .unwrap();
+        let revision_request_events: Vec<_> = events
+            .iter()
+            .filter(|event| {
+                event.event_type
+                    == novelforge_core::events::DomainEventType::RevisionRequestUpserted
+            })
+            .collect();
+        assert_eq!(revision_request_events.len(), 2);
+        assert_eq!(revision_request_events[0].payload_json["status"], "queued");
+        assert_eq!(
+            revision_request_events[1].payload_json["status"],
+            "processing"
+        );
+
+        let interventions =
+            novelforge_store::interventions::list_interventions_for_novel(&pool, novel_id)
+                .await
+                .unwrap();
+        assert_eq!(interventions.len(), 1);
+        assert_eq!(interventions[0].chapter_id, Some(chapter_id));
+        assert_eq!(interventions[0].point, "revision_arbitration");
+        assert_eq!(interventions[0].label, "返修裁定");
+        assert_eq!(interventions[0].status, "pending");
+        let actions: serde_json::Value =
+            serde_json::from_str(&interventions[0].actions_json).unwrap();
+        assert_eq!(
+            actions,
+            serde_json::json!(["approve", "modify", "override_false_positive"])
+        );
+        let intervention_event = events
+            .iter()
+            .find(|event| {
+                event.event_type == novelforge_core::events::DomainEventType::InterventionUpserted
+            })
+            .expect("revision arbitration should record an intervention event");
+        assert_eq!(
+            intervention_event.payload_json["point"],
+            "revision_arbitration"
+        );
+        assert_eq!(intervention_event.payload_json["status"], "pending");
+    }
+
+    #[tokio::test]
+    async fn revision_request_route_runs_configured_provider_repair_job() {
+        use axum::{
+            body::Body as AxumBody, http::StatusCode as AxumStatusCode, response::Response,
+            routing::post, Router,
+        };
+        use tokio::net::TcpListener;
+
+        async fn repair_response() -> Response {
+            Response::builder()
+                .status(AxumStatusCode::OK)
+                .body(AxumBody::from(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"自己绝无退路\"},\"finish_reason\":\"stop\"}]}\n\n\
+                     data: [DONE]\n\n",
+                ))
+                .unwrap()
+        }
+
+        let fake_provider = Router::new().route("/chat/completions", post(repair_response));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, fake_provider).await.unwrap();
+        });
+
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        novelforge_store::settings::save_provider_settings(
+            &pool,
+            &novelforge_core::api::ProviderSettingsRequest {
+                provider_kind: "openai_compatible".to_owned(),
+                base_url: Some(format!("http://{address}")),
+                model: "test-model".to_owned(),
+                api_key_env: None,
+                allow_local_base_url: true,
+            },
+        )
+        .await
+        .unwrap();
+        let novel_id = novelforge_core::ids::NovelId::new();
+        let job_id = novelforge_core::ids::JobId::new();
+        let chapter_id = novelforge_core::ids::ChapterId::new();
+        let request_id = uuid::Uuid::now_v7();
+        novelforge_store::chapters::upsert_chapter(
+            &pool,
+            &novelforge_store::chapters::ChapterRow {
+                chapter_id,
+                novel_id,
+                chapter_index: 1,
+                title: "第一章".to_owned(),
+                status: "reviewing".to_owned(),
+                plan_json: None,
+                body_json: None,
+                final_verdict: None,
+                draft: None,
+                content: Some("林越低声说，自己还有退路。山风吹过。".to_owned()),
+                annotations_json: "[]".to_owned(),
+                word_count: 19,
+                length_target_min: None,
+                length_target_max: None,
+                published_at: None,
+            },
+        )
+        .await
+        .unwrap();
+        novelforge_store::revision_requests::insert_revision_request_with_event(
+            &pool,
+            novel_id,
+            &novelforge_store::revision_requests::RevisionRequestRow {
+                id: request_id,
+                job_id,
+                chapter_id,
+                status: "queued".to_owned(),
+                decision: "queue".to_owned(),
+                revision_hunk_id: None,
+                instruction: "改成绝无退路".to_owned(),
+                quote_text: "自己还有退路".to_owned(),
+                quote_start_char: 6,
+                quote_end_char: 12,
+                created_at: "2026-07-01T12:01:00Z".to_owned(),
+                updated_at: "2026-07-01T12:01:00Z".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        let app = super::app_with_pool(pool.clone());
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/jobs/{}/revision-requests/next", job_id.0))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::CREATED);
+
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let chapter = novelforge_store::chapters::load_chapter_by_chapter_id(&pool, chapter_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            chapter.content.as_deref(),
+            Some("林越低声说，自己绝无退路。山风吹过。")
+        );
     }
 
     #[tokio::test]
@@ -1623,6 +1966,4194 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn chapter_crud_routes_create_update_publish_and_list_snapshots() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool);
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/novels")
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"title":"Ash Crown","target_reader":"Progression readers","long_term_promise":"A fallen heir rebuilds a flame empire."}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("create novel request should succeed");
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let created: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let novel_id = created["novel_id"].as_str().expect("novel_id should exist");
+
+        let create_chapter_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/novels/{novel_id}/chapters"))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"title":"第一章 余烬","draft":"林越在雨夜醒来。","length_target_min":7000,"length_target_max":10000}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("create chapter request should succeed");
+
+        assert_eq!(create_chapter_response.status(), StatusCode::CREATED);
+        let body = to_bytes(create_chapter_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let chapter: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let chapter_id = chapter["chapter_id"]
+            .as_str()
+            .expect("chapter_id should exist");
+        assert_eq!(chapter["chapter_number"], 1);
+        assert_eq!(chapter["status"], "draft");
+        assert_eq!(chapter["draft"], "林越在雨夜醒来。");
+        assert_eq!(chapter["annotations"], serde_json::json!([]));
+
+        let list_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/novels/{novel_id}/chapters"))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("list chapters request should succeed");
+        assert_eq!(list_response.status(), StatusCode::OK);
+        let body = to_bytes(list_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let list: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        assert_eq!(list["chapters"].as_array().unwrap().len(), 1);
+        assert_eq!(list["chapters"][0]["chapter_id"], chapter_id);
+
+        let update_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/novels/{novel_id}/chapters/{chapter_id}"))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"content":"林越在雨夜醒来，掌心余烬复燃。","status":"revising","annotations":[{"id":"ann_1","start_char":0,"end_char":2,"severity":"fatal","agent":"Continuity","category":"character_mismatch","message":"人物关系矛盾","suggestion":"修正称谓","created_at":"2026-07-01T12:00:00Z","resolved":false}]}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("update chapter request should succeed");
+        assert_eq!(update_response.status(), StatusCode::OK);
+
+        let publish_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/novels/{novel_id}/chapters/{chapter_id}/publish"
+                    ))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("publish chapter request should succeed");
+        assert_eq!(publish_response.status(), StatusCode::OK);
+        let body = to_bytes(publish_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let published: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        assert_eq!(published["status"], "published");
+        assert_eq!(published["word_count"], 15);
+        assert!(published["published_at"].as_str().is_some());
+
+        let get_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/novels/{novel_id}/chapters/{chapter_id}"))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("get chapter request should succeed");
+        assert_eq!(get_response.status(), StatusCode::OK);
+        let body = to_bytes(get_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let loaded: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        assert_eq!(loaded["content"], "林越在雨夜醒来，掌心余烬复燃。");
+        assert_eq!(loaded["annotations"][0]["severity"], "fatal");
+
+        let snapshots_response = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/novels/{novel_id}/chapters/{chapter_id}/snapshots"
+                    ))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("snapshots request should succeed");
+        assert_eq!(snapshots_response.status(), StatusCode::OK);
+        let body = to_bytes(snapshots_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let snapshots: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let snapshot_types = snapshots["snapshots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|snapshot| snapshot["snapshot_type"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(snapshot_types, vec!["pre_revise", "post_revise"]);
+    }
+
+    #[tokio::test]
+    async fn master_outline_snapshots_can_be_listed_and_restored() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+
+        let novel_id = novelforge_core::ids::NovelId::new();
+        let upsert_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/novels/{}/outline", novel_id.0))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"title":"改写后总纲","premise":"新方向","ending_anchor":"新结局","arcs":[]}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("outline upsert request should succeed");
+        assert_eq!(upsert_response.status(), StatusCode::OK);
+        let body = to_bytes(upsert_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let outline: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let outline_id = uuid::Uuid::parse_str(
+            outline["outline_id"]
+                .as_str()
+                .expect("outline id should exist"),
+        )
+        .expect("outline id should be uuid");
+        let auto_snapshots =
+            novelforge_store::master_outline::list_master_outline_snapshots(&pool, outline_id)
+                .await
+                .expect("outline upsert should be able to list snapshots");
+        let auto_snapshot = auto_snapshots
+            .iter()
+            .find(|snapshot| snapshot.snapshot_type == "manual")
+            .expect("outline upsert should automatically create a manual snapshot");
+        let auto_snapshot_json: Value = serde_json::from_str(&auto_snapshot.outline_json)
+            .expect("auto snapshot should contain JSON");
+        assert_eq!(auto_snapshot_json["outline"]["title"], "改写后总纲");
+
+        let events = novelforge_store::EventStore::new(pool.clone())
+            .load_all(novel_id)
+            .await
+            .unwrap();
+        assert!(events.iter().any(|event| {
+            event.event_type
+                == novelforge_core::events::DomainEventType::MasterOutlineSnapshotUpserted
+                && event.payload_json["snapshot_type"] == "manual"
+                && event.payload_json["outline"]["outline"]["title"] == "改写后总纲"
+        }));
+
+        let second_upsert_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/novels/{}/outline", novel_id.0))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"title":"第二版总纲","premise":"第二方向","ending_anchor":"第二结局","arcs":[]}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("second outline upsert request should succeed");
+        assert_eq!(second_upsert_response.status(), StatusCode::OK);
+        let body = to_bytes(second_upsert_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let second_outline: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        assert_eq!(second_outline["version"], 2);
+
+        let active_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM master_outline WHERE novel_id = ? AND status = 'Active'",
+        )
+        .bind(novel_id.0.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(active_count, 1);
+
+        let second_outline_id = uuid::Uuid::parse_str(
+            second_outline["outline_id"]
+                .as_str()
+                .expect("second outline id should exist"),
+        )
+        .expect("second outline id should be uuid");
+        let second_snapshots = novelforge_store::master_outline::list_master_outline_snapshots(
+            &pool,
+            second_outline_id,
+        )
+        .await
+        .expect("second outline should be able to list snapshots");
+        assert!(second_snapshots
+            .iter()
+            .any(|snapshot| snapshot.snapshot_type == "manual"));
+
+        let snapshot_id = uuid::Uuid::now_v7();
+        novelforge_store::master_outline::insert_master_outline_snapshot_with_event(
+            &pool,
+            novel_id,
+            &novelforge_store::master_outline::MasterOutlineSnapshotRow {
+                id: snapshot_id,
+                outline_id: second_outline_id,
+                snapshot_type: "manual".to_owned(),
+                triggered_by_chapter: None,
+                outline_json: serde_json::json!({
+                    "title": "旧版总纲",
+                    "premise": "旧方向",
+                    "ending_anchor": "旧结局",
+                    "arcs": []
+                })
+                .to_string(),
+                created_at: "2026-07-01T00:03:00Z".to_owned(),
+            },
+        )
+        .await
+        .expect("snapshot should insert");
+
+        let snapshots_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/novels/{}/outline/snapshots", novel_id.0))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("snapshots request should succeed");
+        assert_eq!(snapshots_response.status(), StatusCode::OK);
+        let body = to_bytes(snapshots_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let snapshots: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let listed_snapshot = snapshots["snapshots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|snapshot| snapshot["id"].as_str() == Some(&snapshot_id.to_string()))
+            .expect("manual fixture snapshot should be listed");
+        assert_eq!(listed_snapshot["snapshot_type"], "manual");
+
+        let restore_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/novels/{}/outline/snapshots/{}/restore",
+                        novel_id.0, snapshot_id
+                    ))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("restore request should succeed");
+        assert_eq!(restore_response.status(), StatusCode::OK);
+        let body = to_bytes(restore_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let restored: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        assert_eq!(restored["title"], "旧版总纲");
+        assert_eq!(restored["version"], 3);
+
+        let restore_auto_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/novels/{}/outline/snapshots/{}/restore",
+                        novel_id.0, auto_snapshot.id
+                    ))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("auto snapshot restore request should succeed");
+        assert_eq!(restore_auto_response.status(), StatusCode::OK);
+        let body = to_bytes(restore_auto_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let restored_auto: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        assert_eq!(restored_auto["title"], "改写后总纲");
+        assert_eq!(restored_auto["premise"], "新方向");
+        assert_eq!(restored_auto["ending_anchor"], "新结局");
+        assert_eq!(restored_auto["version"], 4);
+
+        let get_response = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/novels/{}/outline", novel_id.0))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("get outline request should succeed");
+        let body = to_bytes(get_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let current: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        assert_eq!(current["title"], "改写后总纲");
+    }
+
+    #[tokio::test]
+    async fn upsert_master_outline_generates_default_arcs_and_beats_when_empty() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool);
+
+        let novel_id = novelforge_core::ids::NovelId::new();
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/novels/{}/outline", novel_id.0))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"title":"九霄之巅","premise":"废柴少年踏上巅峰","ending_anchor":"站在九霄之巅","arcs":[]}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("outline upsert request should succeed");
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let outline: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let arcs = outline["arcs"].as_array().expect("arcs should be array");
+
+        assert_eq!(arcs.len(), 3);
+        assert_eq!(arcs[0]["title"], "第一幕");
+        assert_eq!(arcs[1]["title"], "第二幕");
+        assert_eq!(arcs[2]["title"], "第三幕");
+        for arc in arcs {
+            let beats = arc["beats"].as_array().expect("beats should be array");
+            assert_eq!(beats.len(), 3);
+            assert_eq!(beats[0]["beat_type"], "Setup");
+            assert_eq!(beats[1]["beat_type"], "Confrontation");
+            assert_eq!(beats[2]["beat_type"], "Climax");
+        }
+    }
+
+    #[tokio::test]
+    async fn resolving_outline_rollback_intervention_restores_snapshot() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+        let novel_id = novelforge_core::ids::NovelId::new();
+        let outline_id = uuid::Uuid::now_v7();
+        novelforge_store::master_outline::insert_master_outline(
+            &pool,
+            &novelforge_store::master_outline::MasterOutlineRow {
+                id: outline_id,
+                novel_id,
+                branch_id: None,
+                version: 1,
+                title: "当前总纲".to_owned(),
+                premise: "当前方向".to_owned(),
+                ending_anchor: "当前结局".to_owned(),
+                status: "Active".to_owned(),
+                created_at: "2026-07-01T00:00:00Z".to_owned(),
+                updated_at: "2026-07-01T00:00:00Z".to_owned(),
+            },
+        )
+        .await
+        .expect("outline should insert");
+        let snapshot_id = uuid::Uuid::now_v7();
+        novelforge_store::master_outline::insert_master_outline_snapshot_with_event(
+            &pool,
+            novel_id,
+            &novelforge_store::master_outline::MasterOutlineSnapshotRow {
+                id: snapshot_id,
+                outline_id,
+                snapshot_type: "manual".to_owned(),
+                triggered_by_chapter: None,
+                outline_json: serde_json::json!({
+                    "title": "回滚总纲",
+                    "premise": "回滚方向",
+                    "ending_anchor": "回滚结局",
+                    "arcs": []
+                })
+                .to_string(),
+                created_at: "2026-07-01T00:01:00Z".to_owned(),
+            },
+        )
+        .await
+        .expect("snapshot should insert");
+        let intervention_id = uuid::Uuid::now_v7();
+        novelforge_store::interventions::insert_intervention(
+            &pool,
+            &novelforge_store::interventions::InterventionRow {
+                id: intervention_id,
+                novel_id,
+                chapter_id: None,
+                point: "outline_rollback".to_owned(),
+                label: "总纲回滚".to_owned(),
+                description: "从快照恢复总纲版本。".to_owned(),
+                actions_json: r#"["restore_snapshot","reject"]"#.to_owned(),
+                status: "pending".to_owned(),
+                decision: None,
+                decision_note: None,
+                created_at: "2026-07-01T00:02:00Z".to_owned(),
+                updated_at: "2026-07-01T00:02:00Z".to_owned(),
+                resolved_at: None,
+            },
+        )
+        .await
+        .expect("intervention should insert");
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/novels/{}/interventions/{}/resolve",
+                        novel_id.0, intervention_id
+                    ))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(format!(
+                        r#"{{"decision":"restore_snapshot","decision_note":"{{\"snapshot_id\":\"{}\"}}"}}"#,
+                        snapshot_id
+                    )))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("resolve request should succeed");
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let current_outline =
+            novelforge_store::master_outline::load_active_master_outline(&pool, novel_id)
+                .await
+                .unwrap()
+                .expect("restored outline should exist");
+        assert_eq!(current_outline.title, "回滚总纲");
+
+        let resolved =
+            novelforge_store::interventions::list_interventions_for_novel(&pool, novel_id)
+                .await
+                .unwrap();
+        assert_eq!(resolved[0].status, "resolved");
+        assert_eq!(resolved[0].decision.as_deref(), Some("restore_snapshot"));
+
+        let events = novelforge_store::EventStore::new(pool.clone())
+            .load_all(novel_id)
+            .await
+            .unwrap();
+        assert!(events.iter().any(|event| {
+            event.event_type == novelforge_core::events::DomainEventType::MasterOutlineUpserted
+                && event.payload_json["title"] == "回滚总纲"
+        }));
+    }
+
+    #[tokio::test]
+    async fn resolving_branch_switch_intervention_promotes_branch_outline() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+        let novel_id = novelforge_core::ids::NovelId::new();
+        let outline = novelforge_store::master_outline::MasterOutlineRow {
+            id: uuid::Uuid::now_v7(),
+            novel_id,
+            branch_id: None,
+            version: 1,
+            title: "主线总纲".to_owned(),
+            premise: "主线方向".to_owned(),
+            ending_anchor: "主线结局".to_owned(),
+            status: "Active".to_owned(),
+            created_at: "2026-07-01T00:00:00Z".to_owned(),
+            updated_at: "2026-07-01T00:00:00Z".to_owned(),
+        };
+        novelforge_store::master_outline::insert_master_outline(&pool, &outline)
+            .await
+            .expect("outline should insert");
+        let branch = novelforge_store::master_outline::MasterOutlineBranchRow {
+            id: uuid::Uuid::now_v7(),
+            parent_outline_id: outline.id,
+            label: "主角黑化线".to_owned(),
+            status: "Active".to_owned(),
+            merged_from_branch_id: None,
+            created_at: "2026-07-01T00:01:00Z".to_owned(),
+        };
+        novelforge_store::master_outline::insert_master_outline_branch_with_event(
+            &pool, novel_id, &branch,
+        )
+        .await
+        .expect("branch should insert");
+        let branch_outline = novelforge_store::master_outline::MasterOutlineRow {
+            id: uuid::Uuid::now_v7(),
+            novel_id,
+            branch_id: Some(branch.id),
+            version: 2,
+            title: "黑化线总纲".to_owned(),
+            premise: "复仇方向".to_owned(),
+            ending_anchor: "复仇结局".to_owned(),
+            status: "Draft".to_owned(),
+            created_at: "2026-07-01T00:02:00Z".to_owned(),
+            updated_at: "2026-07-01T00:02:00Z".to_owned(),
+        };
+        novelforge_store::master_outline::insert_master_outline(&pool, &branch_outline)
+            .await
+            .expect("branch outline should insert");
+        let intervention_id = uuid::Uuid::now_v7();
+        novelforge_store::interventions::insert_intervention(
+            &pool,
+            &novelforge_store::interventions::InterventionRow {
+                id: intervention_id,
+                novel_id,
+                chapter_id: None,
+                point: "branch_switch".to_owned(),
+                label: "分支切换".to_owned(),
+                description: "切换当前 active branch。".to_owned(),
+                actions_json: r#"["switch_branch","reject"]"#.to_owned(),
+                status: "pending".to_owned(),
+                decision: None,
+                decision_note: None,
+                created_at: "2026-07-01T00:03:00Z".to_owned(),
+                updated_at: "2026-07-01T00:03:00Z".to_owned(),
+                resolved_at: None,
+            },
+        )
+        .await
+        .expect("intervention should insert");
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/novels/{}/interventions/{}/resolve",
+                        novel_id.0, intervention_id
+                    ))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(format!(
+                        r#"{{"decision":"switch_branch","decision_note":"{{\"branch_id\":\"{}\"}}"}}"#,
+                        branch.id
+                    )))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("resolve request should succeed");
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let current_outline =
+            novelforge_store::master_outline::load_active_master_outline(&pool, novel_id)
+                .await
+                .unwrap()
+                .expect("active outline should exist");
+        assert_eq!(current_outline.title, "黑化线总纲");
+        assert_eq!(current_outline.branch_id, None);
+
+        let branches =
+            novelforge_store::master_outline::list_master_outline_branches(&pool, outline.id)
+                .await
+                .unwrap();
+        assert_eq!(branches[0].status, "Merged");
+        assert_eq!(branches[0].merged_from_branch_id, Some(branch.id));
+
+        let events = novelforge_store::EventStore::new(pool)
+            .load_all(novel_id)
+            .await
+            .unwrap();
+        assert!(events.iter().any(|event| {
+            event.event_type == novelforge_core::events::DomainEventType::MasterOutlineUpserted
+                && event.payload_json["title"] == "黑化线总纲"
+        }));
+    }
+
+    #[tokio::test]
+    async fn publish_chapter_creates_character_change_interventions() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/novels")
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"title":"Ash Crown","target_reader":"Progression readers","long_term_promise":"A fallen heir rebuilds a flame empire."}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("create novel request should succeed");
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let created: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let novel_id = created["novel_id"].as_str().expect("novel_id should exist");
+        let novel_uuid = uuid::Uuid::parse_str(novel_id).unwrap();
+        let novel_id_value = novelforge_core::ids::NovelId(novel_uuid);
+        novelforge_store::characters::upsert_character(
+            &pool,
+            &novelforge_store::characters::CharacterRow {
+                id: uuid::Uuid::now_v7(),
+                novel_id: novel_id_value,
+                name: "林越".to_owned(),
+                aliases_json: "[]".to_owned(),
+                role: "protagonist".to_owned(),
+                traits_json: "[]".to_owned(),
+                relationships_json: r#"[{"target":"顾青","relation":"背叛"}]"#.to_owned(),
+                arc_stage: "fallen".to_owned(),
+                arc_beats_json: "[]".to_owned(),
+                rule_bindings_json: "[]".to_owned(),
+                first_appearance_chapter: Some(1),
+                status: "dead".to_owned(),
+                died_in_chapter: Some(5),
+                updated_at: "2026-07-01T12:00:00Z".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+
+        let create_chapter_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/novels/{novel_id}/chapters"))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(r#"{"title":"第一章 余烬"}"#))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("create chapter request should succeed");
+        let body = to_bytes(create_chapter_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let chapter: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let chapter_id = chapter["chapter_id"]
+            .as_str()
+            .expect("chapter_id should exist");
+
+        let update_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/novels/{novel_id}/chapters/{chapter_id}"))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"content":"林越沉默地望向苏瑶。苏瑶冷静地说：必须去雷劫峰。林越扶住顾青。","status":"revising"}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("update chapter request should succeed");
+        assert_eq!(update_response.status(), StatusCode::OK);
+
+        let publish_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/novels/{novel_id}/chapters/{chapter_id}/publish"
+                    ))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("publish chapter request should succeed");
+        assert_eq!(publish_response.status(), StatusCode::OK);
+
+        let interventions_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/novels/{novel_id}/interventions?status=pending"
+                    ))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("list interventions request should succeed");
+        assert_eq!(interventions_response.status(), StatusCode::OK);
+        let body = to_bytes(interventions_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let listed: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let interventions = listed["interventions"].as_array().unwrap();
+        let character_intervention = interventions
+            .iter()
+            .find(|intervention| {
+                intervention["point"] == "character_change"
+                    && intervention["status"] == "pending"
+                    && intervention["description"]
+                        .as_str()
+                        .is_some_and(|description| description.contains("林越"))
+            })
+            .expect("character change intervention should be listed");
+        assert!(interventions.iter().any(|intervention| {
+            intervention["point"] == "character_change"
+                && intervention["status"] == "pending"
+                && intervention["description"]
+                    .as_str()
+                    .is_some_and(|description| description.contains("林越"))
+        }));
+        assert!(character_intervention["description"]
+            .as_str()
+            .is_some_and(|description| description.contains("\"conflicts\"")));
+        assert!(character_intervention["description"]
+            .as_str()
+            .is_some_and(|description| description.contains("人物已在第 5 章标记为死亡")));
+        assert!(character_intervention["description"]
+            .as_str()
+            .is_some_and(|description| description
+                .contains("关系字段冲突：顾青 已记录为“背叛”，候选为“扶住”")));
+
+        let intervention_id = character_intervention["id"]
+            .as_str()
+            .expect("intervention should have id");
+        let resolve_response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/novels/{novel_id}/interventions/{intervention_id}/resolve"
+                    ))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(r#"{"decision":"approve"}"#))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("resolve character change request should succeed");
+        assert_eq!(resolve_response.status(), StatusCode::OK);
+
+        let characters = novelforge_store::characters::list_characters(
+            &pool,
+            novelforge_core::ids::NovelId(uuid::Uuid::parse_str(novel_id).unwrap()),
+        )
+        .await
+        .unwrap();
+        let lin_yue = characters
+            .iter()
+            .find(|character| character.name == "林越")
+            .expect("approved character change should create Lin Yue");
+        let traits: Vec<String> = serde_json::from_str(&lin_yue.traits_json).unwrap();
+        assert!(traits.iter().any(|trait_name| trait_name == "沉默"));
+        let relationships: Value = serde_json::from_str(&lin_yue.relationships_json).unwrap();
+        assert!(relationships.as_array().is_some_and(|items| {
+            items.iter().any(|relationship| {
+                relationship["target"] == "苏瑶" && relationship["relation"] == "望向"
+            })
+        }));
+    }
+
+    #[tokio::test]
+    async fn rejecting_character_change_keeps_character_bible_unchanged_with_note() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/novels")
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"title":"Ash Crown","target_reader":"Progression readers","long_term_promise":"A fallen heir rebuilds a flame empire."}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("create novel request should succeed");
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let created: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let novel_id = created["novel_id"].as_str().expect("novel_id should exist");
+        let novel_uuid = uuid::Uuid::parse_str(novel_id).unwrap();
+        let novel_id_value = novelforge_core::ids::NovelId(novel_uuid);
+        novelforge_store::characters::upsert_character(
+            &pool,
+            &novelforge_store::characters::CharacterRow {
+                id: uuid::Uuid::now_v7(),
+                novel_id: novel_id_value,
+                name: "林越".to_owned(),
+                aliases_json: "[]".to_owned(),
+                role: "protagonist".to_owned(),
+                traits_json: r#"["冷静"]"#.to_owned(),
+                relationships_json: "[]".to_owned(),
+                arc_stage: "fallen".to_owned(),
+                arc_beats_json: "[]".to_owned(),
+                rule_bindings_json: "[]".to_owned(),
+                first_appearance_chapter: Some(1),
+                status: "active".to_owned(),
+                died_in_chapter: None,
+                updated_at: "2026-07-01T12:00:00Z".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+
+        let create_chapter_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/novels/{novel_id}/chapters"))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(r#"{"title":"第一章 余烬"}"#))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("create chapter request should succeed");
+        let body = to_bytes(create_chapter_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let chapter: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let chapter_id = chapter["chapter_id"]
+            .as_str()
+            .expect("chapter_id should exist");
+
+        let update_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/novels/{novel_id}/chapters/{chapter_id}"))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"content":"林越沉默地望向苏瑶。苏瑶冷静地说：必须去雷劫峰。","status":"revising"}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("update chapter request should succeed");
+        assert_eq!(update_response.status(), StatusCode::OK);
+
+        let publish_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/novels/{novel_id}/chapters/{chapter_id}/publish"
+                    ))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("publish chapter request should succeed");
+        assert_eq!(publish_response.status(), StatusCode::OK);
+
+        let interventions =
+            novelforge_store::interventions::list_interventions_for_novel(&pool, novel_id_value)
+                .await
+                .unwrap();
+        let intervention = interventions
+            .iter()
+            .find(|intervention| {
+                intervention.point == "character_change"
+                    && intervention.description.contains("\"name\":\"林越\"")
+            })
+            .expect("character change intervention should be stored");
+
+        let resolve_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/novels/{novel_id}/interventions/{}/resolve",
+                        intervention.id
+                    ))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"decision":"reject","decision_note":"与人物卡既定状态冲突"}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("reject character change request should succeed");
+        assert_eq!(resolve_response.status(), StatusCode::OK);
+
+        let characters = novelforge_store::characters::list_characters(&pool, novel_id_value)
+            .await
+            .unwrap();
+        let lin_yue = characters
+            .iter()
+            .find(|character| character.name == "林越")
+            .expect("existing Lin Yue should remain");
+        let traits: Vec<String> = serde_json::from_str(&lin_yue.traits_json).unwrap();
+        assert_eq!(traits, vec!["冷静"]);
+        let relationships: Value = serde_json::from_str(&lin_yue.relationships_json).unwrap();
+        assert!(relationships.as_array().is_some_and(Vec::is_empty));
+
+        let resolved =
+            novelforge_store::interventions::list_interventions_for_novel(&pool, novel_id_value)
+                .await
+                .unwrap();
+        let resolved_intervention = resolved
+            .iter()
+            .find(|row| row.id == intervention.id)
+            .expect("resolved intervention should remain queryable");
+        assert_eq!(resolved_intervention.status, "resolved");
+        assert_eq!(resolved_intervention.decision.as_deref(), Some("reject"));
+        assert_eq!(
+            resolved_intervention.decision_note.as_deref(),
+            Some("与人物卡既定状态冲突")
+        );
+
+        let events = novelforge_store::EventStore::new(pool)
+            .load_all(novel_id_value)
+            .await
+            .unwrap();
+        assert!(events.iter().any(|event| {
+            event.event_type == novelforge_core::events::DomainEventType::InterventionUpserted
+                && event.payload_json["decision"] == "reject"
+                && event.payload_json["decision_note"] == "与人物卡既定状态冲突"
+        }));
+    }
+
+    #[tokio::test]
+    async fn approving_character_change_can_select_fields_to_merge() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+        let novel_id = novelforge_core::ids::NovelId::new();
+        let character_id = uuid::Uuid::now_v7();
+        novelforge_store::characters::upsert_character(
+            &pool,
+            &novelforge_store::characters::CharacterRow {
+                id: character_id,
+                novel_id,
+                name: "林越".to_owned(),
+                aliases_json: "[]".to_owned(),
+                role: "protagonist".to_owned(),
+                traits_json: r#"["冷静"]"#.to_owned(),
+                relationships_json: r#"[{"target":"苏瑶","relation":"盟友"}]"#.to_owned(),
+                arc_stage: "fallen".to_owned(),
+                arc_beats_json: "[]".to_owned(),
+                rule_bindings_json: "[]".to_owned(),
+                first_appearance_chapter: Some(1),
+                status: "active".to_owned(),
+                died_in_chapter: None,
+                updated_at: "2026-07-01T12:00:00Z".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        let intervention = novelforge_store::interventions::InterventionRow {
+            id: uuid::Uuid::now_v7(),
+            novel_id,
+            chapter_id: None,
+            point: "character_change".to_owned(),
+            label: "人物变更".to_owned(),
+            description:
+                r#"审阅人物库更新建议：{"name":"林越","traits":["沉默","暴躁"],"relationships":[{"target":"顾青","relation":"扶住"},{"target":"苏瑶","relation":"质问"}]}"#
+                    .to_owned(),
+            actions_json: r#"["approve","reject"]"#.to_owned(),
+            status: "pending".to_owned(),
+            decision: None,
+            decision_note: None,
+            created_at: "2026-07-01T12:01:00Z".to_owned(),
+            updated_at: "2026-07-01T12:01:00Z".to_owned(),
+            resolved_at: None,
+        };
+        novelforge_store::interventions::insert_intervention(&pool, &intervention)
+            .await
+            .unwrap();
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/novels/{}/interventions/{}/resolve",
+                        novel_id.0, intervention.id
+                    ))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"decision":"approve","decision_note":"{\"include_traits\":true,\"include_relationships\":true,\"selected_traits\":[\"沉默\"],\"selected_relationship_targets\":[\"顾青\"],\"conflict_resolutions\":[{\"category\":\"关系字段\",\"resolution\":\"use_candidate\"}]}"}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("approve character change request should succeed");
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let character = novelforge_store::characters::load_character(&pool, novel_id, character_id)
+            .await
+            .unwrap()
+            .expect("character should remain");
+        let traits: Vec<String> = serde_json::from_str(&character.traits_json).unwrap();
+        assert_eq!(traits, vec!["冷静", "沉默"]);
+        let relationships: Value = serde_json::from_str(&character.relationships_json).unwrap();
+        assert_eq!(
+            relationships,
+            serde_json::json!([
+                { "target": "苏瑶", "relation": "盟友" },
+                { "target": "顾青", "relation": "扶住" }
+            ])
+        );
+
+        let resolved =
+            novelforge_store::interventions::list_interventions_for_novel(&pool, novel_id)
+                .await
+                .unwrap();
+        let resolved_intervention = resolved
+            .iter()
+            .find(|row| row.id == intervention.id)
+            .expect("resolved intervention should remain queryable");
+        let decision_note: Value = serde_json::from_str(
+            resolved_intervention
+                .decision_note
+                .as_deref()
+                .expect("decision note should be stored"),
+        )
+        .unwrap();
+        assert_eq!(
+            decision_note["conflict_resolutions"],
+            serde_json::json!([{ "category": "关系字段", "resolution": "use_candidate" }])
+        );
+
+        let events = novelforge_store::EventStore::new(pool)
+            .load_all(novel_id)
+            .await
+            .unwrap();
+        assert!(events.iter().any(|event| {
+            event.event_type == novelforge_core::events::DomainEventType::InterventionUpserted
+                && event.payload_json["decision_note"]
+                    .as_str()
+                    .is_some_and(|note| note.contains("conflict_resolutions"))
+        }));
+        let character_event = events
+            .iter()
+            .find(|event| {
+                event.event_type == novelforge_core::events::DomainEventType::CharacterUpserted
+            })
+            .expect("approved character change should write a character domain event");
+        assert_eq!(character_event.payload_json["name"], "林越");
+        assert_eq!(
+            character_event.payload_json["traits"],
+            serde_json::json!(["冷静", "沉默"])
+        );
+        assert_eq!(
+            character_event.payload_json["relationships"],
+            serde_json::json!([
+                { "target": "苏瑶", "relation": "盟友" },
+                { "target": "顾青", "relation": "扶住" }
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn chapter_revision_hunk_route_accepts_or_reverts_content_segment() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/novels")
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"title":"Ash Crown","target_reader":"Progression readers","long_term_promise":"A fallen heir rebuilds a flame empire."}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("create novel request should succeed");
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let created: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let novel_id = created["novel_id"].as_str().expect("novel_id should exist");
+
+        let create_chapter_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/novels/{novel_id}/chapters"))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(r#"{"title":"第一章 余烬"}"#))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("create chapter request should succeed");
+        let body = to_bytes(create_chapter_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let chapter: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let chapter_id = chapter["chapter_id"]
+            .as_str()
+            .expect("chapter_id should exist");
+
+        let update_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/novels/{novel_id}/chapters/{chapter_id}"))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"content":"林越低声说，自己还有退路。山风吹过。","status":"revising"}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("update chapter request should succeed");
+        assert_eq!(update_response.status(), StatusCode::OK);
+
+        let accept_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/novels/{novel_id}/chapters/{chapter_id}/revision-hunks"
+                    ))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"hunk_id":"hunk-1","before":"自己还有退路","after":"自己已经没有退路","action":"accept"}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("accept hunk request should succeed");
+        assert_eq!(accept_response.status(), StatusCode::OK);
+        let body = to_bytes(accept_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let accepted: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        assert_eq!(accepted["hunk_id"], "hunk-1");
+        assert_eq!(accepted["action"], "accept");
+        assert_eq!(
+            accepted["content"],
+            "林越低声说，自己已经没有退路。山风吹过。"
+        );
+
+        let revert_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/novels/{novel_id}/chapters/{chapter_id}/revision-hunks"
+                    ))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"hunk_id":"hunk-1","before":"自己还有退路","after":"自己已经没有退路","action":"revert"}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("revert hunk request should succeed");
+        assert_eq!(revert_response.status(), StatusCode::OK);
+        let body = to_bytes(revert_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let reverted: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        assert_eq!(reverted["hunk_id"], "hunk-1");
+        assert_eq!(reverted["action"], "revert");
+        assert_eq!(reverted["content"], "林越低声说，自己还有退路。山风吹过。");
+
+        let novel_id = novelforge_core::ids::NovelId(uuid::Uuid::parse_str(novel_id).unwrap());
+        let events = novelforge_store::EventStore::new(pool)
+            .load_all(novel_id)
+            .await
+            .unwrap();
+        let chapter_events: Vec<_> = events
+            .iter()
+            .filter(|event| {
+                event.event_type == novelforge_core::events::DomainEventType::ChapterUpserted
+            })
+            .collect();
+        let revision_hunk_events: Vec<_> = events
+            .iter()
+            .filter(|event| {
+                event.event_type == novelforge_core::events::DomainEventType::RevisionHunkApplied
+            })
+            .collect();
+
+        assert_eq!(chapter_events.len(), 4);
+        assert_eq!(revision_hunk_events.len(), 2);
+        assert_eq!(revision_hunk_events[0].payload_json["hunk_id"], "hunk-1");
+        assert_eq!(revision_hunk_events[0].payload_json["action"], "accept");
+        assert_eq!(revision_hunk_events[1].payload_json["action"], "revert");
+        assert_eq!(
+            chapter_events[2].payload_json["content"],
+            "林越低声说，自己已经没有退路。山风吹过。"
+        );
+        assert_eq!(
+            chapter_events[3].payload_json["content"],
+            "林越低声说，自己还有退路。山风吹过。"
+        );
+    }
+
+    #[tokio::test]
+    async fn series_foundation_routes_save_outline_world_and_characters() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool);
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/novels")
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"title":"Ash Crown","target_reader":"Progression readers","long_term_promise":"A fallen heir rebuilds a flame empire."}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("create novel request should succeed");
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let created: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let novel_id = created["novel_id"].as_str().expect("novel_id should exist");
+
+        let outline_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/novels/{novel_id}/outline"))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"title":"九霄之巅","premise":"废柴少年踏上巅峰","ending_anchor":"主角站在九霄之巅","arcs":[{"index":1,"title":"深渊觉醒","summary":"废柴现世到传承觉醒","chapter_range_start":1,"chapter_range_end":15,"status":"Draft","beats":[{"beat_type":"Setup","chapter_slot":1,"anchored":true,"intensity":0.3,"summary":"废柴现世","constraints":[{"kind":"MustHappen","description":"主角被抛弃","params":{}}],"foreshadowing":[],"character_refs":[{"ByRole":"protagonist"}],"plotlines":[],"dependencies":[],"sort_order":0}]}]}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("outline request should succeed");
+        assert_eq!(outline_response.status(), StatusCode::OK);
+        let body = to_bytes(outline_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let outline: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        assert_eq!(outline["title"], "九霄之巅");
+        assert_eq!(outline["arcs"][0]["beats"][0]["beat_type"], "Setup");
+
+        let world_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/novels/{novel_id}/world-bible"))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"settings":[{"kind":"power","name":"修仙体系"}],"rules":[{"id":"rule-1","description":"封印灵根突破消耗寿命"}],"locations":[{"name":"九霄大陆"}],"timeline":[{"name":"宗门割据"}]}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("world request should succeed");
+        assert_eq!(world_response.status(), StatusCode::OK);
+        let body = to_bytes(world_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let world: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        assert_eq!(world["rules"][0]["id"], "rule-1");
+
+        let character_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/novels/{novel_id}/characters"))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"name":"林越","aliases":["林少"],"role":"protagonist","traits":["骄傲"],"relationships":[{"target":"林家","kind":"仇敌"}],"arc_stage":"awakening","arc_beats":[],"rule_bindings":[],"first_appearance_chapter":1,"status":"active"}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("character request should succeed");
+        assert_eq!(character_response.status(), StatusCode::CREATED);
+
+        let list_characters_response = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/novels/{novel_id}/characters"))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("list characters request should succeed");
+        assert_eq!(list_characters_response.status(), StatusCode::OK);
+        let body = to_bytes(list_characters_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let characters: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        assert_eq!(characters["characters"][0]["name"], "林越");
+        assert_eq!(characters["characters"][0]["aliases"][0], "林少");
+    }
+
+    #[tokio::test]
+    async fn guided_setup_route_creates_outline_world_and_characters() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/novels")
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"title":"Ash Crown","target_reader":"Progression readers","long_term_promise":"A fallen heir rebuilds a flame empire."}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("create novel request should succeed");
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let created: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let novel_id = created["novel_id"].as_str().expect("novel_id should exist");
+
+        let setup_response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/novels/{novel_id}/guided-setup/complete"))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"premise":"林越被家族抛弃后觉醒封印灵根","ending_anchor":"站在九霄之巅","characters":[{"name":"林越","aliases":[],"role":"protagonist","traits":["骄傲"],"relationships":[],"arc_stage":"awakening","arc_beats":[],"rule_bindings":[],"first_appearance_chapter":1,"status":"active"}],"world_bible":{"settings":[{"kind":"power","name":"修仙体系"}],"rules":[{"id":"rule-1","description":"强行突破消耗寿命"}],"locations":[],"timeline":[]},"arcs":[{"index":1,"title":"深渊觉醒","summary":"废柴现世到传承觉醒","chapter_range_start":1,"chapter_range_end":15,"status":"Draft","beats":[]}]}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("guided setup request should succeed");
+        let status = setup_response.status();
+        let body = to_bytes(setup_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        assert_eq!(
+            status,
+            StatusCode::CREATED,
+            "guided setup response body: {}",
+            String::from_utf8_lossy(&body)
+        );
+        let setup: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        assert_eq!(setup["outline"]["premise"], "林越被家族抛弃后觉醒封印灵根");
+        assert_eq!(setup["world_bible"]["rules"][0]["id"], "rule-1");
+        assert_eq!(setup["characters"][0]["name"], "林越");
+        assert_eq!(setup["initial_cross_validation"]["finding_count"], 0);
+        assert_eq!(
+            setup["initial_cross_validation"]["findings"],
+            serde_json::json!([])
+        );
+
+        let events = novelforge_store::EventStore::new(pool)
+            .load_all(novelforge_core::ids::NovelId(
+                novel_id.parse().expect("novel id should parse"),
+            ))
+            .await
+            .unwrap();
+        assert!(events.iter().any(|event| {
+            event.event_type == novelforge_core::events::DomainEventType::MasterOutlineUpserted
+        }));
+        assert!(events.iter().any(|event| {
+            event.event_type == novelforge_core::events::DomainEventType::WorldBibleUpserted
+        }));
+        let character_event = events
+            .iter()
+            .find(|event| {
+                event.event_type == novelforge_core::events::DomainEventType::CharacterUpserted
+            })
+            .expect("guided setup should write a character event");
+        assert_eq!(character_event.payload_json["name"], "林越");
+        assert_eq!(
+            character_event.payload_json["traits"],
+            serde_json::json!(["骄傲"])
+        );
+        assert_eq!(
+            character_event.payload_json["rule_bindings"],
+            serde_json::json!([])
+        );
+    }
+
+    #[tokio::test]
+    async fn guided_setup_route_returns_initial_cross_validation_findings() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool);
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/novels")
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"title":"Ash Crown","target_reader":"Progression readers","long_term_promise":"A fallen heir rebuilds a flame empire."}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("create novel request should succeed");
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let created: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let novel_id = created["novel_id"].as_str().expect("novel_id should exist");
+
+        let setup_response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/novels/{novel_id}/guided-setup/complete"))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"premise":"林越被家族抛弃后觉醒封印灵根","ending_anchor":"站在九霄之巅","characters":[],"world_bible":{"settings":[],"rules":[],"locations":[],"timeline":[]},"arcs":[{"index":1,"title":"深渊觉醒","summary":"废柴现世到传承觉醒","chapter_range_start":1,"chapter_range_end":15,"status":"Draft","beats":[{"beat_type":"Setup","chapter_slot":1,"anchored":true,"intensity":0.5,"summary":"深渊传承","constraints":[{"kind":"MustHappen","description":"护法者见证传承","params":{}}],"foreshadowing":[],"character_refs":[],"plotlines":[],"dependencies":[],"sort_order":1}]}]}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("guided setup request should succeed");
+        let status = setup_response.status();
+        let body = to_bytes(setup_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        assert_eq!(
+            status,
+            StatusCode::CREATED,
+            "guided setup response body: {}",
+            String::from_utf8_lossy(&body)
+        );
+        let setup: Value = serde_json::from_slice(&body).expect("body should be JSON");
+
+        assert_eq!(setup["initial_cross_validation"]["finding_count"], 1);
+        assert_eq!(
+            setup["initial_cross_validation"]["findings"][0]["severity"],
+            "fatal"
+        );
+        assert_eq!(
+            setup["initial_cross_validation"]["findings"][0]["category"],
+            "BeatMissed"
+        );
+        assert_eq!(
+            setup["initial_cross_validation"]["findings"][0]["message"],
+            "缺少必须发生事件：护法者见证传承"
+        );
+    }
+
+    #[tokio::test]
+    async fn guided_setup_defer_cross_validation_creates_pending_intervention() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+        let novel_id = novelforge_core::ids::NovelId::new();
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/novels/{}/guided-setup/defer-cross-validation",
+                        novel_id.0
+                    ))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"severity":"fatal","category":"BeatMissed","message":"缺少必须发生事件：护法者见证传承"}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("defer cross validation request should succeed");
+
+        let status = response.status();
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        assert_eq!(
+            status,
+            StatusCode::CREATED,
+            "defer response body: {}",
+            String::from_utf8_lossy(&body)
+        );
+        let deferred: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        assert_eq!(deferred["point"], "cross_entity_validation");
+        assert_eq!(deferred["status"], "pending");
+        assert_eq!(deferred["actions"], serde_json::json!(["modify", "ignore"]));
+
+        let rows = novelforge_store::interventions::list_interventions_for_novel(&pool, novel_id)
+            .await
+            .unwrap();
+        let row = rows
+            .iter()
+            .find(|row| row.point == "cross_entity_validation")
+            .expect("deferred finding should be stored");
+        assert_eq!(row.status, "pending");
+        assert!(row.description.contains("缺少必须发生事件"));
+
+        let events = novelforge_store::EventStore::new(pool)
+            .load_all(novel_id)
+            .await
+            .unwrap();
+        assert!(events.iter().any(|event| {
+            event.event_type == novelforge_core::events::DomainEventType::InterventionUpserted
+                && event.payload_json["point"] == "cross_entity_validation"
+        }));
+    }
+
+    #[tokio::test]
+    async fn guided_setup_draft_roundtrips_for_recovery() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+        let novel_id = novelforge_core::ids::NovelId::new();
+
+        let save_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/novels/{}/guided-setup/draft", novel_id.0))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"current_step":"world","draft":{"premise":"废柴觉醒封印灵根","characters":"主角林越，护法者未定"}}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("save guided setup draft request should succeed");
+        let status = save_response.status();
+        let body = to_bytes(save_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "save draft response body: {}",
+            String::from_utf8_lossy(&body)
+        );
+        let saved: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        assert_eq!(saved["current_step"], "world");
+        assert_eq!(saved["draft"]["premise"], "废柴觉醒封印灵根");
+
+        let get_response = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/novels/{}/guided-setup/draft", novel_id.0))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("get guided setup draft request should succeed");
+        assert_eq!(get_response.status(), StatusCode::OK);
+        let body = to_bytes(get_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let loaded: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        assert_eq!(loaded["current_step"], "world");
+        assert_eq!(loaded["draft"]["characters"], "主角林越，护法者未定");
+
+        let events = novelforge_store::EventStore::new(pool)
+            .load_all(novel_id)
+            .await
+            .unwrap();
+        assert!(events.iter().any(|event| {
+            event.event_type == novelforge_core::events::DomainEventType::GuidedSetupDraftUpserted
+                && event.payload_json["current_step"] == "world"
+        }));
+    }
+
+    #[tokio::test]
+    async fn upsert_world_bible_records_domain_event() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+        let novel_id = novelforge_core::ids::NovelId::new();
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/novels/{}/world-bible", novel_id.0))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"settings":[{"name":"修仙体系","category":"power"}],"rules":[{"id":"rule-1","description":"强行突破消耗寿命"}],"locations":[],"timeline":[]}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("world bible request should succeed");
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let events = novelforge_store::EventStore::new(pool)
+            .load_all(novel_id)
+            .await
+            .unwrap();
+        let event = events
+            .iter()
+            .find(|event| {
+                event.event_type == novelforge_core::events::DomainEventType::WorldBibleUpserted
+            })
+            .expect("world bible upsert should write a domain event");
+
+        assert_eq!(event.aggregate_version, 1);
+        assert_eq!(event.payload_json["version"], 1);
+        assert_eq!(event.payload_json["rules"][0]["id"], "rule-1");
+    }
+
+    #[tokio::test]
+    async fn upsert_world_bible_auto_binds_matching_rule_to_master_beat() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+        let novel_id = novelforge_core::ids::NovelId::new();
+
+        let outline_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/novels/{}/outline", novel_id.0))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"title":"九霄之巅","premise":"废柴少年踏上巅峰","ending_anchor":"主角站在九霄之巅","arcs":[{"index":1,"title":"深渊觉醒","summary":"废柴现世到传承觉醒","chapter_range_start":1,"chapter_range_end":15,"status":"Draft","beats":[{"beat_type":"Setup","chapter_slot":1,"anchored":true,"intensity":0.3,"summary":"主角获得传承并承担代价","constraints":[],"foreshadowing":[],"character_refs":[{"ByRole":"protagonist"}],"plotlines":[],"dependencies":[],"sort_order":0}]}]}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("outline request should succeed");
+        assert_eq!(outline_response.status(), StatusCode::OK);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/novels/{}/world-bible", novel_id.0))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"settings":[],"rules":[{"id":"rule-1","description":"传承代价","scope":"Hard","breakable":true,"break_condition":"燃烧十年寿元","forbidden_text":"无代价传承","auto_bind_beats":true}],"locations":[],"timeline":[]}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("world bible request should succeed");
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let outline = novelforge_store::master_outline::load_active_master_outline(&pool, novel_id)
+            .await
+            .unwrap()
+            .expect("outline should exist");
+        let arcs = novelforge_store::master_outline::list_arcs(&pool, outline.id)
+            .await
+            .unwrap();
+        let beats = novelforge_store::master_outline::list_master_beats(&pool, arcs[0].id)
+            .await
+            .unwrap();
+        let constraints: Value = serde_json::from_str(&beats[0].constraints_json).unwrap();
+        let bound_rule = constraints
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|constraint| {
+                constraint["kind"].as_str() == Some("WorldRule(rule-1)")
+                    && constraint["description"].as_str() == Some("传承代价")
+            })
+            .expect("auto-bound world rule constraint should exist");
+
+        assert_eq!(bound_rule["params"]["auto_bound"], true);
+        assert_eq!(bound_rule["params"]["forbidden_text"], "无代价传承");
+        assert_eq!(bound_rule["params"]["breakable"], true);
+        assert_eq!(bound_rule["params"]["break_condition"], "燃烧十年寿元");
+
+        let snapshots =
+            novelforge_store::master_outline::list_master_outline_snapshots(&pool, outline.id)
+                .await
+                .unwrap();
+        let snapshot = snapshots
+            .iter()
+            .find(|snapshot| snapshot.snapshot_type == "auto_world_rule_bind")
+            .expect("auto-bound world rule should create an outline snapshot");
+        let snapshot_json: Value =
+            serde_json::from_str(&snapshot.outline_json).expect("snapshot should contain JSON");
+        let snapshot_constraints = &snapshot_json["outline"]["arcs"][0]["beats"][0]["constraints"];
+        assert!(snapshot_constraints
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(
+                |constraint| constraint["kind"].as_str() == Some("WorldRule(rule-1)")
+                    && constraint["description"].as_str() == Some("传承代价")
+            ));
+        let events = novelforge_store::EventStore::new(pool.clone())
+            .load_all(novel_id)
+            .await
+            .unwrap();
+        let snapshot_event = events
+            .iter()
+            .find(|event| {
+                event.event_type
+                    == novelforge_core::events::DomainEventType::MasterOutlineSnapshotUpserted
+                    && event.payload_json["snapshot_type"] == "auto_world_rule_bind"
+            })
+            .expect("auto-bound world rule should record a snapshot domain event");
+        assert_eq!(
+            snapshot_event.payload_json["outline"]["outline"]["arcs"][0]["beats"][0]["constraints"]
+                [0]["kind"],
+            "WorldRule(rule-1)"
+        );
+    }
+
+    #[tokio::test]
+    async fn next_plan_pauses_for_auto_bound_world_rule_required_dead_character() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+        let novel_id = novelforge_core::ids::NovelId::new();
+        let dead_character_id = uuid::Uuid::now_v7();
+
+        let outline_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/novels/{}/outline", novel_id.0))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"title":"九霄之巅","premise":"废柴少年踏上巅峰","ending_anchor":"主角站在九霄之巅","arcs":[{"index":1,"title":"深渊觉醒","summary":"废柴现世到传承觉醒","chapter_range_start":1,"chapter_range_end":15,"status":"Draft","beats":[{"beat_type":"Setup","chapter_slot":1,"anchored":true,"intensity":0.3,"summary":"主角获得传承并承担代价","constraints":[],"foreshadowing":[],"character_refs":[{"ByRole":"protagonist"}],"plotlines":[],"dependencies":[],"sort_order":0}]}]}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("outline request should succeed");
+        assert_eq!(outline_response.status(), StatusCode::OK);
+
+        novelforge_store::characters::upsert_character_with_event(
+            &pool,
+            &novelforge_store::characters::CharacterRow {
+                id: dead_character_id,
+                novel_id,
+                name: "苏长老".to_owned(),
+                aliases_json: "[]".to_owned(),
+                role: "mentor".to_owned(),
+                traits_json: "[]".to_owned(),
+                relationships_json: "[]".to_owned(),
+                arc_stage: "past".to_owned(),
+                arc_beats_json: "[]".to_owned(),
+                rule_bindings_json: "[]".to_owned(),
+                first_appearance_chapter: Some(1),
+                status: "dead".to_owned(),
+                died_in_chapter: Some(25),
+                updated_at: "2026-07-01T12:00:00Z".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+
+        let world_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/novels/{}/world-bible", novel_id.0))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(format!(
+                        r#"{{"settings":[],"rules":[{{"id":"rule-1","description":"传承代价","scope":"Hard","breakable":true,"auto_bind_beats":true,"requires_characters":[{{"character_id":"{}","role_description":"护法者","must_be_alive":true}}]}}],"locations":[],"timeline":[]}}"#,
+                        dead_character_id
+                    )))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("world bible request should succeed");
+        assert_eq!(world_response.status(), StatusCode::OK);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/novels/{}/chapters/next-plan", novel_id.0))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(r#"{"human_intervention_required":false}"#))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("plan request should succeed");
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let plan: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        assert_eq!(plan["stages"], serde_json::json!(["paused_for_human"]));
+        assert!(plan["pending_intervention"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("苏长老"));
+        assert!(plan["pending_intervention"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("传承代价"));
+    }
+
+    #[tokio::test]
+    async fn upsert_master_outline_records_domain_event() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+        let novel_id = novelforge_core::ids::NovelId::new();
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/novels/{}/outline", novel_id.0))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"title":"九霄之巅","premise":"废柴少年踏上巅峰","ending_anchor":"主角站在九霄之巅","arcs":[{"index":1,"title":"深渊觉醒","summary":"废柴现世到传承觉醒","chapter_range_start":1,"chapter_range_end":15,"status":"Draft","beats":[{"beat_type":"Setup","chapter_slot":1,"anchored":true,"intensity":0.3,"summary":"废柴现世","constraints":[{"kind":"MustHappen","description":"主角被抛弃","params":{}}],"foreshadowing":[],"character_refs":[{"ByRole":"protagonist"}],"plotlines":[],"dependencies":[],"sort_order":0}]}]}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("outline request should succeed");
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let events = novelforge_store::EventStore::new(pool)
+            .load_all(novel_id)
+            .await
+            .unwrap();
+        let event = events
+            .iter()
+            .find(|event| {
+                event.event_type == novelforge_core::events::DomainEventType::MasterOutlineUpserted
+            })
+            .expect("master outline upsert should write a domain event");
+
+        assert_eq!(event.aggregate_version, 1);
+        assert_eq!(event.payload_json["title"], "九霄之巅");
+        assert_eq!(
+            event.payload_json["arcs"][0]["beats"][0]["summary"],
+            "废柴现世"
+        );
+    }
+
+    #[tokio::test]
+    async fn upsert_master_outline_persists_reordered_beats() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+        let novel_id = novelforge_core::ids::NovelId::new();
+
+        let initial = r#"{"title":"九霄之巅","premise":"废柴少年踏上巅峰","ending_anchor":"主角站在九霄之巅","arcs":[{"index":1,"title":"深渊觉醒","summary":"废柴现世到传承觉醒","chapter_range_start":1,"chapter_range_end":15,"status":"Draft","beats":[{"beat_type":"Setup","chapter_slot":1,"anchored":true,"intensity":0.3,"summary":"废柴现世","constraints":[],"foreshadowing":[],"character_refs":[],"plotlines":[],"dependencies":[],"sort_order":0},{"beat_type":"Choice","chapter_slot":2,"anchored":true,"intensity":0.5,"summary":"选择黑化支线","constraints":[],"foreshadowing":[],"character_refs":[],"plotlines":[],"dependencies":[],"sort_order":1}]}]}"#;
+        let reordered = r#"{"title":"九霄之巅","premise":"废柴少年踏上巅峰","ending_anchor":"主角站在九霄之巅","arcs":[{"index":1,"title":"深渊觉醒","summary":"废柴现世到传承觉醒","chapter_range_start":1,"chapter_range_end":15,"status":"Draft","beats":[{"beat_type":"Choice","chapter_slot":2,"anchored":true,"intensity":0.5,"summary":"选择黑化支线","constraints":[],"foreshadowing":[],"character_refs":[],"plotlines":[],"dependencies":[],"sort_order":0},{"beat_type":"Setup","chapter_slot":1,"anchored":true,"intensity":0.3,"summary":"废柴现世","constraints":[],"foreshadowing":[],"character_refs":[],"plotlines":[],"dependencies":[],"sort_order":1}]}]}"#;
+
+        for body in [initial, reordered] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("PUT")
+                        .uri(format!("/api/novels/{}/outline", novel_id.0))
+                        .header("content-type", "application/json")
+                        .header("x-novelforge-session", "local-dev-token")
+                        .body(Body::from(body))
+                        .expect("request should build"),
+                )
+                .await
+                .expect("outline upsert should succeed");
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/novels/{}/outline", novel_id.0))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("outline get should succeed");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let outline: Value = serde_json::from_slice(&body).expect("body should be JSON");
+
+        assert_eq!(outline["version"], 2);
+        assert_eq!(outline["arcs"][0]["beats"][0]["summary"], "选择黑化支线");
+        assert_eq!(outline["arcs"][0]["beats"][0]["sort_order"], 0);
+        assert_eq!(outline["arcs"][0]["beats"][1]["summary"], "废柴现世");
+        assert_eq!(outline["arcs"][0]["beats"][1]["sort_order"], 1);
+
+        let events = novelforge_store::EventStore::new(pool)
+            .load_all(novel_id)
+            .await
+            .unwrap();
+        assert!(events.iter().any(|event| {
+            event.event_type == novelforge_core::events::DomainEventType::MasterOutlineUpserted
+                && event.payload_json["version"] == 2
+                && event.payload_json["arcs"][0]["beats"][0]["summary"] == "选择黑化支线"
+        }));
+    }
+
+    #[tokio::test]
+    async fn master_outline_branch_merge_route_updates_status_and_records_event() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+        let novel_id = novelforge_core::ids::NovelId::new();
+        let outline = novelforge_store::master_outline::MasterOutlineRow {
+            id: uuid::Uuid::now_v7(),
+            novel_id,
+            branch_id: None,
+            version: 1,
+            title: "九霄之巅".to_owned(),
+            premise: "废柴少年踏上巅峰".to_owned(),
+            ending_anchor: "主角站在九霄之巅".to_owned(),
+            status: "Active".to_owned(),
+            created_at: "2026-07-01T00:00:00Z".to_owned(),
+            updated_at: "2026-07-01T00:00:00Z".to_owned(),
+        };
+        novelforge_store::master_outline::insert_master_outline(&pool, &outline)
+            .await
+            .unwrap();
+        let branch = novelforge_store::master_outline::MasterOutlineBranchRow {
+            id: uuid::Uuid::now_v7(),
+            parent_outline_id: outline.id,
+            label: "主角黑化线".to_owned(),
+            status: "Active".to_owned(),
+            merged_from_branch_id: None,
+            created_at: "2026-07-01T00:01:00Z".to_owned(),
+        };
+        novelforge_store::master_outline::insert_master_outline_branch_with_event(
+            &pool, novel_id, &branch,
+        )
+        .await
+        .unwrap();
+        let branch_outline = novelforge_store::master_outline::MasterOutlineRow {
+            id: uuid::Uuid::now_v7(),
+            novel_id,
+            branch_id: Some(branch.id),
+            version: 2,
+            title: "九霄之巅：黑化线".to_owned(),
+            premise: "废柴少年踏上复仇线".to_owned(),
+            ending_anchor: "主角以复仇代价登顶".to_owned(),
+            status: "Draft".to_owned(),
+            created_at: "2026-07-01T00:02:00Z".to_owned(),
+            updated_at: "2026-07-01T00:02:00Z".to_owned(),
+        };
+        novelforge_store::master_outline::insert_master_outline(&pool, &branch_outline)
+            .await
+            .unwrap();
+        let branch_arc = novelforge_store::master_outline::ArcRow {
+            id: uuid::Uuid::now_v7(),
+            outline_id: branch_outline.id,
+            arc_index: 1,
+            title: "黑化复仇".to_owned(),
+            summary: "主角主动复仇".to_owned(),
+            chapter_range_start: Some(16),
+            chapter_range_end: Some(30),
+            status: "Draft".to_owned(),
+            created_at: "2026-07-01T00:03:00Z".to_owned(),
+            updated_at: "2026-07-01T00:03:00Z".to_owned(),
+        };
+        novelforge_store::master_outline::insert_arc(&pool, &branch_arc)
+            .await
+            .unwrap();
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/novels/{}/outline/branches/{}/merge",
+                        novel_id.0, branch.id
+                    ))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("merge request should succeed");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let json: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        assert_eq!(json["id"], branch.id.to_string());
+        assert_eq!(json["status"], "Merged");
+        assert_eq!(json["merged_from_branch_id"], branch.id.to_string());
+
+        let branches =
+            novelforge_store::master_outline::list_master_outline_branches(&pool, outline.id)
+                .await
+                .unwrap();
+        assert_eq!(branches[0].status, "Merged");
+
+        let outline_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/novels/{}/outline", novel_id.0))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("outline request should succeed");
+        assert_eq!(outline_response.status(), StatusCode::OK);
+        let body = to_bytes(outline_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let outline_json: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        assert_eq!(outline_json["title"], "九霄之巅：黑化线");
+        assert_eq!(outline_json["arcs"][0]["title"], "黑化复仇");
+
+        let events = novelforge_store::EventStore::new(pool)
+            .load_all(novel_id)
+            .await
+            .unwrap();
+        let branch_events: Vec<_> = events
+            .iter()
+            .filter(|event| {
+                event.event_type
+                    == novelforge_core::events::DomainEventType::MasterOutlineBranchUpserted
+            })
+            .collect();
+        assert_eq!(branch_events.len(), 2);
+        assert_eq!(branch_events[1].payload_json["status"], "Merged");
+    }
+
+    #[tokio::test]
+    async fn master_outline_branch_selected_merge_route_applies_chosen_diff_items() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+        let novel_id = novelforge_core::ids::NovelId::new();
+        let outline = novelforge_store::master_outline::MasterOutlineRow {
+            id: uuid::Uuid::now_v7(),
+            novel_id,
+            branch_id: None,
+            version: 1,
+            title: "九霄之巅".to_owned(),
+            premise: "废柴少年踏上巅峰".to_owned(),
+            ending_anchor: "主角站在九霄之巅".to_owned(),
+            status: "Active".to_owned(),
+            created_at: "2026-07-01T00:00:00Z".to_owned(),
+            updated_at: "2026-07-01T00:00:00Z".to_owned(),
+        };
+        novelforge_store::master_outline::insert_master_outline(&pool, &outline)
+            .await
+            .unwrap();
+        let main_arc = novelforge_store::master_outline::ArcRow {
+            id: uuid::Uuid::now_v7(),
+            outline_id: outline.id,
+            arc_index: 1,
+            title: "深渊觉醒".to_owned(),
+            summary: "废柴现世到传承觉醒".to_owned(),
+            chapter_range_start: Some(1),
+            chapter_range_end: Some(15),
+            status: "Draft".to_owned(),
+            created_at: "2026-07-01T00:00:30Z".to_owned(),
+            updated_at: "2026-07-01T00:00:30Z".to_owned(),
+        };
+        novelforge_store::master_outline::insert_arc(&pool, &main_arc)
+            .await
+            .unwrap();
+        let main_beat = novelforge_store::master_outline::MasterBeatRow {
+            id: uuid::Uuid::now_v7(),
+            arc_id: main_arc.id,
+            beat_type: "Setup".to_owned(),
+            chapter_slot: Some(1),
+            anchored: true,
+            intensity: 0.3,
+            summary: "废柴现世".to_owned(),
+            constraints_json:
+                r#"[{"kind":"MustHappen","description":"主角被抛弃","params":{"cost":"寿命","place":"后山"}}]"#
+                    .to_owned(),
+            foreshadowing_json: r#"[{"kind":"Plant","description":"黑剑低鸣"}]"#.to_owned(),
+            character_refs_json: r#"[{"ByRole":"protagonist"}]"#.to_owned(),
+            plotlines_json: r#"["awakening"]"#.to_owned(),
+            dependencies_json: "[]".to_owned(),
+            sort_order: 0,
+            created_at: "2026-07-01T00:00:40Z".to_owned(),
+            updated_at: "2026-07-01T00:00:40Z".to_owned(),
+        };
+        novelforge_store::master_outline::insert_master_beat(&pool, &main_beat)
+            .await
+            .unwrap();
+        let branch = novelforge_store::master_outline::MasterOutlineBranchRow {
+            id: uuid::Uuid::now_v7(),
+            parent_outline_id: outline.id,
+            label: "主角黑化线".to_owned(),
+            status: "Active".to_owned(),
+            merged_from_branch_id: None,
+            created_at: "2026-07-01T00:01:00Z".to_owned(),
+        };
+        novelforge_store::master_outline::insert_master_outline_branch_with_event(
+            &pool, novel_id, &branch,
+        )
+        .await
+        .unwrap();
+        let branch_outline = novelforge_store::master_outline::MasterOutlineRow {
+            id: uuid::Uuid::now_v7(),
+            novel_id,
+            branch_id: Some(branch.id),
+            version: 2,
+            title: "九霄之巅：黑化线".to_owned(),
+            premise: "废柴少年踏上复仇线".to_owned(),
+            ending_anchor: "主角以复仇代价登顶".to_owned(),
+            status: "Draft".to_owned(),
+            created_at: "2026-07-01T00:02:00Z".to_owned(),
+            updated_at: "2026-07-01T00:02:00Z".to_owned(),
+        };
+        novelforge_store::master_outline::insert_master_outline(&pool, &branch_outline)
+            .await
+            .unwrap();
+        let branch_arc = novelforge_store::master_outline::ArcRow {
+            id: uuid::Uuid::now_v7(),
+            outline_id: branch_outline.id,
+            arc_index: 1,
+            title: "黑化复仇".to_owned(),
+            summary: "主角主动复仇".to_owned(),
+            chapter_range_start: Some(16),
+            chapter_range_end: Some(30),
+            status: "Draft".to_owned(),
+            created_at: "2026-07-01T00:03:00Z".to_owned(),
+            updated_at: "2026-07-01T00:03:00Z".to_owned(),
+        };
+        novelforge_store::master_outline::insert_arc(&pool, &branch_arc)
+            .await
+            .unwrap();
+        let branch_beat = novelforge_store::master_outline::MasterBeatRow {
+            id: uuid::Uuid::now_v7(),
+            arc_id: branch_arc.id,
+            beat_type: "Twist".to_owned(),
+            chapter_slot: Some(2),
+            anchored: true,
+            intensity: 0.3,
+            summary: "主角主动复仇".to_owned(),
+            constraints_json:
+                r#"[{"kind":"MustHappen","description":"不再被动受辱","params":{"cost":"灵力","place":"后山"}}]"#
+                    .to_owned(),
+            foreshadowing_json: r#"[{"kind":"Payoff","description":"黑剑认主"}]"#.to_owned(),
+            character_refs_json: r#"[{"ByRole":"antagonist"}]"#.to_owned(),
+            plotlines_json: r#"["revenge"]"#.to_owned(),
+            dependencies_json: "[]".to_owned(),
+            sort_order: 0,
+            created_at: "2026-07-01T00:03:10Z".to_owned(),
+            updated_at: "2026-07-01T00:03:10Z".to_owned(),
+        };
+        novelforge_store::master_outline::insert_master_beat(&pool, &branch_beat)
+            .await
+            .unwrap();
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/novels/{}/outline/branches/{}/merge-selected",
+                        novel_id.0, branch.id
+                    ))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"selections":[{"kind":"outline_title","label":"总纲标题","decision":"use_branch"},{"kind":"beat_summary","label":"Arc 1 / Beat 1","decision":"use_branch"},{"kind":"beat_type","label":"Arc 1 / Beat 1","decision":"use_branch"},{"kind":"beat_chapter_slot","label":"Arc 1 / Beat 1","decision":"use_branch"},{"kind":"beat_constraints","label":"Arc 1 / Beat 1","decision":"use_branch"}]}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("selected merge request should succeed");
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let outline_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/novels/{}/outline", novel_id.0))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("outline request should succeed");
+        let body = to_bytes(outline_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let outline_json: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        assert_eq!(outline_json["title"], "九霄之巅：黑化线");
+        assert_eq!(outline_json["arcs"][0]["title"], "深渊觉醒");
+        assert_eq!(
+            outline_json["arcs"][0]["beats"][0]["summary"],
+            "主角主动复仇"
+        );
+        assert_eq!(outline_json["arcs"][0]["beats"][0]["beat_type"], "Twist");
+        assert_eq!(outline_json["arcs"][0]["beats"][0]["chapter_slot"], 2);
+        assert_eq!(
+            outline_json["arcs"][0]["beats"][0]["constraints"][0]["description"],
+            "不再被动受辱"
+        );
+        assert_eq!(
+            outline_json["arcs"][0]["beats"][0]["foreshadowing"][0]["description"],
+            "黑剑低鸣"
+        );
+    }
+
+    #[tokio::test]
+    async fn master_outline_branch_list_route_returns_diff_summary() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+        let novel_id = novelforge_core::ids::NovelId::new();
+        let outline = novelforge_store::master_outline::MasterOutlineRow {
+            id: uuid::Uuid::now_v7(),
+            novel_id,
+            branch_id: None,
+            version: 1,
+            title: "九霄之巅".to_owned(),
+            premise: "废柴少年踏上巅峰".to_owned(),
+            ending_anchor: "主角站在九霄之巅".to_owned(),
+            status: "Active".to_owned(),
+            created_at: "2026-07-01T00:00:00Z".to_owned(),
+            updated_at: "2026-07-01T00:00:00Z".to_owned(),
+        };
+        novelforge_store::master_outline::insert_master_outline(&pool, &outline)
+            .await
+            .unwrap();
+        let main_arc = novelforge_store::master_outline::ArcRow {
+            id: uuid::Uuid::now_v7(),
+            outline_id: outline.id,
+            arc_index: 1,
+            title: "深渊觉醒".to_owned(),
+            summary: "废柴现世到传承觉醒".to_owned(),
+            chapter_range_start: Some(1),
+            chapter_range_end: Some(15),
+            status: "Draft".to_owned(),
+            created_at: "2026-07-01T00:00:30Z".to_owned(),
+            updated_at: "2026-07-01T00:00:30Z".to_owned(),
+        };
+        novelforge_store::master_outline::insert_arc(&pool, &main_arc)
+            .await
+            .unwrap();
+        let main_beat = novelforge_store::master_outline::MasterBeatRow {
+            id: uuid::Uuid::now_v7(),
+            arc_id: main_arc.id,
+            beat_type: "Setup".to_owned(),
+            chapter_slot: Some(1),
+            anchored: true,
+            intensity: 0.3,
+            summary: "废柴现世".to_owned(),
+            constraints_json:
+                r#"[{"kind":"MustHappen","description":"主角被抛弃","params":{"cost":"寿命","place":"后山"}}]"#
+                    .to_owned(),
+            foreshadowing_json: r#"[{"kind":"Plant","description":"黑剑低鸣"}]"#.to_owned(),
+            character_refs_json: r#"[{"ByRole":"protagonist"}]"#.to_owned(),
+            plotlines_json: r#"["awakening"]"#.to_owned(),
+            dependencies_json: "[]".to_owned(),
+            sort_order: 0,
+            created_at: "2026-07-01T00:00:40Z".to_owned(),
+            updated_at: "2026-07-01T00:00:40Z".to_owned(),
+        };
+        novelforge_store::master_outline::insert_master_beat(&pool, &main_beat)
+            .await
+            .unwrap();
+        let branch = novelforge_store::master_outline::MasterOutlineBranchRow {
+            id: uuid::Uuid::now_v7(),
+            parent_outline_id: outline.id,
+            label: "主角黑化线".to_owned(),
+            status: "Active".to_owned(),
+            merged_from_branch_id: None,
+            created_at: "2026-07-01T00:01:00Z".to_owned(),
+        };
+        novelforge_store::master_outline::insert_master_outline_branch_with_event(
+            &pool, novel_id, &branch,
+        )
+        .await
+        .unwrap();
+        let branch_outline = novelforge_store::master_outline::MasterOutlineRow {
+            id: uuid::Uuid::now_v7(),
+            novel_id,
+            branch_id: Some(branch.id),
+            version: 2,
+            title: "九霄之巅：黑化线".to_owned(),
+            premise: "废柴少年踏上复仇线".to_owned(),
+            ending_anchor: "主角以复仇代价登顶".to_owned(),
+            status: "Draft".to_owned(),
+            created_at: "2026-07-01T00:02:00Z".to_owned(),
+            updated_at: "2026-07-01T00:02:00Z".to_owned(),
+        };
+        novelforge_store::master_outline::insert_master_outline(&pool, &branch_outline)
+            .await
+            .unwrap();
+        let branch_arc = novelforge_store::master_outline::ArcRow {
+            id: uuid::Uuid::now_v7(),
+            outline_id: branch_outline.id,
+            arc_index: 1,
+            title: "黑化复仇".to_owned(),
+            summary: "主角主动复仇".to_owned(),
+            chapter_range_start: Some(16),
+            chapter_range_end: Some(30),
+            status: "Draft".to_owned(),
+            created_at: "2026-07-01T00:03:00Z".to_owned(),
+            updated_at: "2026-07-01T00:03:00Z".to_owned(),
+        };
+        novelforge_store::master_outline::insert_arc(&pool, &branch_arc)
+            .await
+            .unwrap();
+        let branch_beat = novelforge_store::master_outline::MasterBeatRow {
+            id: uuid::Uuid::now_v7(),
+            arc_id: branch_arc.id,
+            beat_type: "Twist".to_owned(),
+            chapter_slot: Some(2),
+            anchored: true,
+            intensity: 0.3,
+            summary: "主角主动复仇".to_owned(),
+            constraints_json:
+                r#"[{"kind":"MustHappen","description":"不再被动受辱","params":{"cost":"灵力","place":"后山"}}]"#
+                    .to_owned(),
+            foreshadowing_json: r#"[{"kind":"Payoff","description":"黑剑认主"}]"#.to_owned(),
+            character_refs_json: r#"[{"ByRole":"antagonist"}]"#.to_owned(),
+            plotlines_json: r#"["revenge"]"#.to_owned(),
+            dependencies_json: "[]".to_owned(),
+            sort_order: 0,
+            created_at: "2026-07-01T00:03:10Z".to_owned(),
+            updated_at: "2026-07-01T00:03:10Z".to_owned(),
+        };
+        novelforge_store::master_outline::insert_master_beat(&pool, &branch_beat)
+            .await
+            .unwrap();
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/novels/{}/outline/branches", novel_id.0))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("branch list request should succeed");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let json: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        assert_eq!(json["branches"][0]["id"], branch.id.to_string());
+        assert_eq!(json["branches"][0]["label"], "主角黑化线");
+        assert_eq!(json["branches"][0]["parent_label"], "九霄之巅");
+        assert!(json["branches"][0]["diff_summary"]
+            .as_str()
+            .expect("diff summary should be present")
+            .contains("黑化复仇"));
+        assert_eq!(json["branches"][0]["conflict_count"], 11);
+        assert_eq!(
+            json["branches"][0]["diff_items"][0]["kind"],
+            "outline_title"
+        );
+        assert_eq!(json["branches"][0]["diff_items"][0]["before"], "九霄之巅");
+        assert_eq!(
+            json["branches"][0]["diff_items"][0]["after"],
+            "九霄之巅：黑化线"
+        );
+        assert_eq!(json["branches"][0]["diff_items"][1]["kind"], "arc_title");
+        assert_eq!(json["branches"][0]["diff_items"][1]["before"], "深渊觉醒");
+        assert_eq!(json["branches"][0]["diff_items"][1]["after"], "黑化复仇");
+        assert_eq!(json["branches"][0]["diff_items"][2]["kind"], "beat_summary");
+        assert_eq!(
+            json["branches"][0]["diff_items"][2]["label"],
+            "Arc 1 / Beat 1"
+        );
+        assert_eq!(json["branches"][0]["diff_items"][2]["before"], "废柴现世");
+        assert_eq!(
+            json["branches"][0]["diff_items"][2]["after"],
+            "主角主动复仇"
+        );
+        assert_eq!(json["branches"][0]["diff_items"][3]["kind"], "beat_type");
+        assert_eq!(
+            json["branches"][0]["diff_items"][3]["label"],
+            "Arc 1 / Beat 1"
+        );
+        assert_eq!(json["branches"][0]["diff_items"][3]["before"], "Setup");
+        assert_eq!(json["branches"][0]["diff_items"][3]["after"], "Twist");
+        assert_eq!(
+            json["branches"][0]["diff_items"][4]["kind"],
+            "beat_chapter_slot"
+        );
+        assert_eq!(
+            json["branches"][0]["diff_items"][4]["label"],
+            "Arc 1 / Beat 1"
+        );
+        assert_eq!(json["branches"][0]["diff_items"][4]["before"], "1");
+        assert_eq!(json["branches"][0]["diff_items"][4]["after"], "2");
+        assert_eq!(
+            json["branches"][0]["diff_items"][5]["kind"],
+            "beat_constraints_item"
+        );
+        assert_eq!(
+            json["branches"][0]["diff_items"][5]["label"],
+            "Arc 1 / Beat 1 / constraints[0].description"
+        );
+        assert_eq!(json["branches"][0]["diff_items"][5]["before"], "主角被抛弃");
+        assert_eq!(
+            json["branches"][0]["diff_items"][5]["after"],
+            "不再被动受辱"
+        );
+        assert_eq!(
+            json["branches"][0]["diff_items"][6]["kind"],
+            "beat_constraints_item"
+        );
+        assert_eq!(
+            json["branches"][0]["diff_items"][6]["label"],
+            "Arc 1 / Beat 1 / constraints[0].params.cost"
+        );
+        assert_eq!(json["branches"][0]["diff_items"][6]["before"], "寿命");
+        assert_eq!(json["branches"][0]["diff_items"][6]["after"], "灵力");
+        assert_eq!(
+            json["branches"][0]["diff_items"][7]["kind"],
+            "beat_foreshadowing_item"
+        );
+        assert_eq!(
+            json["branches"][0]["diff_items"][7]["label"],
+            "Arc 1 / Beat 1 / foreshadowing[0].description"
+        );
+        assert_eq!(json["branches"][0]["diff_items"][7]["before"], "黑剑低鸣");
+        assert_eq!(json["branches"][0]["diff_items"][7]["after"], "黑剑认主");
+        assert_eq!(
+            json["branches"][0]["diff_items"][8]["kind"],
+            "beat_foreshadowing_item"
+        );
+        assert_eq!(
+            json["branches"][0]["diff_items"][8]["label"],
+            "Arc 1 / Beat 1 / foreshadowing[0].kind"
+        );
+        assert_eq!(json["branches"][0]["diff_items"][8]["before"], "Plant");
+        assert_eq!(json["branches"][0]["diff_items"][8]["after"], "Payoff");
+        assert_eq!(
+            json["branches"][0]["diff_items"][9]["kind"],
+            "beat_character_refs_item"
+        );
+        assert_eq!(
+            json["branches"][0]["diff_items"][9]["label"],
+            "Arc 1 / Beat 1 / character_refs[0].ByRole"
+        );
+        assert_eq!(
+            json["branches"][0]["diff_items"][9]["before"],
+            "protagonist"
+        );
+        assert_eq!(json["branches"][0]["diff_items"][9]["after"], "antagonist");
+        assert_eq!(
+            json["branches"][0]["diff_items"][10]["kind"],
+            "beat_plotlines_item"
+        );
+        assert_eq!(
+            json["branches"][0]["diff_items"][10]["label"],
+            "Arc 1 / Beat 1 / plotlines[0]"
+        );
+    }
+
+    #[tokio::test]
+    async fn upsert_world_bible_allows_repeated_updates() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+        let novel_id = novelforge_core::ids::NovelId::new();
+
+        for rule_id in ["rule-1", "rule-2"] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("PUT")
+                        .uri(format!("/api/novels/{}/world-bible", novel_id.0))
+                        .header("content-type", "application/json")
+                        .header("x-novelforge-session", "local-dev-token")
+                        .body(Body::from(format!(
+                            r#"{{"settings":[{{"name":"修仙体系","category":"power"}}],"rules":[{{"id":"{rule_id}","description":"强行突破消耗寿命"}}],"locations":[],"timeline":[]}}"#
+                        )))
+                        .expect("request should build"),
+                )
+                .await
+                .expect("world bible request should succeed");
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+
+        let events = novelforge_store::EventStore::new(pool)
+            .load_all(novel_id)
+            .await
+            .unwrap();
+        let world_bible_events: Vec<_> = events
+            .iter()
+            .filter(|event| {
+                event.event_type == novelforge_core::events::DomainEventType::WorldBibleUpserted
+            })
+            .collect();
+
+        assert_eq!(world_bible_events.len(), 2);
+        assert_eq!(world_bible_events[0].aggregate_version, 1);
+        assert_eq!(world_bible_events[1].aggregate_version, 2);
+        assert_eq!(
+            world_bible_events[1].payload_json["rules"][0]["id"],
+            "rule-2"
+        );
+    }
+
+    #[tokio::test]
+    async fn create_character_records_domain_event() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+        let novel_id = novelforge_core::ids::NovelId::new();
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/novels/{}/characters", novel_id.0))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"name":"林越","aliases":["林少"],"role":"protagonist","traits":["骄傲"],"relationships":[{"target":"林家","kind":"仇敌"}],"arc_stage":"awakening","arc_beats":[],"rule_bindings":[{"rule_id":"rule-1","binding_type":"BoundBy","notes":"受封印规则约束"}],"first_appearance_chapter":1,"status":"active"}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("character request should succeed");
+        assert_eq!(response.status(), StatusCode::CREATED);
+
+        let events = novelforge_store::EventStore::new(pool)
+            .load_all(novel_id)
+            .await
+            .unwrap();
+        let event = events
+            .iter()
+            .find(|event| {
+                event.event_type == novelforge_core::events::DomainEventType::CharacterUpserted
+            })
+            .expect("character upsert should write a domain event");
+
+        assert_eq!(event.aggregate_version, 1);
+        assert_eq!(event.payload_json["name"], "林越");
+        assert_eq!(event.payload_json["relationships"][0]["target"], "林家");
+        assert_eq!(event.payload_json["rule_bindings"][0]["rule_id"], "rule-1");
+    }
+
+    #[tokio::test]
+    async fn create_chapter_records_domain_event() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+        let novel_id = novelforge_core::ids::NovelId::new();
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/novels/{}/chapters", novel_id.0))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"title":"第一章","draft":"林越被家族抛弃。","length_target_min":7000,"length_target_max":10000}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("chapter request should succeed");
+        assert_eq!(response.status(), StatusCode::CREATED);
+
+        let events = novelforge_store::EventStore::new(pool)
+            .load_all(novel_id)
+            .await
+            .unwrap();
+        let event = events
+            .iter()
+            .find(|event| {
+                event.event_type == novelforge_core::events::DomainEventType::ChapterUpserted
+            })
+            .expect("chapter upsert should write a domain event");
+
+        assert_eq!(event.aggregate_version, 1);
+        assert_eq!(event.payload_json["chapter_number"], 1);
+        assert_eq!(event.payload_json["title"], "第一章");
+        assert_eq!(event.payload_json["status"], "draft");
+        assert_eq!(event.payload_json["length_target_min"], 7000);
+    }
+
+    #[tokio::test]
+    async fn update_and_publish_chapter_record_domain_events() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+        let novel_id = novelforge_core::ids::NovelId::new();
+
+        let create_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/novels/{}/chapters", novel_id.0))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(r#"{"title":"第一章","draft":"初稿"}"#))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("chapter request should succeed");
+        assert_eq!(create_response.status(), StatusCode::CREATED);
+        let body = to_bytes(create_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let created: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let chapter_id = created["chapter_id"]
+            .as_str()
+            .expect("chapter_id should exist");
+
+        let update_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/novels/{}/chapters/{chapter_id}", novel_id.0))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(r#"{"content":"林越走出祠堂，风声如刀。"}"#))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("update request should succeed");
+        assert_eq!(update_response.status(), StatusCode::OK);
+
+        let publish_response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/novels/{}/chapters/{chapter_id}/publish",
+                        novel_id.0
+                    ))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("publish request should succeed");
+        assert_eq!(publish_response.status(), StatusCode::OK);
+
+        let events = novelforge_store::EventStore::new(pool)
+            .load_all(novel_id)
+            .await
+            .unwrap();
+        let chapter_events: Vec<_> = events
+            .iter()
+            .filter(|event| {
+                event.event_type == novelforge_core::events::DomainEventType::ChapterUpserted
+            })
+            .collect();
+
+        assert_eq!(chapter_events.len(), 3);
+        assert_eq!(chapter_events[0].aggregate_version, 1);
+        assert_eq!(chapter_events[1].aggregate_version, 2);
+        assert_eq!(chapter_events[1].payload_json["word_count"], 12);
+        assert_eq!(chapter_events[2].aggregate_version, 3);
+        assert_eq!(chapter_events[2].payload_json["status"], "published");
+        assert!(chapter_events[2].payload_json["published_at"]
+            .as_str()
+            .is_some());
+
+        let snapshot_events: Vec<_> = events
+            .iter()
+            .filter(|event| {
+                event.event_type
+                    == novelforge_core::events::DomainEventType::ChapterSnapshotUpserted
+            })
+            .collect();
+
+        assert_eq!(snapshot_events.len(), 2);
+        assert_eq!(snapshot_events[0].aggregate_version, 4);
+        assert_eq!(
+            snapshot_events[0].payload_json["snapshot_type"],
+            "pre_revise"
+        );
+        assert_eq!(snapshot_events[1].aggregate_version, 5);
+        assert_eq!(
+            snapshot_events[1].payload_json["snapshot_type"],
+            "post_revise"
+        );
+    }
+
+    #[tokio::test]
+    async fn produce_next_chapter_plan_route_reports_closed_loop_or_pause() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/novels")
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"title":"Ash Crown","target_reader":"Progression readers","long_term_promise":"A fallen heir rebuilds a flame empire."}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("create novel request should succeed");
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let created: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let novel_id = created["novel_id"].as_str().expect("novel_id should exist");
+
+        let _ = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/novels/{novel_id}/outline"))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"title":"九霄之巅","premise":"前提","ending_anchor":"结局","arcs":[]}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("outline request should succeed");
+
+        let plan_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/novels/{novel_id}/chapters/next-plan"))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(r#"{"human_intervention_required":false}"#))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("plan request should succeed");
+        assert_eq!(plan_response.status(), StatusCode::OK);
+        let body = to_bytes(plan_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let plan: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        assert_eq!(plan["mode"], "series_closed_loop");
+        assert_eq!(plan["stages"][0], "plan");
+        assert_eq!(plan["stages"][4], "publish");
+
+        let paused_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/novels/{novel_id}/chapters/next-plan"))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"human_intervention_required":true,"intervention_point":"pacing_allocation"}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("paused request should succeed");
+        let body = to_bytes(paused_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let paused: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        assert_eq!(paused["stages"], serde_json::json!(["paused_for_human"]));
+        assert_eq!(paused["history"][0]["status"], "waiting");
+        assert_eq!(paused["pending_intervention"]["point"], "pacing_allocation");
+        assert_eq!(paused["pending_intervention"]["label"], "节奏分配");
+        let intervention_id = paused["pending_intervention"]["id"]
+            .as_str()
+            .expect("paused response should include persisted intervention id");
+        assert_eq!(
+            paused["pending_intervention"]["actions"],
+            serde_json::json!(["approve", "modify", "reject"])
+        );
+        let novel_uuid = uuid::Uuid::parse_str(novel_id).unwrap();
+        let interventions = novelforge_store::interventions::list_interventions_for_novel(
+            &pool,
+            novelforge_core::ids::NovelId(novel_uuid),
+        )
+        .await
+        .unwrap();
+        assert_eq!(interventions.len(), 1);
+        assert_eq!(interventions[0].id.to_string(), intervention_id);
+        assert_eq!(interventions[0].point, "pacing_allocation");
+        assert_eq!(interventions[0].status, "pending");
+
+        let list_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!(
+                        "/api/novels/{novel_id}/interventions?status=pending"
+                    ))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("list interventions request should succeed");
+        assert_eq!(list_response.status(), StatusCode::OK);
+        let body = to_bytes(list_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let listed: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        assert_eq!(listed["interventions"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["interventions"][0]["id"], intervention_id);
+        assert_eq!(listed["interventions"][0]["status"], "pending");
+        assert_eq!(
+            listed["interventions"][0]["actions"],
+            serde_json::json!(["approve", "modify", "reject"])
+        );
+
+        let resolved_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/novels/{novel_id}/interventions/{intervention_id}/resolve"
+                    ))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"decision":"modify","decision_note":"第二幕节奏放慢一章"}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("resolve request should succeed");
+        assert_eq!(resolved_response.status(), StatusCode::OK);
+        let body = to_bytes(resolved_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let resolved_json: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        assert_eq!(resolved_json["intervention_id"], intervention_id);
+        assert_eq!(resolved_json["status"], "resolved");
+        assert_eq!(resolved_json["decision"], "modify");
+        assert_eq!(resolved_json["decision_note"], "第二幕节奏放慢一章");
+
+        let resolved = novelforge_store::interventions::list_interventions_for_novel(
+            &pool,
+            novelforge_core::ids::NovelId(novel_uuid),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resolved[0].status, "resolved");
+        assert_eq!(resolved[0].decision.as_deref(), Some("modify"));
+        assert_eq!(
+            resolved[0].decision_note.as_deref(),
+            Some("第二幕节奏放慢一章")
+        );
+
+        let events = novelforge_store::EventStore::new(pool)
+            .load_all(novelforge_core::ids::NovelId(novel_uuid))
+            .await
+            .unwrap();
+        let intervention_events: Vec<_> = events
+            .iter()
+            .filter(|event| {
+                event.event_type == novelforge_core::events::DomainEventType::InterventionUpserted
+            })
+            .collect();
+
+        assert_eq!(intervention_events.len(), 2);
+        assert_eq!(intervention_events[0].payload_json["status"], "pending");
+        assert_eq!(intervention_events[1].payload_json["status"], "resolved");
+        assert_eq!(intervention_events[1].payload_json["decision"], "modify");
+    }
+
+    #[tokio::test]
+    async fn next_plan_pauses_when_cross_entity_validation_finds_dead_required_character() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+        let novel_id = novelforge_core::ids::NovelId::new();
+        let now = "2026-07-01T12:00:00Z";
+        let outline_id = uuid::Uuid::now_v7();
+        let arc_id = uuid::Uuid::now_v7();
+        let rule_id = uuid::Uuid::now_v7();
+        let dead_character_id = uuid::Uuid::now_v7();
+
+        novelforge_store::master_outline::insert_master_outline_tree_with_event(
+            &pool,
+            &novelforge_store::master_outline::MasterOutlineRow {
+                id: outline_id,
+                novel_id,
+                branch_id: None,
+                version: 1,
+                title: "九霄之巅".to_owned(),
+                premise: "前提".to_owned(),
+                ending_anchor: "结局".to_owned(),
+                status: "Active".to_owned(),
+                created_at: now.to_owned(),
+                updated_at: now.to_owned(),
+            },
+            &[(
+                novelforge_store::master_outline::ArcRow {
+                    id: arc_id,
+                    outline_id,
+                    arc_index: 1,
+                    title: "深渊觉醒".to_owned(),
+                    summary: "传承卷".to_owned(),
+                    chapter_range_start: Some(1),
+                    chapter_range_end: Some(10),
+                    status: "Locked".to_owned(),
+                    created_at: now.to_owned(),
+                    updated_at: now.to_owned(),
+                },
+                vec![novelforge_store::master_outline::MasterBeatRow {
+                    id: uuid::Uuid::now_v7(),
+                    arc_id,
+                    beat_type: "Setup".to_owned(),
+                    chapter_slot: Some(1),
+                    anchored: true,
+                    intensity: 0.4,
+                    summary: "主角接受传承".to_owned(),
+                    constraints_json: serde_json::json!([
+                        {
+                            "kind": format!("WorldRule({rule_id})"),
+                            "description": "传承必须有护法者见证",
+                            "params": {
+                                "requires_characters": [
+                                    {
+                                        "character_id": dead_character_id.to_string(),
+                                        "role_description": "护法者",
+                                        "must_be_alive": true
+                                    }
+                                ]
+                            }
+                        }
+                    ])
+                    .to_string(),
+                    foreshadowing_json: "[]".to_owned(),
+                    character_refs_json: "[]".to_owned(),
+                    plotlines_json: "[]".to_owned(),
+                    dependencies_json: "[]".to_owned(),
+                    sort_order: 0,
+                    created_at: now.to_owned(),
+                    updated_at: now.to_owned(),
+                }],
+            )],
+        )
+        .await
+        .unwrap();
+        novelforge_store::characters::upsert_character_with_event(
+            &pool,
+            &novelforge_store::characters::CharacterRow {
+                id: dead_character_id,
+                novel_id,
+                name: "苏长老".to_owned(),
+                aliases_json: "[]".to_owned(),
+                role: "mentor".to_owned(),
+                traits_json: "[]".to_owned(),
+                relationships_json: "[]".to_owned(),
+                arc_stage: "past".to_owned(),
+                arc_beats_json: "[]".to_owned(),
+                rule_bindings_json: "[]".to_owned(),
+                first_appearance_chapter: Some(1),
+                status: "dead".to_owned(),
+                died_in_chapter: Some(25),
+                updated_at: now.to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/novels/{}/chapters/next-plan", novel_id.0))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(r#"{"human_intervention_required":false}"#))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("plan request should succeed");
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let plan: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        assert_eq!(plan["stages"], serde_json::json!(["paused_for_human"]));
+        assert_eq!(plan["pending_intervention"]["point"], "outline_expansion");
+        assert!(plan["pending_intervention"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("苏长老"));
+        assert!(plan["pending_intervention"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("传承必须有护法者见证"));
+    }
+
+    #[tokio::test]
+    async fn list_interventions_includes_unresolved_deviation_reviews() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+        let novel_id = novelforge_core::ids::NovelId::new();
+        let chapter_id = novelforge_core::ids::ChapterId::new();
+        novelforge_store::chapters::upsert_chapter(
+            &pool,
+            &novelforge_store::chapters::ChapterRow {
+                chapter_id,
+                novel_id,
+                chapter_index: 1,
+                title: "第一章".to_owned(),
+                status: "published".to_owned(),
+                plan_json: None,
+                body_json: None,
+                final_verdict: None,
+                draft: None,
+                content: Some("正文".to_owned()),
+                annotations_json: "[]".to_owned(),
+                word_count: 2,
+                length_target_min: None,
+                length_target_max: None,
+                published_at: None,
+            },
+        )
+        .await
+        .unwrap();
+        let outline = novelforge_store::master_outline::MasterOutlineRow {
+            id: uuid::Uuid::now_v7(),
+            novel_id,
+            branch_id: None,
+            version: 1,
+            title: "总纲".to_owned(),
+            premise: "前提".to_owned(),
+            ending_anchor: "结局".to_owned(),
+            status: "Active".to_owned(),
+            created_at: "2026-07-01T00:00:00Z".to_owned(),
+            updated_at: "2026-07-01T00:00:00Z".to_owned(),
+        };
+        novelforge_store::master_outline::insert_master_outline(&pool, &outline)
+            .await
+            .unwrap();
+        let arc = novelforge_store::master_outline::ArcRow {
+            id: uuid::Uuid::now_v7(),
+            outline_id: outline.id,
+            arc_index: 1,
+            title: "第一卷".to_owned(),
+            summary: "概要".to_owned(),
+            chapter_range_start: Some(1),
+            chapter_range_end: Some(10),
+            status: "Draft".to_owned(),
+            created_at: "2026-07-01T00:00:00Z".to_owned(),
+            updated_at: "2026-07-01T00:00:00Z".to_owned(),
+        };
+        novelforge_store::master_outline::insert_arc(&pool, &arc)
+            .await
+            .unwrap();
+        let beat = novelforge_store::master_outline::MasterBeatRow {
+            id: uuid::Uuid::now_v7(),
+            arc_id: arc.id,
+            beat_type: "Setup".to_owned(),
+            chapter_slot: Some(1),
+            anchored: true,
+            intensity: 0.3,
+            summary: "觉醒".to_owned(),
+            constraints_json: "[]".to_owned(),
+            foreshadowing_json: "[]".to_owned(),
+            character_refs_json: "[]".to_owned(),
+            plotlines_json: "[]".to_owned(),
+            dependencies_json: "[]".to_owned(),
+            sort_order: 0,
+            created_at: "2026-07-01T00:00:00Z".to_owned(),
+            updated_at: "2026-07-01T00:00:00Z".to_owned(),
+        };
+        novelforge_store::master_outline::insert_master_beat(&pool, &beat)
+            .await
+            .unwrap();
+        let deviation_id = uuid::Uuid::now_v7();
+        novelforge_store::plotlines::insert_deviation_log(
+            &pool,
+            &novelforge_store::plotlines::DeviationLogRow {
+                id: deviation_id,
+                chapter_id,
+                beat_id: beat.id,
+                severity: "Major".to_owned(),
+                category: "BeatMissed".to_owned(),
+                description: "未兑现觉醒 Beat".to_owned(),
+                resolution: "None".to_owned(),
+                resolved_at: None,
+                created_at: "2026-07-01T00:01:00Z".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!(
+                        "/api/novels/{}/interventions?status=pending",
+                        novel_id.0
+                    ))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("list interventions request should succeed");
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let listed: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let interventions = listed["interventions"].as_array().unwrap();
+        assert_eq!(interventions.len(), 1);
+        assert_eq!(interventions[0]["point"], "deviation_review");
+        assert_eq!(interventions[0]["label"], "反向校验偏差");
+        assert_eq!(interventions[0]["status"], "pending");
+        assert_eq!(
+            interventions[0]["actions"],
+            serde_json::json!(["revise_chapter", "update_outline", "ignore"])
+        );
+        let intervention_id = interventions[0]["id"]
+            .as_str()
+            .expect("deviation intervention should have id");
+        assert_eq!(intervention_id, format!("deviation:{deviation_id}"));
+        assert!(interventions[0]["description"]
+            .as_str()
+            .is_some_and(|description| description.contains("未兑现觉醒 Beat")));
+
+        let resolved_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/novels/{}/interventions/{intervention_id}/resolve",
+                        novel_id.0
+                    ))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(r#"{"decision":"ignore"}"#))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("resolve deviation request should succeed");
+        assert_eq!(resolved_response.status(), StatusCode::OK);
+        let body = to_bytes(resolved_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let resolved: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        assert_eq!(resolved["intervention_id"], intervention_id);
+        assert_eq!(resolved["status"], "resolved");
+        assert_eq!(resolved["decision"], "ignore");
+
+        let deviations =
+            novelforge_store::plotlines::list_deviations_for_chapter(&pool, chapter_id)
+                .await
+                .unwrap();
+        assert_eq!(deviations[0].resolution, "UserOverridden");
+        assert!(deviations[0].resolved_at.is_some());
+
+        let events = novelforge_store::EventStore::new(pool.clone())
+            .load_all(novel_id)
+            .await
+            .unwrap();
+        let deviation_events: Vec<_> = events
+            .iter()
+            .filter(|event| {
+                event.event_type == novelforge_core::events::DomainEventType::DeviationLogUpserted
+            })
+            .collect();
+        assert_eq!(deviation_events.len(), 1);
+        assert_eq!(
+            deviation_events[0].payload_json["resolution"],
+            "UserOverridden"
+        );
+
+        let pending_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!(
+                        "/api/novels/{}/interventions?status=pending",
+                        novel_id.0
+                    ))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("list interventions request should succeed");
+        let body = to_bytes(pending_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let pending: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        assert!(pending["interventions"].as_array().unwrap().is_empty());
+
+        let revise_deviation_id = uuid::Uuid::now_v7();
+        novelforge_store::plotlines::insert_deviation_log(
+            &pool,
+            &novelforge_store::plotlines::DeviationLogRow {
+                id: revise_deviation_id,
+                chapter_id,
+                beat_id: beat.id,
+                severity: "Major".to_owned(),
+                category: "BeatMissed".to_owned(),
+                description: "需要按总纲重写觉醒段落".to_owned(),
+                resolution: "None".to_owned(),
+                resolved_at: None,
+                created_at: "2026-07-01T00:02:00Z".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        let revise_intervention_id = format!("deviation:{revise_deviation_id}");
+
+        let revise_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/novels/{}/interventions/{revise_intervention_id}/resolve",
+                        novel_id.0
+                    ))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"decision":"revise_chapter","decision_note":"{\"chapter_revision_instruction\":\"重写本章后半段，让主角进入秘境并拿到传承线索。\"}"}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("resolve revise deviation request should succeed");
+        assert_eq!(revise_response.status(), StatusCode::OK);
+
+        let revised_deviations =
+            novelforge_store::plotlines::list_deviations_for_chapter(&pool, chapter_id)
+                .await
+                .unwrap();
+        let revised = revised_deviations
+            .iter()
+            .find(|deviation| deviation.id == revise_deviation_id)
+            .unwrap();
+        assert_eq!(revised.resolution, "ChapterRevised");
+        assert!(revised.resolved_at.is_some());
+
+        let repair_job_payload: String = sqlx::query_scalar(
+            "SELECT payload_json FROM job_queue WHERE job_kind = 'revision_repair' ORDER BY rowid DESC LIMIT 1",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let repair_job: Value =
+            serde_json::from_str(&repair_job_payload).expect("payload should be JSON");
+        assert_eq!(repair_job["deviation_id"], revise_deviation_id.to_string());
+        assert_eq!(repair_job["chapter_id"], chapter_id.0.to_string());
+        assert_eq!(
+            repair_job["instruction"],
+            "重写本章后半段，让主角进入秘境并拿到传承线索。"
+        );
+
+        let outline_deviation_id = uuid::Uuid::now_v7();
+        novelforge_store::plotlines::insert_deviation_log(
+            &pool,
+            &novelforge_store::plotlines::DeviationLogRow {
+                id: outline_deviation_id,
+                chapter_id,
+                beat_id: beat.id,
+                severity: "Moderate".to_owned(),
+                category: "ToneShift".to_owned(),
+                description: "实际走向更适合更新总纲".to_owned(),
+                resolution: "None".to_owned(),
+                resolved_at: None,
+                created_at: "2026-07-01T00:03:00Z".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        let outline_intervention_id = format!("deviation:{outline_deviation_id}");
+
+        let outline_response = app.clone().oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/novels/{}/interventions/{outline_intervention_id}/resolve",
+                        novel_id.0
+                    ))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"decision":"update_outline","decision_note":"{\"outline_update_note\":\"把宗门试炼延后到第 8 章，并补一个过渡 Beat。\",\"target_node\":\"总纲标题\",\"merge_strategy\":\"总纲：试炼延后线\",\"dependency_impact\":\"影响第一卷节奏\"}"}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("resolve outline deviation request should succeed");
+        assert_eq!(outline_response.status(), StatusCode::OK);
+
+        let outline_deviations =
+            novelforge_store::plotlines::list_deviations_for_chapter(&pool, chapter_id)
+                .await
+                .unwrap();
+        let outline_updated = outline_deviations
+            .iter()
+            .find(|deviation| deviation.id == outline_deviation_id)
+            .unwrap();
+        assert_eq!(outline_updated.resolution, "OutlineUpdated");
+        assert!(outline_updated.resolved_at.is_some());
+
+        let updated_outline =
+            novelforge_store::master_outline::load_active_master_outline(&pool, novel_id)
+                .await
+                .unwrap()
+                .expect("active outline should exist");
+        assert_eq!(updated_outline.title, "总纲：试炼延后线");
+        assert_eq!(updated_outline.version, outline.version + 1);
+
+        let snapshots = novelforge_store::master_outline::list_master_outline_snapshots(
+            &pool,
+            updated_outline.id,
+        )
+        .await
+        .unwrap();
+        let outline_snapshot = snapshots
+            .iter()
+            .find(|snapshot| snapshot.triggered_by_chapter == Some(chapter_id))
+            .expect("outline update should create a chapter-triggered snapshot");
+        assert_eq!(outline_snapshot.snapshot_type, "auto_post_chapter");
+        let snapshot_json: Value = serde_json::from_str(&outline_snapshot.outline_json)
+            .expect("snapshot should contain JSON");
+        assert_eq!(
+            snapshot_json["outline"]["id"],
+            updated_outline.id.to_string()
+        );
+        assert_eq!(
+            snapshot_json["deviation"]["id"],
+            outline_deviation_id.to_string()
+        );
+        assert_eq!(
+            snapshot_json["deviation"]["description"],
+            "实际走向更适合更新总纲"
+        );
+        assert_eq!(
+            snapshot_json["outline_update_note"],
+            "把宗门试炼延后到第 8 章，并补一个过渡 Beat。"
+        );
+        assert_eq!(snapshot_json["outline_update"]["target_node"], "总纲标题");
+        assert_eq!(
+            snapshot_json["outline_update"]["merge_strategy"],
+            "总纲：试炼延后线"
+        );
+        assert_eq!(
+            snapshot_json["outline_update"]["dependency_impact"],
+            "影响第一卷节奏"
+        );
+        let events = novelforge_store::EventStore::new(pool.clone())
+            .load_all(novel_id)
+            .await
+            .unwrap();
+        let snapshot_event = events
+            .iter()
+            .find(|event| {
+                event.event_type
+                    == novelforge_core::events::DomainEventType::MasterOutlineSnapshotUpserted
+            })
+            .expect("outline update should write a snapshot domain event");
+        assert_eq!(
+            snapshot_event.payload_json["snapshot_type"],
+            "auto_post_chapter"
+        );
+        assert_eq!(
+            snapshot_event.payload_json["triggered_by_chapter"],
+            chapter_id.0.to_string()
+        );
+        assert_eq!(
+            snapshot_event.payload_json["outline"]["deviation"]["id"],
+            outline_deviation_id.to_string()
+        );
+
+        let arc_update_deviation_id = uuid::Uuid::now_v7();
+        novelforge_store::plotlines::insert_deviation_log(
+            &pool,
+            &novelforge_store::plotlines::DeviationLogRow {
+                id: arc_update_deviation_id,
+                chapter_id,
+                beat_id: beat.id,
+                severity: "Moderate".to_owned(),
+                category: "BeatMissed".to_owned(),
+                description: "第一卷需要跟随实际走向改名".to_owned(),
+                resolution: "None".to_owned(),
+                resolved_at: None,
+                created_at: "2026-07-01T00:04:00Z".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        let arc_update_intervention_id = format!("deviation:{arc_update_deviation_id}");
+        let arc_update_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/novels/{}/interventions/{arc_update_intervention_id}/resolve",
+                        novel_id.0
+                    ))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"decision":"update_outline","decision_note":"{\"outline_update_note\":\"第一卷名称改为试炼延后线。\",\"target_node\":\"Arc 1\",\"merge_strategy\":\"第一卷：试炼延后\",\"dependency_impact\":\"保持原 Beat 顺序\"}"}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("resolve arc outline deviation request should succeed");
+        assert_eq!(arc_update_response.status(), StatusCode::OK);
+
+        let arc_updated_outline =
+            novelforge_store::master_outline::load_active_master_outline(&pool, novel_id)
+                .await
+                .unwrap()
+                .expect("active outline should exist");
+        assert_eq!(arc_updated_outline.title, "总纲：试炼延后线");
+        assert_eq!(arc_updated_outline.version, outline.version + 2);
+        let arc_updated_arcs =
+            novelforge_store::master_outline::list_arcs(&pool, arc_updated_outline.id)
+                .await
+                .unwrap();
+        assert_eq!(arc_updated_arcs[0].title, "第一卷：试炼延后");
+
+        let beat_update_deviation_id = uuid::Uuid::now_v7();
+        novelforge_store::plotlines::insert_deviation_log(
+            &pool,
+            &novelforge_store::plotlines::DeviationLogRow {
+                id: beat_update_deviation_id,
+                chapter_id,
+                beat_id: beat.id,
+                severity: "Moderate".to_owned(),
+                category: "BeatMissed".to_owned(),
+                description: "第一卷第一个 Beat 需要改成主动复仇".to_owned(),
+                resolution: "None".to_owned(),
+                resolved_at: None,
+                created_at: "2026-07-01T00:05:00Z".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        let beat_update_intervention_id = format!("deviation:{beat_update_deviation_id}");
+        let beat_update_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/novels/{}/interventions/{beat_update_intervention_id}/resolve",
+                        novel_id.0
+                    ))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"decision":"update_outline","decision_note":"{\"outline_update_note\":\"把第一卷第一个 Beat 改为主动复仇。\",\"target_node\":\"Arc 1 / Beat 1\",\"merge_strategy\":\"主动复仇开端\",\"dependency_impact\":\"不移动章节位\"}"}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("resolve beat outline deviation request should succeed");
+        assert_eq!(beat_update_response.status(), StatusCode::OK);
+
+        let beat_updated_outline =
+            novelforge_store::master_outline::load_active_master_outline(&pool, novel_id)
+                .await
+                .unwrap()
+                .expect("active outline should exist");
+        assert_eq!(beat_updated_outline.title, "总纲：试炼延后线");
+        assert_eq!(beat_updated_outline.version, outline.version + 3);
+        let beat_updated_arcs =
+            novelforge_store::master_outline::list_arcs(&pool, beat_updated_outline.id)
+                .await
+                .unwrap();
+        assert_eq!(beat_updated_arcs[0].title, "第一卷：试炼延后");
+        let beat_updated_beats =
+            novelforge_store::master_outline::list_master_beats(&pool, beat_updated_arcs[0].id)
+                .await
+                .unwrap();
+        assert_eq!(beat_updated_beats[0].summary, "主动复仇开端");
+
+        let beat_type_deviation_id = uuid::Uuid::now_v7();
+        novelforge_store::plotlines::insert_deviation_log(
+            &pool,
+            &novelforge_store::plotlines::DeviationLogRow {
+                id: beat_type_deviation_id,
+                chapter_id,
+                beat_id: beat.id,
+                severity: "Moderate".to_owned(),
+                category: "BeatMissed".to_owned(),
+                description: "第一卷第一个 Beat 类型需要改为反转".to_owned(),
+                resolution: "None".to_owned(),
+                resolved_at: None,
+                created_at: "2026-07-01T00:06:00Z".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        let beat_type_intervention_id = format!("deviation:{beat_type_deviation_id}");
+        let beat_type_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/novels/{}/interventions/{beat_type_intervention_id}/resolve",
+                        novel_id.0
+                    ))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"decision":"update_outline","decision_note":"{\"outline_update_note\":\"把第一卷第一个 Beat 类型改为 Twist。\",\"target_node\":\"Arc 1 / Beat 1 / type\",\"merge_strategy\":\"Twist\",\"dependency_impact\":\"保持 Beat 摘要\"}"}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("resolve beat type outline deviation request should succeed");
+        assert_eq!(beat_type_response.status(), StatusCode::OK);
+
+        let beat_type_outline =
+            novelforge_store::master_outline::load_active_master_outline(&pool, novel_id)
+                .await
+                .unwrap()
+                .expect("active outline should exist");
+        assert_eq!(beat_type_outline.version, outline.version + 4);
+        let beat_type_arcs =
+            novelforge_store::master_outline::list_arcs(&pool, beat_type_outline.id)
+                .await
+                .unwrap();
+        let beat_type_beats =
+            novelforge_store::master_outline::list_master_beats(&pool, beat_type_arcs[0].id)
+                .await
+                .unwrap();
+        assert_eq!(beat_type_beats[0].summary, "主动复仇开端");
+        assert_eq!(beat_type_beats[0].beat_type, "Twist");
+        assert_eq!(beat_type_beats[0].chapter_slot, Some(1));
+
+        let beat_slot_deviation_id = uuid::Uuid::now_v7();
+        novelforge_store::plotlines::insert_deviation_log(
+            &pool,
+            &novelforge_store::plotlines::DeviationLogRow {
+                id: beat_slot_deviation_id,
+                chapter_id,
+                beat_id: beat.id,
+                severity: "Moderate".to_owned(),
+                category: "BeatMissed".to_owned(),
+                description: "第一卷第一个 Beat 需要移动到第 2 章".to_owned(),
+                resolution: "None".to_owned(),
+                resolved_at: None,
+                created_at: "2026-07-01T00:07:00Z".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        let beat_slot_intervention_id = format!("deviation:{beat_slot_deviation_id}");
+        let beat_slot_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/novels/{}/interventions/{beat_slot_intervention_id}/resolve",
+                        novel_id.0
+                    ))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"decision":"update_outline","decision_note":"{\"outline_update_note\":\"把第一卷第一个 Beat 移到第 2 章。\",\"target_node\":\"Arc 1 / Beat 1 / chapter_slot\",\"merge_strategy\":\"2\",\"dependency_impact\":\"影响第一卷节奏\"}"}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("resolve beat slot outline deviation request should succeed");
+        assert_eq!(beat_slot_response.status(), StatusCode::OK);
+
+        let beat_slot_outline =
+            novelforge_store::master_outline::load_active_master_outline(&pool, novel_id)
+                .await
+                .unwrap()
+                .expect("active outline should exist");
+        assert_eq!(beat_slot_outline.version, outline.version + 5);
+        let beat_slot_arcs =
+            novelforge_store::master_outline::list_arcs(&pool, beat_slot_outline.id)
+                .await
+                .unwrap();
+        let beat_slot_beats =
+            novelforge_store::master_outline::list_master_beats(&pool, beat_slot_arcs[0].id)
+                .await
+                .unwrap();
+        assert_eq!(beat_slot_beats[0].summary, "主动复仇开端");
+        assert_eq!(beat_slot_beats[0].beat_type, "Twist");
+        assert_eq!(beat_slot_beats[0].chapter_slot, Some(2));
+
+        let beat_constraints_deviation_id = uuid::Uuid::now_v7();
+        novelforge_store::plotlines::insert_deviation_log(
+            &pool,
+            &novelforge_store::plotlines::DeviationLogRow {
+                id: beat_constraints_deviation_id,
+                chapter_id,
+                beat_id: beat.id,
+                severity: "Moderate".to_owned(),
+                category: "ConstraintViolated".to_owned(),
+                description: "第一卷第一个 Beat 需要改约束".to_owned(),
+                resolution: "None".to_owned(),
+                resolved_at: None,
+                created_at: "2026-07-01T00:08:00Z".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        let beat_constraints_intervention_id = format!("deviation:{beat_constraints_deviation_id}");
+        let beat_constraints_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/novels/{}/interventions/{beat_constraints_intervention_id}/resolve",
+                        novel_id.0
+                    ))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"decision":"update_outline","decision_note":"{\"outline_update_note\":\"把第一卷第一个 Beat 约束改为主动出击。\",\"target_node\":\"Arc 1 / Beat 1 / constraints\",\"merge_strategy\":\"[{\\\"kind\\\":\\\"MustHappen\\\",\\\"description\\\":\\\"主角主动复仇\\\"}]\",\"dependency_impact\":\"保持章节位\"}"}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("resolve beat constraints outline deviation request should succeed");
+        assert_eq!(beat_constraints_response.status(), StatusCode::OK);
+
+        let beat_constraints_outline =
+            novelforge_store::master_outline::load_active_master_outline(&pool, novel_id)
+                .await
+                .unwrap()
+                .expect("active outline should exist");
+        assert_eq!(beat_constraints_outline.version, outline.version + 6);
+        let beat_constraints_arcs =
+            novelforge_store::master_outline::list_arcs(&pool, beat_constraints_outline.id)
+                .await
+                .unwrap();
+        let beat_constraints_beats =
+            novelforge_store::master_outline::list_master_beats(&pool, beat_constraints_arcs[0].id)
+                .await
+                .unwrap();
+        assert_eq!(beat_constraints_beats[0].summary, "主动复仇开端");
+        assert_eq!(beat_constraints_beats[0].beat_type, "Twist");
+        assert_eq!(beat_constraints_beats[0].chapter_slot, Some(2));
+        assert_eq!(
+            beat_constraints_beats[0].constraints_json,
+            r#"[{"kind":"MustHappen","description":"主角主动复仇"}]"#
+        );
+
+        let beat_foreshadowing_deviation_id = uuid::Uuid::now_v7();
+        novelforge_store::plotlines::insert_deviation_log(
+            &pool,
+            &novelforge_store::plotlines::DeviationLogRow {
+                id: beat_foreshadowing_deviation_id,
+                chapter_id,
+                beat_id: beat.id,
+                severity: "Moderate".to_owned(),
+                category: "ForeshadowMissing".to_owned(),
+                description: "第一卷第一个 Beat 需要改伏笔".to_owned(),
+                resolution: "None".to_owned(),
+                resolved_at: None,
+                created_at: "2026-07-01T00:09:00Z".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        let beat_foreshadowing_intervention_id =
+            format!("deviation:{beat_foreshadowing_deviation_id}");
+        let beat_foreshadowing_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/novels/{}/interventions/{beat_foreshadowing_intervention_id}/resolve",
+                        novel_id.0
+                    ))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"decision":"update_outline","decision_note":"{\"outline_update_note\":\"把第一卷第一个 Beat 伏笔改为黑剑认主。\",\"target_node\":\"Arc 1 / Beat 1 / foreshadowing\",\"merge_strategy\":\"[{\\\"kind\\\":\\\"Payoff\\\",\\\"description\\\":\\\"黑剑认主\\\"}]\",\"dependency_impact\":\"关联复仇线\"}"}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("resolve beat foreshadowing outline deviation request should succeed");
+        assert_eq!(beat_foreshadowing_response.status(), StatusCode::OK);
+
+        let beat_character_refs_deviation_id = uuid::Uuid::now_v7();
+        novelforge_store::plotlines::insert_deviation_log(
+            &pool,
+            &novelforge_store::plotlines::DeviationLogRow {
+                id: beat_character_refs_deviation_id,
+                chapter_id,
+                beat_id: beat.id,
+                severity: "Moderate".to_owned(),
+                category: "CharacterMismatch".to_owned(),
+                description: "第一卷第一个 Beat 人物引用需要改为反派".to_owned(),
+                resolution: "None".to_owned(),
+                resolved_at: None,
+                created_at: "2026-07-01T00:10:00Z".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        let beat_character_refs_intervention_id =
+            format!("deviation:{beat_character_refs_deviation_id}");
+        let beat_character_refs_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/novels/{}/interventions/{beat_character_refs_intervention_id}/resolve",
+                        novel_id.0
+                    ))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"decision":"update_outline","decision_note":"{\"outline_update_note\":\"把第一卷第一个 Beat 人物引用改为反派。\",\"target_node\":\"Arc 1 / Beat 1 / character_refs\",\"merge_strategy\":\"[{\\\"ByRole\\\":\\\"antagonist\\\"}]\",\"dependency_impact\":\"影响人物出场\"}"}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("resolve beat character refs outline deviation request should succeed");
+        assert_eq!(beat_character_refs_response.status(), StatusCode::OK);
+
+        let beat_plotlines_deviation_id = uuid::Uuid::now_v7();
+        novelforge_store::plotlines::insert_deviation_log(
+            &pool,
+            &novelforge_store::plotlines::DeviationLogRow {
+                id: beat_plotlines_deviation_id,
+                chapter_id,
+                beat_id: beat.id,
+                severity: "Moderate".to_owned(),
+                category: "PlotlineDrift".to_owned(),
+                description: "第一卷第一个 Beat 主线绑定需要改为复仇线".to_owned(),
+                resolution: "None".to_owned(),
+                resolved_at: None,
+                created_at: "2026-07-01T00:11:00Z".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        let beat_plotlines_intervention_id = format!("deviation:{beat_plotlines_deviation_id}");
+        let beat_plotlines_response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/novels/{}/interventions/{beat_plotlines_intervention_id}/resolve",
+                        novel_id.0
+                    ))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"decision":"update_outline","decision_note":"{\"outline_update_note\":\"把第一卷第一个 Beat 主线绑定改为复仇线。\",\"target_node\":\"Arc 1 / Beat 1 / plotlines\",\"merge_strategy\":\"[\\\"revenge\\\"]\",\"dependency_impact\":\"影响主线调度\"}"}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("resolve beat plotlines outline deviation request should succeed");
+        assert_eq!(beat_plotlines_response.status(), StatusCode::OK);
+
+        let beat_plotlines_outline =
+            novelforge_store::master_outline::load_active_master_outline(&pool, novel_id)
+                .await
+                .unwrap()
+                .expect("active outline should exist");
+        assert_eq!(beat_plotlines_outline.version, outline.version + 9);
+        let beat_plotlines_arcs =
+            novelforge_store::master_outline::list_arcs(&pool, beat_plotlines_outline.id)
+                .await
+                .unwrap();
+        let beat_plotlines_beats =
+            novelforge_store::master_outline::list_master_beats(&pool, beat_plotlines_arcs[0].id)
+                .await
+                .unwrap();
+        assert_eq!(beat_plotlines_beats[0].summary, "主动复仇开端");
+        assert_eq!(beat_plotlines_beats[0].beat_type, "Twist");
+        assert_eq!(beat_plotlines_beats[0].chapter_slot, Some(2));
+        assert_eq!(
+            beat_plotlines_beats[0].constraints_json,
+            r#"[{"kind":"MustHappen","description":"主角主动复仇"}]"#
+        );
+        assert_eq!(
+            beat_plotlines_beats[0].foreshadowing_json,
+            r#"[{"kind":"Payoff","description":"黑剑认主"}]"#
+        );
+        assert_eq!(
+            beat_plotlines_beats[0].character_refs_json,
+            r#"[{"ByRole":"antagonist"}]"#
+        );
+        assert_eq!(beat_plotlines_beats[0].plotlines_json, r#"["revenge"]"#);
+    }
+
+    #[tokio::test]
+    async fn update_outline_deviation_can_update_arc_fields() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+        let novel_id = novelforge_core::ids::NovelId(uuid::Uuid::now_v7());
+        let chapter_id = novelforge_core::ids::ChapterId(uuid::Uuid::now_v7());
+        novelforge_store::chapters::upsert_chapter(
+            &pool,
+            &novelforge_store::chapters::ChapterRow {
+                chapter_id,
+                novel_id,
+                chapter_index: 1,
+                title: "第一章".to_owned(),
+                status: "published".to_owned(),
+                plan_json: None,
+                body_json: None,
+                final_verdict: None,
+                draft: Some("草稿".to_owned()),
+                content: Some("正文".to_owned()),
+                annotations_json: "[]".to_owned(),
+                word_count: 2,
+                length_target_min: None,
+                length_target_max: None,
+                published_at: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let outline = novelforge_store::master_outline::MasterOutlineRow {
+            id: uuid::Uuid::now_v7(),
+            novel_id,
+            branch_id: None,
+            version: 1,
+            title: "总纲".to_owned(),
+            premise: "旧前提".to_owned(),
+            ending_anchor: "旧结局".to_owned(),
+            status: "Active".to_owned(),
+            created_at: "2026-07-01T00:00:00Z".to_owned(),
+            updated_at: "2026-07-01T00:00:00Z".to_owned(),
+        };
+        let arc = novelforge_store::master_outline::ArcRow {
+            id: uuid::Uuid::now_v7(),
+            outline_id: outline.id,
+            arc_index: 1,
+            title: "第一卷".to_owned(),
+            summary: "旧摘要".to_owned(),
+            chapter_range_start: Some(1),
+            chapter_range_end: Some(10),
+            status: "Draft".to_owned(),
+            created_at: "2026-07-01T00:00:00Z".to_owned(),
+            updated_at: "2026-07-01T00:00:00Z".to_owned(),
+        };
+        let beat = novelforge_store::master_outline::MasterBeatRow {
+            id: uuid::Uuid::now_v7(),
+            arc_id: arc.id,
+            beat_type: "Setup".to_owned(),
+            chapter_slot: Some(1),
+            anchored: true,
+            intensity: 0.3,
+            summary: "旧 Beat".to_owned(),
+            constraints_json: "[]".to_owned(),
+            foreshadowing_json: "[]".to_owned(),
+            character_refs_json: "[]".to_owned(),
+            plotlines_json: "[]".to_owned(),
+            dependencies_json: "[]".to_owned(),
+            sort_order: 0,
+            created_at: "2026-07-01T00:00:00Z".to_owned(),
+            updated_at: "2026-07-01T00:00:00Z".to_owned(),
+        };
+        novelforge_store::master_outline::insert_master_outline_tree_with_event(
+            &pool,
+            &outline,
+            &[(arc.clone(), vec![beat.clone()])],
+        )
+        .await
+        .unwrap();
+
+        for (offset, target_node, merge_strategy) in [
+            (1, "Arc 1 / summary", "新摘要"),
+            (2, "Arc 1 / chapter_range_start", "3"),
+            (3, "Arc 1 / chapter_range_end", "12"),
+            (4, "Arc 1 / status", "Locked"),
+        ] {
+            let deviation_id = uuid::Uuid::now_v7();
+            novelforge_store::plotlines::insert_deviation_log(
+                &pool,
+                &novelforge_store::plotlines::DeviationLogRow {
+                    id: deviation_id,
+                    chapter_id,
+                    beat_id: beat.id,
+                    severity: "Moderate".to_owned(),
+                    category: "BeatMissed".to_owned(),
+                    description: format!("更新 {target_node}"),
+                    resolution: "None".to_owned(),
+                    resolved_at: None,
+                    created_at: format!("2026-07-01T00:0{offset}:00Z"),
+                },
+            )
+            .await
+            .unwrap();
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!(
+                            "/api/novels/{}/interventions/deviation:{deviation_id}/resolve",
+                            novel_id.0
+                        ))
+                        .header("content-type", "application/json")
+                        .header("x-novelforge-session", "local-dev-token")
+                        .body(Body::from(format!(
+                            r#"{{"decision":"update_outline","decision_note":"{{\"outline_update_note\":\"更新 Arc 字段。\",\"target_node\":\"{target_node}\",\"merge_strategy\":\"{merge_strategy}\",\"dependency_impact\":\"保持 Beat\"}}"}}"#
+                        )))
+                        .expect("request should build"),
+                )
+                .await
+                .expect("resolve arc field update should succeed");
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+
+        let updated_outline =
+            novelforge_store::master_outline::load_active_master_outline(&pool, novel_id)
+                .await
+                .unwrap()
+                .expect("active outline should exist");
+        assert_eq!(updated_outline.version, outline.version + 4);
+        let updated_arcs = novelforge_store::master_outline::list_arcs(&pool, updated_outline.id)
+            .await
+            .unwrap();
+        assert_eq!(updated_arcs[0].title, "第一卷");
+        assert_eq!(updated_arcs[0].summary, "新摘要");
+        assert_eq!(updated_arcs[0].chapter_range_start, Some(3));
+        assert_eq!(updated_arcs[0].chapter_range_end, Some(12));
+        assert_eq!(updated_arcs[0].status, "Locked");
+    }
+
+    #[tokio::test]
+    async fn update_outline_deviation_can_update_nested_beat_json_field() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+        let novel_id = novelforge_core::ids::NovelId(uuid::Uuid::now_v7());
+        let chapter_id = novelforge_core::ids::ChapterId(uuid::Uuid::now_v7());
+        novelforge_store::chapters::upsert_chapter(
+            &pool,
+            &novelforge_store::chapters::ChapterRow {
+                chapter_id,
+                novel_id,
+                chapter_index: 1,
+                title: "第一章".to_owned(),
+                status: "published".to_owned(),
+                plan_json: None,
+                body_json: None,
+                final_verdict: None,
+                draft: Some("草稿".to_owned()),
+                content: Some("正文".to_owned()),
+                annotations_json: "[]".to_owned(),
+                word_count: 2,
+                length_target_min: None,
+                length_target_max: None,
+                published_at: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let outline = novelforge_store::master_outline::MasterOutlineRow {
+            id: uuid::Uuid::now_v7(),
+            novel_id,
+            branch_id: None,
+            version: 1,
+            title: "总纲".to_owned(),
+            premise: "旧前提".to_owned(),
+            ending_anchor: "旧结局".to_owned(),
+            status: "Active".to_owned(),
+            created_at: "2026-07-01T00:00:00Z".to_owned(),
+            updated_at: "2026-07-01T00:00:00Z".to_owned(),
+        };
+        let arc = novelforge_store::master_outline::ArcRow {
+            id: uuid::Uuid::now_v7(),
+            outline_id: outline.id,
+            arc_index: 1,
+            title: "第一卷".to_owned(),
+            summary: "旧摘要".to_owned(),
+            chapter_range_start: Some(1),
+            chapter_range_end: Some(10),
+            status: "Draft".to_owned(),
+            created_at: "2026-07-01T00:00:00Z".to_owned(),
+            updated_at: "2026-07-01T00:00:00Z".to_owned(),
+        };
+        let beat = novelforge_store::master_outline::MasterBeatRow {
+            id: uuid::Uuid::now_v7(),
+            arc_id: arc.id,
+            beat_type: "Setup".to_owned(),
+            chapter_slot: Some(1),
+            anchored: true,
+            intensity: 0.3,
+            summary: "旧 Beat".to_owned(),
+            constraints_json:
+                r#"[{"kind":"MustHappen","description":"主角被抛弃","params":{"cost":"寿命","place":"后山"}}]"#
+                    .to_owned(),
+            foreshadowing_json: "[]".to_owned(),
+            character_refs_json: "[]".to_owned(),
+            plotlines_json: "[]".to_owned(),
+            dependencies_json: "[]".to_owned(),
+            sort_order: 0,
+            created_at: "2026-07-01T00:00:00Z".to_owned(),
+            updated_at: "2026-07-01T00:00:00Z".to_owned(),
+        };
+        novelforge_store::master_outline::insert_master_outline_tree_with_event(
+            &pool,
+            &outline,
+            &[(arc, vec![beat.clone()])],
+        )
+        .await
+        .unwrap();
+
+        let deviation_id = uuid::Uuid::now_v7();
+        novelforge_store::plotlines::insert_deviation_log(
+            &pool,
+            &novelforge_store::plotlines::DeviationLogRow {
+                id: deviation_id,
+                chapter_id,
+                beat_id: beat.id,
+                severity: "Moderate".to_owned(),
+                category: "ConstraintViolated".to_owned(),
+                description: "第一卷第一个 Beat 代价需要改为灵力".to_owned(),
+                resolution: "None".to_owned(),
+                resolved_at: None,
+                created_at: "2026-07-01T00:01:00Z".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/novels/{}/interventions/deviation:{deviation_id}/resolve",
+                        novel_id.0
+                    ))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"decision":"update_outline","decision_note":"{\"outline_update_note\":\"只修改第一个约束的代价。\",\"target_node\":\"Arc 1 / Beat 1 / constraints[0].params.cost\",\"merge_strategy\":\"灵力\",\"dependency_impact\":\"保留其他约束字段\"}"}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("resolve nested beat JSON update should succeed");
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let active = novelforge_store::master_outline::load_active_master_outline(&pool, novel_id)
+            .await
+            .unwrap()
+            .expect("active outline should exist");
+        assert_eq!(active.version, outline.version + 1);
+        let active_arcs = novelforge_store::master_outline::list_arcs(&pool, active.id)
+            .await
+            .unwrap();
+        let active_beats =
+            novelforge_store::master_outline::list_master_beats(&pool, active_arcs[0].id)
+                .await
+                .unwrap();
+        let constraints: serde_json::Value =
+            serde_json::from_str(&active_beats[0].constraints_json).unwrap();
+        assert_eq!(constraints[0]["kind"], "MustHappen");
+        assert_eq!(constraints[0]["description"], "主角被抛弃");
+        assert_eq!(constraints[0]["params"]["cost"], "灵力");
+        assert_eq!(constraints[0]["params"]["place"], "后山");
+    }
+
+    #[tokio::test]
     async fn exports_created_novel_as_txt() {
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         let app = super::app_with_pool(pool);
@@ -1805,6 +6336,7 @@ mod tests {
     #[tokio::test]
     async fn write_chapter_route_accepts_submitted_scene_drafts() {
         let _guard = with_team_pipeline_env_lock();
+        set_team_pipeline_off();
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         let app = super::app_with_pool(pool);
 
@@ -1876,11 +6408,10 @@ mod tests {
         .unwrap();
         assert_eq!(artifact_type, "TeamPublish");
 
-        let read_model_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM read_model_current")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let read_model_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM read_model_current")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         assert_eq!(read_model_count, 1);
 
         let stage_count: i64 = sqlx::query_scalar(
@@ -1901,6 +6432,7 @@ mod tests {
     #[tokio::test]
     async fn write_chapter_route_reuses_duplicate_submitted_idempotency_key() {
         let _guard = with_team_pipeline_env_lock();
+        set_team_pipeline_off();
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         let app = super::app_with_pool(pool.clone());
         let body = r#"{"idempotency_key":"repeat-safe-submit","scene_drafts":[{"scene_id":null,"text":"林辰把火种线索藏在心底。"}]}"#;
@@ -1936,6 +6468,7 @@ mod tests {
     #[tokio::test]
     async fn write_chapter_route_rejects_blank_submitted_drafts_as_empty() {
         let _guard = with_team_pipeline_env_lock();
+        set_team_pipeline_off();
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         let app = super::app_with_pool(pool.clone());
 
@@ -1967,6 +6500,7 @@ mod tests {
     #[tokio::test]
     async fn write_chapter_route_rejects_empty_submitted_scene_drafts() {
         let _guard = with_team_pipeline_env_lock();
+        set_team_pipeline_off();
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         let app = super::app_with_pool(pool.clone());
 
@@ -1996,6 +6530,7 @@ mod tests {
     #[tokio::test]
     async fn write_chapter_route_rejects_malformed_submitted_json() {
         let _guard = with_team_pipeline_env_lock();
+        set_team_pipeline_off();
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         let app = super::app_with_pool(pool.clone());
 
@@ -2026,6 +6561,7 @@ mod tests {
     #[tokio::test]
     async fn write_chapter_route_ignores_blank_drafts_when_submitted_with_valid_drafts() {
         let _guard = with_team_pipeline_env_lock();
+        set_team_pipeline_off();
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         let app = super::app_with_pool(pool);
 
@@ -2058,6 +6594,7 @@ mod tests {
     #[tokio::test]
     async fn write_chapter_route_blocks_submitted_scene_drafts_with_fatal_findings() {
         let _guard = with_team_pipeline_env_lock();
+        set_team_pipeline_off();
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         let app = super::app_with_pool(pool);
 

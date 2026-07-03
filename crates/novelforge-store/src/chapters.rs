@@ -1,6 +1,8 @@
 //! 章节行 I/O。只依赖 `novelforge-core` ids 与 JSON 字符串,富类型在 engine 层映射。
 
 use anyhow::Result;
+use novelforge_core::events::{Actor, DomainEventType, EventEnvelope};
+use novelforge_core::ids::{AggregateId, CorrelationId, EventId};
 use novelforge_core::ids::{ChapterId, NovelId};
 use sqlx::{Row, SqlitePool};
 use time::OffsetDateTime;
@@ -15,6 +17,22 @@ pub struct ChapterRow {
     pub plan_json: Option<String>,
     pub body_json: Option<String>,
     pub final_verdict: Option<String>,
+    pub draft: Option<String>,
+    pub content: Option<String>,
+    pub annotations_json: String,
+    pub word_count: u32,
+    pub length_target_min: Option<u32>,
+    pub length_target_max: Option<u32>,
+    pub published_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChapterSnapshotRow {
+    pub id: uuid::Uuid,
+    pub chapter_id: ChapterId,
+    pub snapshot_type: String,
+    pub content: String,
+    pub created_at: String,
 }
 
 pub async fn upsert_chapter(pool: &SqlitePool, row: &ChapterRow) -> Result<()> {
@@ -23,15 +41,24 @@ pub async fn upsert_chapter(pool: &SqlitePool, row: &ChapterRow) -> Result<()> {
         r#"
         INSERT INTO chapters (
             chapter_id, novel_id, chapter_index, title, status,
-            plan_json, body_json, final_verdict, created_at, updated_at
+            draft, content, annotations_json, word_count, length_target_min,
+            length_target_max, plan_json, body_json, final_verdict, published_at,
+            created_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(novel_id, chapter_index) DO UPDATE SET
             title = excluded.title,
             status = excluded.status,
+            draft = excluded.draft,
+            content = excluded.content,
+            annotations_json = excluded.annotations_json,
+            word_count = excluded.word_count,
+            length_target_min = excluded.length_target_min,
+            length_target_max = excluded.length_target_max,
             plan_json = excluded.plan_json,
             body_json = excluded.body_json,
             final_verdict = excluded.final_verdict,
+            published_at = excluded.published_at,
             updated_at = excluded.updated_at
         "#,
     )
@@ -40,14 +67,69 @@ pub async fn upsert_chapter(pool: &SqlitePool, row: &ChapterRow) -> Result<()> {
     .bind(row.chapter_index as i64)
     .bind(&row.title)
     .bind(&row.status)
+    .bind(&row.draft)
+    .bind(&row.content)
+    .bind(&row.annotations_json)
+    .bind(row.word_count as i64)
+    .bind(row.length_target_min.map(|v| v as i64))
+    .bind(row.length_target_max.map(|v| v as i64))
     .bind(&row.plan_json)
     .bind(&row.body_json)
     .bind(&row.final_verdict)
+    .bind(&row.published_at)
     .bind(&now)
     .bind(&now)
     .execute(pool)
     .await?;
     Ok(())
+}
+
+pub async fn upsert_chapter_with_event(pool: &SqlitePool, row: &ChapterRow) -> Result<()> {
+    upsert_chapter(pool, row).await?;
+
+    let event_store = crate::EventStore::new(pool.clone());
+    let expected_version = event_store
+        .aggregate_version(AggregateId(row.novel_id.0))
+        .await?;
+    let next_version = expected_version + 1;
+    let event = EventEnvelope {
+        event_id: EventId::new(),
+        novel_id: row.novel_id,
+        aggregate_id: AggregateId(row.novel_id.0),
+        aggregate_version: next_version,
+        event_type: DomainEventType::ChapterUpserted,
+        payload_schema_version: 1,
+        payload_json: serde_json::json!({
+            "chapter_id": row.chapter_id,
+            "novel_id": row.novel_id,
+            "chapter_number": row.chapter_index,
+            "title": row.title,
+            "status": row.status,
+            "draft": row.draft,
+            "content": row.content,
+            "annotations": serde_json::from_str::<serde_json::Value>(&row.annotations_json)?,
+            "word_count": row.word_count,
+            "length_target_min": row.length_target_min,
+            "length_target_max": row.length_target_max,
+            "published_at": row.published_at,
+            "plan": row.plan_json.as_deref().map(parse_json_or_string).transpose()?,
+            "body": row.body_json.as_deref().map(parse_json_or_string).transpose()?,
+            "final_verdict": row.final_verdict,
+        }),
+        actor: Actor::User,
+        causation_id: None,
+        correlation_id: CorrelationId::new(),
+        idempotency_key: format!(
+            "chapter:{}:{}:event-v{}",
+            row.novel_id.0, row.chapter_id.0, next_version
+        ),
+        created_at: OffsetDateTime::now_utc(),
+    };
+    event_store.append(&event, expected_version).await
+}
+
+fn parse_json_or_string(raw: &str) -> Result<serde_json::Value> {
+    Ok(serde_json::from_str(raw).unwrap_or_else(|_| serde_json::Value::String(raw.to_owned())))
 }
 
 pub async fn load_chapter(
@@ -58,7 +140,8 @@ pub async fn load_chapter(
     let row = sqlx::query(
         r#"
         SELECT chapter_id, novel_id, chapter_index, title, status,
-               plan_json, body_json, final_verdict
+               draft, content, annotations_json, word_count, length_target_min,
+               length_target_max, plan_json, body_json, final_verdict, published_at
         FROM chapters
         WHERE novel_id = ? AND chapter_index = ?
         "#,
@@ -70,11 +153,52 @@ pub async fn load_chapter(
     row.map(row_to_chapter).transpose()
 }
 
+pub async fn load_chapter_by_id(
+    pool: &SqlitePool,
+    novel_id: NovelId,
+    chapter_id: ChapterId,
+) -> Result<Option<ChapterRow>> {
+    let row = sqlx::query(
+        r#"
+        SELECT chapter_id, novel_id, chapter_index, title, status,
+               draft, content, annotations_json, word_count, length_target_min,
+               length_target_max, plan_json, body_json, final_verdict, published_at
+        FROM chapters
+        WHERE novel_id = ? AND chapter_id = ?
+        "#,
+    )
+    .bind(novel_id.0.to_string())
+    .bind(chapter_id.0.to_string())
+    .fetch_optional(pool)
+    .await?;
+    row.map(row_to_chapter).transpose()
+}
+
+pub async fn load_chapter_by_chapter_id(
+    pool: &SqlitePool,
+    chapter_id: ChapterId,
+) -> Result<Option<ChapterRow>> {
+    let row = sqlx::query(
+        r#"
+        SELECT chapter_id, novel_id, chapter_index, title, status,
+               draft, content, annotations_json, word_count, length_target_min,
+               length_target_max, plan_json, body_json, final_verdict, published_at
+        FROM chapters
+        WHERE chapter_id = ?
+        "#,
+    )
+    .bind(chapter_id.0.to_string())
+    .fetch_optional(pool)
+    .await?;
+    row.map(row_to_chapter).transpose()
+}
+
 pub async fn list_chapters(pool: &SqlitePool, novel_id: NovelId) -> Result<Vec<ChapterRow>> {
     let rows = sqlx::query(
         r#"
         SELECT chapter_id, novel_id, chapter_index, title, status,
-               plan_json, body_json, final_verdict
+               draft, content, annotations_json, word_count, length_target_min,
+               length_target_max, plan_json, body_json, final_verdict, published_at
         FROM chapters
         WHERE novel_id = ?
         ORDER BY chapter_index ASC
@@ -95,6 +219,81 @@ pub async fn max_chapter_index(pool: &SqlitePool, novel_id: NovelId) -> Result<O
     Ok(value.map(|v| v as u32))
 }
 
+pub async fn insert_chapter_snapshot(pool: &SqlitePool, row: &ChapterSnapshotRow) -> Result<()> {
+    sqlx::query(
+        r#"
+        INSERT INTO chapter_snapshots (
+            id, chapter_id, snapshot_type, content, created_at
+        )
+        VALUES (?, ?, ?, ?, ?)
+        "#,
+    )
+    .bind(row.id.to_string())
+    .bind(row.chapter_id.0.to_string())
+    .bind(&row.snapshot_type)
+    .bind(&row.content)
+    .bind(&row.created_at)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn insert_chapter_snapshot_with_event(
+    pool: &SqlitePool,
+    novel_id: NovelId,
+    row: &ChapterSnapshotRow,
+) -> Result<()> {
+    insert_chapter_snapshot(pool, row).await?;
+
+    let event_store = crate::EventStore::new(pool.clone());
+    let expected_version = event_store
+        .aggregate_version(AggregateId(novel_id.0))
+        .await?;
+    let next_version = expected_version + 1;
+    let event = EventEnvelope {
+        event_id: EventId::new(),
+        novel_id,
+        aggregate_id: AggregateId(novel_id.0),
+        aggregate_version: next_version,
+        event_type: DomainEventType::ChapterSnapshotUpserted,
+        payload_schema_version: 1,
+        payload_json: serde_json::json!({
+            "id": row.id.to_string(),
+            "chapter_id": row.chapter_id,
+            "snapshot_type": row.snapshot_type,
+            "content": row.content,
+            "created_at": row.created_at,
+        }),
+        actor: Actor::User,
+        causation_id: None,
+        correlation_id: CorrelationId::new(),
+        idempotency_key: format!(
+            "chapter-snapshot:{}:{}:event-v{}",
+            novel_id.0, row.id, next_version
+        ),
+        created_at: OffsetDateTime::now_utc(),
+    };
+    event_store.append(&event, expected_version).await
+}
+
+pub async fn list_chapter_snapshots(
+    pool: &SqlitePool,
+    chapter_id: ChapterId,
+) -> Result<Vec<ChapterSnapshotRow>> {
+    let rows = sqlx::query(
+        r#"
+        SELECT id, chapter_id, snapshot_type, content, created_at
+        FROM chapter_snapshots
+        WHERE chapter_id = ?
+        ORDER BY created_at ASC, id ASC
+        "#,
+    )
+    .bind(chapter_id.0.to_string())
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter().map(row_to_snapshot).collect()
+}
+
 fn row_to_chapter(row: sqlx::sqlite::SqliteRow) -> Result<ChapterRow> {
     Ok(ChapterRow {
         chapter_id: ChapterId(uuid::Uuid::parse_str(
@@ -106,9 +305,32 @@ fn row_to_chapter(row: sqlx::sqlite::SqliteRow) -> Result<ChapterRow> {
         chapter_index: row.try_get::<i64, _>("chapter_index")? as u32,
         title: row.try_get("title")?,
         status: row.try_get("status")?,
+        draft: row.try_get("draft")?,
+        content: row.try_get("content")?,
+        annotations_json: row.try_get("annotations_json")?,
+        word_count: row.try_get::<i64, _>("word_count")? as u32,
+        length_target_min: row
+            .try_get::<Option<i64>, _>("length_target_min")?
+            .map(|v| v as u32),
+        length_target_max: row
+            .try_get::<Option<i64>, _>("length_target_max")?
+            .map(|v| v as u32),
         plan_json: row.try_get("plan_json")?,
         body_json: row.try_get("body_json")?,
         final_verdict: row.try_get("final_verdict")?,
+        published_at: row.try_get("published_at")?,
+    })
+}
+
+fn row_to_snapshot(row: sqlx::sqlite::SqliteRow) -> Result<ChapterSnapshotRow> {
+    Ok(ChapterSnapshotRow {
+        id: uuid::Uuid::parse_str(&row.try_get::<String, _>("id")?)?,
+        chapter_id: ChapterId(uuid::Uuid::parse_str(
+            &row.try_get::<String, _>("chapter_id")?,
+        )?),
+        snapshot_type: row.try_get("snapshot_type")?,
+        content: row.try_get("content")?,
+        created_at: row.try_get("created_at")?,
     })
 }
 
@@ -126,6 +348,13 @@ mod tests {
             plan_json: None,
             body_json: None,
             final_verdict: None,
+            draft: None,
+            content: None,
+            annotations_json: "[]".to_owned(),
+            word_count: 0,
+            length_target_min: None,
+            length_target_max: None,
+            published_at: None,
         }
     }
 
@@ -198,5 +427,184 @@ mod tests {
         upsert_chapter(&pool, &row(novel_b, 1, "B1")).await.unwrap();
         assert_eq!(list_chapters(&pool, novel_a).await.unwrap().len(), 1);
         assert_eq!(list_chapters(&pool, novel_b).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn v2_chapter_fields_roundtrip() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let novel_id = NovelId::new();
+        let mut chapter = row(novel_id, 1, "第一章 觉醒");
+        chapter.draft = Some("用户草稿".to_owned());
+        chapter.content = Some("成品正文".to_owned());
+        chapter.annotations_json = r#"[{"id":"ann_1","severity":"fatal"}]"#.to_owned();
+        chapter.word_count = 4321;
+        chapter.length_target_min = Some(7000);
+        chapter.length_target_max = Some(10000);
+        chapter.published_at = Some("2026-07-01T12:00:00Z".to_owned());
+
+        upsert_chapter(&pool, &chapter).await.unwrap();
+
+        let loaded = load_chapter(&pool, novel_id, 1).await.unwrap().unwrap();
+        assert_eq!(loaded.draft.as_deref(), Some("用户草稿"));
+        assert_eq!(loaded.content.as_deref(), Some("成品正文"));
+        assert_eq!(
+            loaded.annotations_json,
+            r#"[{"id":"ann_1","severity":"fatal"}]"#
+        );
+        assert_eq!(loaded.word_count, 4321);
+        assert_eq!(loaded.length_target_min, Some(7000));
+        assert_eq!(loaded.length_target_max, Some(10000));
+        assert_eq!(loaded.published_at.as_deref(), Some("2026-07-01T12:00:00Z"));
+    }
+
+    #[tokio::test]
+    async fn chapter_eventized_upsert_records_domain_event() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let novel_id = NovelId::new();
+        let mut chapter = row(novel_id, 1, "第一章 觉醒");
+        chapter.status = "published".to_owned();
+        chapter.draft = Some("用户草稿".to_owned());
+        chapter.content = Some("成品正文".to_owned());
+        chapter.annotations_json = r#"[{"id":"ann_1","severity":"world_rule"}]"#.to_owned();
+        chapter.word_count = 4321;
+        chapter.length_target_min = Some(7000);
+        chapter.length_target_max = Some(10000);
+        chapter.published_at = Some("2026-07-01T12:00:00Z".to_owned());
+
+        upsert_chapter_with_event(&pool, &chapter).await.unwrap();
+
+        assert_eq!(
+            load_chapter(&pool, novel_id, 1).await.unwrap(),
+            Some(chapter.clone())
+        );
+        let events = crate::EventStore::new(pool)
+            .load_all(novel_id)
+            .await
+            .unwrap();
+        let event = events
+            .iter()
+            .find(|event| {
+                event.event_type == novelforge_core::events::DomainEventType::ChapterUpserted
+            })
+            .expect("chapter upsert should write a domain event");
+
+        assert_eq!(event.aggregate_version, 1);
+        assert_eq!(event.payload_json["title"], "第一章 觉醒");
+        assert_eq!(
+            event.payload_json["annotations"][0]["severity"],
+            "world_rule"
+        );
+        assert_eq!(event.payload_json["word_count"], 4321);
+    }
+
+    #[tokio::test]
+    async fn load_chapter_by_id_is_scoped_to_novel() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let novel_a = NovelId::new();
+        let novel_b = NovelId::new();
+        let chapter = row(novel_a, 1, "A1");
+        upsert_chapter(&pool, &chapter).await.unwrap();
+
+        let loaded = load_chapter_by_id(&pool, novel_a, chapter.chapter_id)
+            .await
+            .unwrap();
+        let missing = load_chapter_by_id(&pool, novel_b, chapter.chapter_id)
+            .await
+            .unwrap();
+
+        assert_eq!(loaded.unwrap().title, "A1");
+        assert!(missing.is_none());
+    }
+
+    #[tokio::test]
+    async fn load_chapter_by_chapter_id_returns_owning_novel() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let novel_id = NovelId::new();
+        let chapter = row(novel_id, 1, "A1");
+        upsert_chapter(&pool, &chapter).await.unwrap();
+
+        let loaded = load_chapter_by_chapter_id(&pool, chapter.chapter_id)
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(loaded.chapter_id, chapter.chapter_id);
+        assert_eq!(loaded.novel_id, novel_id);
+        assert_eq!(loaded.title, "A1");
+    }
+
+    #[tokio::test]
+    async fn chapter_snapshots_roundtrip_in_created_order() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let novel_id = NovelId::new();
+        let chapter = row(novel_id, 1, "第一章");
+        upsert_chapter(&pool, &chapter).await.unwrap();
+        let pre = ChapterSnapshotRow {
+            id: uuid::Uuid::now_v7(),
+            chapter_id: chapter.chapter_id,
+            snapshot_type: "pre_revise".to_owned(),
+            content: "旧正文".to_owned(),
+            created_at: "2026-07-01T12:00:00Z".to_owned(),
+        };
+        let post = ChapterSnapshotRow {
+            id: uuid::Uuid::now_v7(),
+            chapter_id: chapter.chapter_id,
+            snapshot_type: "post_revise".to_owned(),
+            content: "新正文".to_owned(),
+            created_at: "2026-07-01T12:01:00Z".to_owned(),
+        };
+
+        insert_chapter_snapshot(&pool, &post).await.unwrap();
+        insert_chapter_snapshot(&pool, &pre).await.unwrap();
+
+        let snapshots = list_chapter_snapshots(&pool, chapter.chapter_id)
+            .await
+            .unwrap();
+        assert_eq!(snapshots.len(), 2);
+        assert_eq!(snapshots[0].snapshot_type, "pre_revise");
+        assert_eq!(snapshots[0].content, "旧正文");
+        assert_eq!(snapshots[1].snapshot_type, "post_revise");
+        assert_eq!(snapshots[1].content, "新正文");
+    }
+
+    #[tokio::test]
+    async fn chapter_snapshot_eventized_insert_records_domain_event() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let novel_id = NovelId::new();
+        let chapter = row(novel_id, 1, "第一章");
+        upsert_chapter(&pool, &chapter).await.unwrap();
+        let snapshot = ChapterSnapshotRow {
+            id: uuid::Uuid::now_v7(),
+            chapter_id: chapter.chapter_id,
+            snapshot_type: "post_revise".to_owned(),
+            content: "新正文".to_owned(),
+            created_at: "2026-07-01T12:01:00Z".to_owned(),
+        };
+
+        insert_chapter_snapshot_with_event(&pool, novel_id, &snapshot)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            list_chapter_snapshots(&pool, chapter.chapter_id)
+                .await
+                .unwrap(),
+            vec![snapshot.clone()]
+        );
+        let events = crate::EventStore::new(pool)
+            .load_all(novel_id)
+            .await
+            .unwrap();
+        let event = events
+            .iter()
+            .find(|event| {
+                event.event_type
+                    == novelforge_core::events::DomainEventType::ChapterSnapshotUpserted
+            })
+            .expect("chapter snapshot insert should write a domain event");
+
+        assert_eq!(event.aggregate_version, 1);
+        assert_eq!(event.payload_json["snapshot_type"], "post_revise");
+        assert_eq!(event.payload_json["content"], "新正文");
     }
 }

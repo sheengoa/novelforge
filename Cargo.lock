@@ -964,11 +964,13 @@ name = "novelforge-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "novelforge-core",
  "novelforge-engine",
  "novelforge-store",
  "serde_json",
  "sqlx",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

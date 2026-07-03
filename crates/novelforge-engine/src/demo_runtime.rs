@@ -117,6 +117,19 @@ pub async fn persist_write_chapter_with_provider_metadata_target(
     let novel_id = read_model.novel.id;
     let job_id = demo_job_id();
 
+    let event_store = EventStore::new(pool.clone());
+    for (event, expected_version) in demo_domain_events(&read_model)? {
+        event_store
+            .append(&event, expected_version)
+            .await
+            .with_context(|| {
+                format!(
+                    "append {} with idempotency key {}",
+                    event.event_id.0, event.idempotency_key
+                )
+            })?;
+    }
+
     create_job_if_absent(
         pool,
         job_id,
@@ -179,19 +192,6 @@ pub async fn persist_write_chapter_with_provider_metadata_target(
             "accepted",
         )
         .await?;
-    }
-
-    let event_store = EventStore::new(pool.clone());
-    for (event, expected_version) in demo_domain_events(&read_model)? {
-        event_store
-            .append(&event, expected_version)
-            .await
-            .with_context(|| {
-                format!(
-                    "append {} with idempotency key {}",
-                    event.event_id.0, event.idempotency_key
-                )
-            })?;
     }
 
     let projected = rebuild_demo_projection(pool).await?.ok_or_else(|| {
@@ -268,7 +268,7 @@ pub async fn persist_submitted_write_chapter_command(
     // 若指定了非 demo novel_id，尝试加载已有 read model 作为基础
     let is_demo_novel = command.novel_id.is_none();
     let base_read_model = if !is_demo_novel {
-        load_current_read_model(pool, novel_id).await?
+        crate::product_runtime::load_read_model(pool, novel_id).await?
     } else {
         None
     };
@@ -282,7 +282,7 @@ pub async fn persist_submitted_write_chapter_command(
                     .await?
                     .ok_or_else(|| anyhow!("submitted duplicate missing read model"))?
             } else {
-                load_current_read_model(pool, novel_id)
+                crate::product_runtime::load_read_model(pool, novel_id)
                     .await?
                     .ok_or_else(|| anyhow!("submitted duplicate missing read model"))?
             };
@@ -302,6 +302,10 @@ pub async fn persist_submitted_write_chapter_command(
     let submitted_scene_indices = submitted_scene_indices(&result.read_model, &submitted_matches)?;
     let job_id = result.job_id;
     let job_key = job_id.0;
+
+    if is_demo_novel {
+        ensure_demo_domain_events(pool).await?;
+    }
 
     create_job_if_absent(
         pool,
@@ -376,7 +380,6 @@ pub async fn persist_submitted_write_chapter_command(
     }
 
     if is_demo_novel {
-        ensure_demo_domain_events(pool).await?;
         append_submitted_domain_events(pool, &result, &submitted_matches).await?;
 
         let projected = rebuild_demo_projection(pool).await?.ok_or_else(|| {
@@ -384,6 +387,7 @@ pub async fn persist_submitted_write_chapter_command(
         })?;
         save_current_read_model(pool, novel_id, &projected).await?;
     } else {
+        append_submitted_domain_events(pool, &result, &submitted_matches).await?;
         save_current_read_model(pool, novel_id, &result.read_model).await?;
     }
     record_workflow_event_if_absent(
@@ -404,11 +408,14 @@ pub async fn persist_submitted_write_chapter_command(
         &json!({ "job_id": job_id }),
     )
     .await?;
+    if !is_demo_novel {
+        record_read_model_projection_status(pool, novel_id).await?;
+    }
 
     Ok(result)
 }
 
-async fn ensure_demo_domain_events(pool: &SqlitePool) -> Result<()> {
+pub(crate) async fn ensure_demo_domain_events(pool: &SqlitePool) -> Result<()> {
     let novel_id = demo_novel_id();
     let event_store = EventStore::new(pool.clone());
 
@@ -485,7 +492,7 @@ async fn append_submitted_domain_events(
                 job_id: result.job_id,
                 event_offset: 0x7200,
                 novel_id: result.read_model.novel.id,
-                aggregate_id: fixed_aggregate_id(0x122),
+                aggregate_id: AggregateId(result.job_id.0),
                 event_type: DomainEventType::RiskScoreCalculated,
                 payload_json: json!({ "risk": risk }),
                 idempotency_key: format!("phase-1c:{}:risk-score-calculated", result.job_id.0),
@@ -631,8 +638,10 @@ pub async fn load_or_rebuild_demo_read_model(
 ) -> Result<Option<CurrentReadModel>> {
     let novel_id = demo_novel_id();
 
-    if let Some(model) = load_current_read_model(pool, novel_id).await? {
-        return Ok(Some(model));
+    if projection_is_current(pool, READ_MODEL_PROJECTION, novel_id).await? {
+        if let Some(model) = load_current_read_model(pool, novel_id).await? {
+            return Ok(Some(model));
+        }
     }
 
     rebuild_demo_projection(pool).await
@@ -663,6 +672,19 @@ pub async fn rebuild_demo_projection(pool: &SqlitePool) -> Result<Option<Current
     .await?;
 
     Ok(Some(projected))
+}
+
+async fn record_read_model_projection_status(pool: &SqlitePool, novel_id: NovelId) -> Result<()> {
+    let events = EventStore::new(pool.clone()).load_all(novel_id).await?;
+    let last_event_id = events.last().map(|event| event.event_id.0.to_string());
+
+    record_projection_status(
+        pool,
+        READ_MODEL_PROJECTION,
+        novel_id,
+        last_event_id.as_deref(),
+    )
+    .await
 }
 
 pub fn project_demo_read_model(events: &[EventEnvelope]) -> Result<CurrentReadModel> {
@@ -756,7 +778,35 @@ pub fn project_demo_read_model(events: &[EventEnvelope]) -> Result<CurrentReadMo
             | DomainEventType::PayoffRecorded
             | DomainEventType::AuditCompleted
             | DomainEventType::AuditFindingRaised
-            | DomainEventType::AutomationPolicySet => {}
+            | DomainEventType::AutomationPolicySet
+            | DomainEventType::SeriesStateUpserted
+            | DomainEventType::WorldBibleUpserted
+            | DomainEventType::MasterOutlineUpserted
+            | DomainEventType::CharacterUpserted
+            | DomainEventType::ChapterUpserted
+            | DomainEventType::ChapterSnapshotUpserted
+            | DomainEventType::ChapterAnchorUpserted
+            | DomainEventType::MasterOutlineSnapshotUpserted
+            | DomainEventType::MasterOutlineBranchUpserted
+            | DomainEventType::InterventionUpserted
+            | DomainEventType::DeviationLogUpserted
+            | DomainEventType::PlotLineUpserted
+            | DomainEventType::RevisionRequestUpserted
+            | DomainEventType::GuidedSetupDraftUpserted
+            | DomainEventType::RevisionHunkCreated
+            | DomainEventType::RevisionHunkApplied
+            | DomainEventType::SceneDraftRevisionSaved
+            | DomainEventType::QualityConfirmationSaved
+            | DomainEventType::NovelExported
+            | DomainEventType::JobQueued
+            | DomainEventType::JobProgressUpdated
+            | DomainEventType::JobAttemptRecorded
+            | DomainEventType::WorkflowJobCreated
+            | DomainEventType::WorkflowJobStatusUpdated
+            | DomainEventType::CandidateArtifactSaved
+            | DomainEventType::WorkflowEventRecorded
+            | DomainEventType::LlmCallRecorded
+            | DomainEventType::OperationRecorded => {}
         }
     }
 
@@ -1343,6 +1393,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn demo_projection_rebuilds_when_projection_status_lags_event_stream() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        seed_demo(&pool).await.unwrap();
+        let current = load_or_rebuild_demo_read_model(&pool)
+            .await
+            .unwrap()
+            .expect("demo read model should exist");
+        let mut drafted_scene = current.scenes[0].clone();
+        drafted_scene.draft = Some("林辰在雨夜藏起星陨暗号。".to_owned());
+
+        let event_store = EventStore::new(pool.clone());
+        let expected_version = event_store
+            .aggregate_version(AggregateId(demo_novel_id().0))
+            .await
+            .unwrap();
+        event_store
+            .append(
+                &EventEnvelope {
+                    event_id: EventId::new(),
+                    novel_id: demo_novel_id(),
+                    aggregate_id: AggregateId(demo_novel_id().0),
+                    aggregate_version: expected_version + 1,
+                    event_type: DomainEventType::SceneDrafted,
+                    payload_schema_version: 1,
+                    payload_json: json!({ "scene": drafted_scene }),
+                    actor: Actor::Agent("writer".to_owned()),
+                    causation_id: None,
+                    correlation_id: CorrelationId::new(),
+                    idempotency_key: "test-demo-stale-projection-scene-drafted".to_owned(),
+                    created_at: OffsetDateTime::now_utc(),
+                },
+                expected_version,
+            )
+            .await
+            .unwrap();
+
+        let rebuilt = load_or_rebuild_demo_read_model(&pool)
+            .await
+            .unwrap()
+            .expect("stale demo projection should rebuild from events");
+
+        assert!(rebuilt.scenes.iter().any(|scene| {
+            scene
+                .draft
+                .as_deref()
+                .is_some_and(|draft| draft.contains("星陨暗号"))
+        }));
+        assert!(rebuilt.chapter_draft.chapter_text.contains("星陨暗号"));
+        assert!(demo_projection_is_current(&pool).await.unwrap());
+    }
+
+    #[tokio::test]
     async fn duplicate_provider_write_does_not_append_domain_events() {
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         let provider = MockProvider;
@@ -1711,5 +1813,147 @@ mod tests {
             FinalVerdict::Pass
         ));
         assert!(demo_projection_is_current(&pool).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn created_novel_submitted_command_records_domain_events_and_projection_status() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+
+        for index in 1..=2 {
+            let created = crate::product_runtime::create_novel(
+                &pool,
+                novelforge_core::api::CreateNovelRequest {
+                    title: format!("Ash Crown {index}"),
+                    target_reader: "Progression readers".to_owned(),
+                    long_term_promise: "A fallen heir rebuilds a flame empire.".to_owned(),
+                },
+            )
+            .await
+            .unwrap();
+            let result = persist_submitted_write_chapter_command(
+                &pool,
+                SubmittedWriteChapterCommand {
+                    novel_id: Some(created.novel_id),
+                    idempotency_key: Some(format!("created-compatible-{index}")),
+                    submissions: vec![SubmittedSceneDraft {
+                        scene_id: None,
+                        text: "林辰把火种线索藏在心底，没有向旁人透露。".to_owned(),
+                    }],
+                },
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(result.accepted_scene_count, 1);
+
+            let last_event_id: String = sqlx::query_scalar(
+                r#"
+                SELECT event_id
+                FROM event_store
+                WHERE novel_id = ?
+                ORDER BY sequence DESC
+                LIMIT 1
+                "#,
+            )
+            .bind(created.novel_id.0.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let projection_last_event_id: Option<String> = sqlx::query_scalar(
+                r#"
+                SELECT last_event_id
+                FROM projection_status
+                WHERE novel_id = ? AND projection_name = ?
+                "#,
+            )
+            .bind(created.novel_id.0.to_string())
+            .bind(READ_MODEL_PROJECTION)
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+
+            assert_eq!(
+                projection_last_event_id.as_deref(),
+                Some(last_event_id.as_str())
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn created_novel_submitted_duplicate_rebuilds_stale_read_model_from_events() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let created = crate::product_runtime::create_novel(
+            &pool,
+            novelforge_core::api::CreateNovelRequest {
+                title: "Ash Crown".to_owned(),
+                target_reader: "Progression readers".to_owned(),
+                long_term_promise: "A fallen heir rebuilds a flame empire.".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        let first = persist_submitted_write_chapter_command(
+            &pool,
+            SubmittedWriteChapterCommand {
+                novel_id: Some(created.novel_id),
+                idempotency_key: Some("created-compatible-stale-duplicate".to_owned()),
+                submissions: vec![SubmittedSceneDraft {
+                    scene_id: None,
+                    text: "林辰把火种线索藏在心底，没有向旁人透露。".to_owned(),
+                }],
+            },
+        )
+        .await
+        .unwrap();
+        let mut drafted_scene = first.read_model.scenes[0].clone();
+        drafted_scene.draft = Some("林辰在雨夜藏起星陨暗号。".to_owned());
+
+        let event_store = EventStore::new(pool.clone());
+        let expected_version = event_store
+            .aggregate_version(AggregateId(created.novel_id.0))
+            .await
+            .unwrap();
+        event_store
+            .append(
+                &EventEnvelope {
+                    event_id: EventId::new(),
+                    novel_id: created.novel_id,
+                    aggregate_id: AggregateId(created.novel_id.0),
+                    aggregate_version: expected_version + 1,
+                    event_type: DomainEventType::SceneDrafted,
+                    payload_schema_version: 1,
+                    payload_json: json!({ "scene": drafted_scene }),
+                    actor: Actor::Agent("writer".to_owned()),
+                    causation_id: None,
+                    correlation_id: CorrelationId::new(),
+                    idempotency_key: "test-created-compatible-stale-duplicate".to_owned(),
+                    created_at: OffsetDateTime::now_utc(),
+                },
+                expected_version,
+            )
+            .await
+            .unwrap();
+
+        let second = persist_submitted_write_chapter_command(
+            &pool,
+            SubmittedWriteChapterCommand {
+                novel_id: Some(created.novel_id),
+                idempotency_key: Some("created-compatible-stale-duplicate".to_owned()),
+                submissions: vec![SubmittedSceneDraft {
+                    scene_id: None,
+                    text: "重复提交文本不同，但应复用已完成 job 和重放后的投影。".to_owned(),
+                }],
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(second.job_id, first.job_id);
+        assert!(second.read_model.scenes.iter().any(|scene| {
+            scene
+                .draft
+                .as_deref()
+                .is_some_and(|draft| draft.contains("星陨暗号"))
+        }));
     }
 }

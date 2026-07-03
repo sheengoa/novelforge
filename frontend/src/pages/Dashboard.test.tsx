@@ -147,6 +147,116 @@ describe("Dashboard", () => {
     expect(screen.getByRole("button", { name: "收起正文" })).toBeTruthy();
   });
 
+  it("summarizes serialization progress metrics from the current read model", async () => {
+    useSessionStore.setState({
+      currentNovelId: "00000000-0000-0000-0000-000000000201",
+      currentNovelName: "Ember Ascendant",
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/chapters")) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                chapters: [
+                  {
+                    chapter_id: "chapter-1",
+                    novel_id: "00000000-0000-0000-0000-000000000201",
+                    chapter_number: 1,
+                    title: "第一章",
+                    draft: "",
+                    content: "第一章正文",
+                    annotations: [],
+                    word_count: 4200,
+                    status: "published",
+                    created_at: "2026-07-01T00:00:00Z",
+                    updated_at: "2026-07-01T00:00:00Z",
+                    published_at: "2026-07-01T00:00:00Z",
+                  },
+                  {
+                    chapter_id: "chapter-2",
+                    novel_id: "00000000-0000-0000-0000-000000000201",
+                    chapter_number: 2,
+                    title: "第二章",
+                    draft: "",
+                    content: "第二章正文",
+                    annotations: [],
+                    word_count: 5600,
+                    status: "published",
+                    created_at: "2026-07-01T00:00:00Z",
+                    updated_at: "2026-07-01T00:00:00Z",
+                    published_at: "2026-07-01T00:00:00Z",
+                  },
+                  {
+                    chapter_id: "chapter-3",
+                    novel_id: "00000000-0000-0000-0000-000000000201",
+                    chapter_number: 3,
+                    title: "第三章",
+                    draft: "第三章草稿",
+                    content: "",
+                    annotations: [],
+                    word_count: 5200,
+                    status: "draft",
+                    created_at: "2026-07-01T00:00:00Z",
+                    updated_at: "2026-07-01T00:00:00Z",
+                    published_at: null,
+                  },
+                ],
+              }),
+          });
+        }
+
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              novel: { title: "Ember Ascendant" },
+              plotlines: [],
+              chapter_draft: {
+                chapter_id: "chapter-3",
+                chapter_text: "第三章草稿。",
+                sections: [],
+              },
+              chapter_length: {
+                target_chars: 8400,
+                min_acceptable_chars: 7560,
+                actual_chars: 5200,
+                needs_continuation: false,
+                continuation_rounds_used: 0,
+                remaining_rounds: 3,
+                recommended_scene_id: null,
+              },
+              scenes: [
+                { id: "scene-1", purpose: "Open pressure", status: "drafted" },
+                { id: "scene-2", purpose: "Private hook", status: "planned" },
+              ],
+              latest_verdict: {
+                final_verdict: "pass",
+                accepted_findings: [],
+                required_actions: [],
+              },
+              latest_risk: { score: 5, action: null },
+            }),
+        });
+      }),
+    );
+
+    render(<Dashboard />);
+
+    expect(await screen.findByText("连载进度")).toBeTruthy();
+    expect(screen.getByText("总章数")).toBeTruthy();
+    expect(screen.getByText("完成章数")).toBeTruthy();
+    expect(screen.getByText("平均字数")).toBeTruthy();
+    expect(screen.getByText("审查通过率")).toBeTruthy();
+    expect(screen.getByText("3 章")).toBeTruthy();
+    expect(screen.getByText("2/3 章")).toBeTruthy();
+    expect(screen.getByText("5000 字")).toBeTruthy();
+    expect(screen.getByText("67%")).toBeTruthy();
+  });
+
   it("shows an empty product state instead of loading demo data without a selected novel", () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);

@@ -41,10 +41,96 @@ export type JobEvent =
   | ProviderTextCompletedEvent
   | ProviderTextFailedEvent;
 
+export type V2QuoteRef = {
+  chapter_id: string;
+  start_char: number;
+  end_char: number;
+  text: string;
+};
+
+export type V2ChatMessageFrame = {
+  type: "chat.message";
+  id: string;
+  text: string;
+  quote: V2QuoteRef | null;
+  command: string | null;
+  timestamp: string;
+};
+
+export type V2StreamTokenFrame = {
+  type: "stream.token";
+  chapter_id: string;
+  token: string;
+  position: number;
+};
+
+export type V2AnnotationFrame = {
+  type: "stream.annotation";
+  annotation: Record<string, unknown>;
+};
+
+export type V2StreamCompleteFrame = {
+  type: "stream.complete";
+  chapter_id: string;
+  word_count: number;
+};
+
+export type V2StreamInterruptedFrame = {
+  type: "stream.interrupted";
+  chapter_id: string;
+  reason: string;
+  position: number;
+};
+
+export type V2AgentStatusFrame = {
+  type: "agent.status";
+  agents: Array<{
+    kind: string;
+    status: string;
+  }>;
+};
+
+export type V2InterventionCreatedFrame = {
+  type: "intervention.created";
+  intervention_id: string;
+  novel_id: string;
+  chapter_id: string | null;
+  point: string;
+  label: string;
+  status: string;
+};
+
+export type V2RevisionHunkFrame = {
+  type: "revision.hunk";
+  chapter_id: string;
+  hunk_id: string;
+  before: string;
+  after: string;
+  status: string;
+  action: string | null;
+};
+
+export type V2Frame =
+  | V2ChatMessageFrame
+  | V2StreamTokenFrame
+  | V2AnnotationFrame
+  | V2StreamCompleteFrame
+  | V2StreamInterruptedFrame
+  | V2AgentStatusFrame
+  | V2InterventionCreatedFrame
+  | V2RevisionHunkFrame;
+
+export type WebsocketEvent = JobEvent | V2Frame;
+
 type JobEventConnectionOptions = {
   onOpen?: () => void;
   onClose?: () => void;
   onError?: () => void;
+};
+
+export type JobEventConnection = {
+  disconnect: () => void;
+  sendFrame: (frame: V2Frame) => boolean;
 };
 
 type JobTicketResponse = {
@@ -162,11 +248,189 @@ export function parseJobEvent(raw: string): JobEvent | null {
   return null;
 }
 
+function parseQuoteRef(value: unknown): V2QuoteRef | null {
+  if (!value || typeof value !== "object") {
+    return null;
+  }
+
+  const quote = value as Record<string, unknown>;
+
+  if (
+    typeof quote.chapter_id === "string" &&
+    typeof quote.start_char === "number" &&
+    typeof quote.end_char === "number" &&
+    typeof quote.text === "string"
+  ) {
+    return {
+      chapter_id: quote.chapter_id,
+      start_char: quote.start_char,
+      end_char: quote.end_char,
+      text: quote.text,
+    };
+  }
+
+  return null;
+}
+
+export function parseV2Frame(raw: string): V2Frame | null {
+  let message: unknown;
+
+  try {
+    message = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+
+  if (!message || typeof message !== "object" || !("type" in message)) {
+    return null;
+  }
+
+  const frame = message as Record<string, unknown>;
+
+  if (
+    frame.type === "chat.message" &&
+    typeof frame.id === "string" &&
+    typeof frame.text === "string" &&
+    (frame.command === null || typeof frame.command === "string") &&
+    typeof frame.timestamp === "string"
+  ) {
+    const quote = frame.quote === null || frame.quote === undefined ? null : parseQuoteRef(frame.quote);
+
+    if (frame.quote !== null && frame.quote !== undefined && quote === null) {
+      return null;
+    }
+
+    return {
+      type: "chat.message",
+      id: frame.id,
+      text: frame.text,
+      quote,
+      command: frame.command,
+      timestamp: frame.timestamp,
+    };
+  }
+
+  if (
+    frame.type === "stream.token" &&
+    typeof frame.chapter_id === "string" &&
+    typeof frame.token === "string" &&
+    typeof frame.position === "number"
+  ) {
+    return {
+      type: "stream.token",
+      chapter_id: frame.chapter_id,
+      token: frame.token,
+      position: frame.position,
+    };
+  }
+
+  if (
+    frame.type === "stream.annotation" &&
+    frame.annotation !== null &&
+    typeof frame.annotation === "object"
+  ) {
+    return {
+      type: "stream.annotation",
+      annotation: frame.annotation as Record<string, unknown>,
+    };
+  }
+
+  if (
+    frame.type === "stream.complete" &&
+    typeof frame.chapter_id === "string" &&
+    typeof frame.word_count === "number"
+  ) {
+    return {
+      type: "stream.complete",
+      chapter_id: frame.chapter_id,
+      word_count: frame.word_count,
+    };
+  }
+
+  if (
+    frame.type === "stream.interrupted" &&
+    typeof frame.chapter_id === "string" &&
+    typeof frame.reason === "string" &&
+    typeof frame.position === "number"
+  ) {
+    return {
+      type: "stream.interrupted",
+      chapter_id: frame.chapter_id,
+      reason: frame.reason,
+      position: frame.position,
+    };
+  }
+
+  if (frame.type === "agent.status" && Array.isArray(frame.agents)) {
+    const agents = frame.agents;
+
+    if (
+      agents.every(
+        (agent) =>
+          agent &&
+          typeof agent === "object" &&
+          typeof (agent as Record<string, unknown>).kind === "string" &&
+          typeof (agent as Record<string, unknown>).status === "string",
+      )
+    ) {
+      return {
+        type: "agent.status",
+        agents: agents.map((agent) => ({
+          kind: (agent as Record<string, string>).kind,
+          status: (agent as Record<string, string>).status,
+        })),
+      };
+    }
+  }
+
+  if (
+    frame.type === "intervention.created" &&
+    typeof frame.intervention_id === "string" &&
+    typeof frame.novel_id === "string" &&
+    (frame.chapter_id === null || typeof frame.chapter_id === "string") &&
+    typeof frame.point === "string" &&
+    typeof frame.label === "string" &&
+    typeof frame.status === "string"
+  ) {
+    return {
+      type: "intervention.created",
+      intervention_id: frame.intervention_id,
+      novel_id: frame.novel_id,
+      chapter_id: frame.chapter_id,
+      point: frame.point,
+      label: frame.label,
+      status: frame.status,
+    };
+  }
+
+  if (
+    frame.type === "revision.hunk" &&
+    typeof frame.chapter_id === "string" &&
+    typeof frame.hunk_id === "string" &&
+    typeof frame.before === "string" &&
+    typeof frame.after === "string" &&
+    typeof frame.status === "string" &&
+    (frame.action === null || typeof frame.action === "string")
+  ) {
+    return {
+      type: "revision.hunk",
+      chapter_id: frame.chapter_id,
+      hunk_id: frame.hunk_id,
+      before: frame.before,
+      after: frame.after,
+      status: frame.status,
+      action: frame.action,
+    };
+  }
+
+  return null;
+}
+
 export function connectJobEvents(
   jobId: string,
-  onEvent: (event: JobEvent) => void,
+  onEvent: (event: WebsocketEvent) => void,
   options: JobEventConnectionOptions = {},
-): () => void {
+): JobEventConnection {
   let socket: WebSocket | null = null;
   let closed = false;
 
@@ -186,7 +450,7 @@ export function connectJobEvents(
           return;
         }
 
-        const event = parseJobEvent(message.data);
+        const event = parseJobEvent(message.data) ?? parseV2Frame(message.data);
 
         if (event) {
           onEvent(event);
@@ -199,7 +463,7 @@ export function connectJobEvents(
       }
     });
 
-  return () => {
+  function disconnect() {
     closed = true;
 
     if (
@@ -208,5 +472,19 @@ export function connectJobEvents(
     ) {
       socket.close();
     }
+  }
+
+  function sendFrame(frame: V2Frame): boolean {
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+
+    socket.send(JSON.stringify(frame));
+    return true;
+  }
+
+  return {
+    disconnect,
+    sendFrame,
   };
 }
