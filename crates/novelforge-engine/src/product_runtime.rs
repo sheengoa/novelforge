@@ -1055,6 +1055,7 @@ mod tests {
                     scene_id: None,
                     text: "林辰把火种线索藏在心底，没有向旁人透露。".to_owned(),
                 }],
+                context_facts: Vec::new(),
             },
         )
         .await
@@ -1157,6 +1158,7 @@ mod tests {
                     scene_id: None,
                     text: "林辰把火种线索藏在心底，没有向旁人透露。".to_owned(),
                 }],
+                context_facts: Vec::new(),
             },
         )
         .await

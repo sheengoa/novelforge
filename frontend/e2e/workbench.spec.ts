@@ -1,6 +1,15 @@
 import { expect, type Page, test } from "@playwright/test";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 
 test.describe.configure({ mode: "serial" });
+
+const execFileAsync = promisify(execFile);
+const e2eDatabaseUrl = "sqlite:.novelforge-e2e/novelforge.sqlite";
+const sessionStorageKey = "novelforge.session.v1";
+
+type NovelSummary = { novel_id: string; title: string };
+type ChapterSummary = { chapter_id: string; title: string };
 
 async function createNovelViaApi(page: Page, title = `Ash Crown ${Date.now()}`) {
   const response = await page.request.post("/api/novels", {
@@ -16,7 +25,56 @@ async function createNovelViaApi(page: Page, title = `Ash Crown ${Date.now()}`) 
   });
 
   expect(response.ok()).toBeTruthy();
-  return response.json() as Promise<{ novel_id: string; title: string }>;
+  return response.json() as Promise<NovelSummary>;
+}
+
+async function createChapterViaApi(page: Page, novelId: string, title = "第一章 余烬") {
+  const response = await page.request.post(`/api/novels/${novelId}/chapters`, {
+    headers: {
+      "content-type": "application/json",
+      "x-novelforge-session": "local-dev-token",
+    },
+    data: {
+      title,
+      draft: "",
+      length_target_min: 5200,
+      length_target_max: 5600,
+    },
+  });
+
+  expect(response.ok()).toBeTruthy();
+  return response.json() as Promise<ChapterSummary>;
+}
+
+async function firstChapterForNovel(page: Page, novelId: string) {
+  const response = await page.request.get(`/api/novels/${novelId}/chapters`, {
+    headers: {
+      "x-novelforge-session": "local-dev-token",
+    },
+  });
+
+  expect(response.ok()).toBeTruthy();
+  const body = (await response.json()) as { chapters: ChapterSummary[] };
+  return body.chapters[0] ?? createChapterViaApi(page, novelId);
+}
+
+async function selectNovelForNextLoad(page: Page, novel: NovelSummary, currentPage = "dashboard") {
+  await page.addInitScript(
+    ({ key, selectedNovel, pageName }) => {
+      window.localStorage.setItem(
+        key,
+        JSON.stringify({
+          version: 1,
+          currentNovelId: selectedNovel.novel_id,
+          currentNovelName: selectedNovel.title,
+          currentPage: pageName,
+          language: "zh",
+          theme: "light",
+        }),
+      );
+    },
+    { key: sessionStorageKey, selectedNovel: novel, pageName: currentPage },
+  );
 }
 
 async function seedDraftForNovel(page: Page, novelId: string, text: string) {
@@ -125,8 +183,26 @@ test("shows a clean empty state without demo data", async ({ page }) => {
   await expect(page.getByText("Hidden ember path")).toHaveCount(0);
 });
 
+test("shows the seeded demo novel as a selectable workbench novel", async ({ page }) => {
+  await execFileAsync("cargo", ["run", "-p", "novelforge-cli", "--", "demo-seed"], {
+    cwd: "..",
+    env: {
+      ...process.env,
+      NOVELFORGE_DATABASE_URL: e2eDatabaseUrl,
+    },
+  });
+
+  await page.goto("/");
+
+  await expect(page.getByRole("heading", { name: "NovelForge 工作台" })).toBeVisible();
+  await expect(page.getByText("Ember Ascendant", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "继续写作" })).toBeVisible();
+});
+
 test("shows the workbench dashboard smoke signals", async ({ page }) => {
   const novel = await createNovelViaApi(page);
+  await createChapterViaApi(page, novel.novel_id);
+  await selectNovelForNextLoad(page, novel);
   const job = await seedDraftForNovel(
     page,
     novel.novel_id,
@@ -169,6 +245,7 @@ test("shows the workbench dashboard smoke signals", async ({ page }) => {
   );
 
   await page.reload();
+  await page.getByRole("button", { name: "审稿" }).first().click();
   await expect(page.getByRole("heading", { name: "审稿仲裁" })).toBeVisible();
   await expect(page.getByText(/最终结论：/)).toBeVisible();
 });
@@ -229,6 +306,47 @@ test("creates a novel, edits a draft, and keeps state after reload", async ({ pa
   await page.reload();
   await expect(page.getByRole("heading", { name: "编辑器" })).toBeVisible();
   await expect(page.getByLabel("场景草稿")).toContainText("Lin Chen hides the ember clue from the archive");
+});
+
+test("creates a novel and writes the first chapter through the V2 chapter endpoint", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "新建小说" }).click();
+  await page.getByLabel("标题").fill("V2 First Chapter");
+  await page.getByLabel("目标读者").fill("Progression readers");
+  await page
+    .getByLabel("长期承诺")
+    .fill("A fallen heir rebuilds a flame empire.");
+  await page.getByRole("button", { name: "创建" }).click();
+  await expect(page.getByText("V2 First Chapter", { exact: true })).toBeVisible();
+
+  const novelsResponse = await page.request.get("/api/novels", {
+    headers: { "x-novelforge-session": "local-dev-token" },
+  });
+  expect(novelsResponse.ok()).toBeTruthy();
+  const novels = (await novelsResponse.json()) as {
+    novels: Array<{ novel_id: string; title: string }>;
+  };
+  const novel = novels.novels.find((item) => item.title === "V2 First Chapter");
+  expect(novel).toBeTruthy();
+  const chapter = await firstChapterForNovel(page, novel!.novel_id);
+
+  await page.getByRole("button", { name: "编辑器" }).click();
+  const draft = page.getByLabel("场景草稿");
+  await draft.fill("林辰把火种线索藏在心底，借雨夜掩护通过第一场试炼。");
+
+  const writeResponse = page.waitForResponse(
+    (response) =>
+      response.url().includes(`/api/novels/${novel!.novel_id}/chapters/${chapter.chapter_id}/write`) &&
+      response.request().method() === "POST",
+  );
+  await page.getByRole("button", { name: "提交章节" }).click();
+  const response = await writeResponse;
+
+  expect(response.ok()).toBeTruthy();
+  await expect(page.getByText("事件流 已连接")).toBeVisible();
+  await expectTaskStatusValue(page, "已接受", "3");
 });
 
 test("switches core workbench copy between Chinese and English", async ({ page }) => {

@@ -4,9 +4,11 @@ import {
   applyRevisionHunk,
   confirmQualityReport,
   createCharacter,
+  createMasterOutlineBranch,
   deferGuidedSetupCrossValidation,
   createNovel,
   getMasterOutline,
+  getNovelSettings,
   getWorldBible,
   exportNovel,
   listChapters,
@@ -25,6 +27,7 @@ import {
   recoverDraftConflict,
   recoverProviderConfig,
   startGeneratePreview,
+  startV2ChapterWrite,
   startWriteChapter,
   abandonMasterOutlineBranch,
   upsertWorldBible,
@@ -32,6 +35,7 @@ import {
   getGuidedSetupDraft,
   upsertGuidedSetupDraft,
   upsertMasterOutline,
+  upsertNovelSettings,
 } from "./client";
 
 describe("api client", () => {
@@ -138,6 +142,61 @@ describe("api client", () => {
         }),
       },
     );
+  });
+
+  it("roundtrips novel default length target settings", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: vi.fn().mockResolvedValue({
+          novel_id: "novel-1",
+          default_length_target_min: 5000,
+          default_length_target_max: 6000,
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: vi.fn().mockResolvedValue({
+          novel_id: "novel-1",
+          default_length_target_min: 5200,
+          default_length_target_max: 5600,
+        }),
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(getNovelSettings("novel-1")).resolves.toMatchObject({
+      default_length_target_min: 5000,
+      default_length_target_max: 6000,
+    });
+    await expect(
+      upsertNovelSettings("novel-1", {
+        default_length_target_min: 5200,
+        default_length_target_max: 5600,
+      }),
+    ).resolves.toMatchObject({
+      default_length_target_min: 5200,
+      default_length_target_max: 5600,
+    });
+
+    expect(fetchMock).toHaveBeenNthCalledWith(1, "/api/novels/novel-1/settings", {
+      headers: expect.objectContaining({
+        Accept: "application/json",
+        "x-novelforge-session": "local-dev-token",
+      }),
+    });
+    expect(fetchMock).toHaveBeenNthCalledWith(2, "/api/novels/novel-1/settings", {
+      method: "PUT",
+      headers: expect.objectContaining({
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "x-novelforge-session": "local-dev-token",
+      }),
+      body: JSON.stringify({
+        default_length_target_min: 5200,
+        default_length_target_max: 5600,
+      }),
+    });
   });
 
   it("roundtrips guided setup interview drafts", async () => {
@@ -468,6 +527,38 @@ describe("api client", () => {
         }),
       },
     );
+  });
+
+  it("posts master outline branch fork requests", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({
+        id: "branch-1",
+        parent_outline_id: "outline-1",
+        label: "主角黑化线",
+        status: "Active",
+        merged_from_branch_id: null,
+        created_at: "2026-07-01T00:01:00Z",
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      createMasterOutlineBranch("novel-1", { label: "主角黑化线" }),
+    ).resolves.toMatchObject({
+      id: "branch-1",
+      status: "Active",
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith("/api/novels/novel-1/outline/branches", {
+      method: "POST",
+      headers: expect.objectContaining({
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "x-novelforge-session": "local-dev-token",
+      }),
+      body: JSON.stringify({ label: "主角黑化线" }),
+    });
   });
 
   it("posts selected master outline branch merge decisions", async () => {
@@ -1189,6 +1280,38 @@ describe("api client", () => {
         "x-novelforge-session": "local-dev-token",
       }),
       body: JSON.stringify({
+        scene_drafts: [{ scene_id: null, text: "Lin Chen hides the ember clue." }],
+      }),
+    });
+  });
+
+  it("posts submitted scene drafts to the V2 chapter write route", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({
+        job_id: "job-1",
+        accepted_scene_count: 1,
+        blocked_scene_count: 0,
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await startV2ChapterWrite("novel-1", "chapter-1", {
+      idempotency_key: "write-1",
+      novel_id: "novel-1",
+      scene_drafts: [{ scene_id: null, text: "Lin Chen hides the ember clue." }],
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith("/api/novels/novel-1/chapters/chapter-1/write", {
+      method: "POST",
+      headers: expect.objectContaining({
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "x-novelforge-session": "local-dev-token",
+      }),
+      body: JSON.stringify({
+        idempotency_key: "write-1",
+        novel_id: "novel-1",
         scene_drafts: [{ scene_id: null, text: "Lin Chen hides the ember clue." }],
       }),
     });

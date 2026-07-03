@@ -37,6 +37,19 @@ pub struct ListNovelsResponse {
     pub novels: Vec<NovelSummary>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub struct NovelSettingsResponse {
+    pub novel_id: NovelId,
+    pub default_length_target_min: u32,
+    pub default_length_target_max: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub struct UpsertNovelSettingsRequest {
+    pub default_length_target_min: u32,
+    pub default_length_target_max: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CurrentReadModel {
     pub novel: Novel,
@@ -285,6 +298,11 @@ pub struct ListMasterOutlineBranchesResponse {
 pub struct MergeMasterOutlineBranchRequest {
     #[serde(default)]
     pub selections: Vec<MasterOutlineBranchMergeSelection>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CreateMasterOutlineBranchRequest {
+    pub label: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -793,6 +811,25 @@ impl ProviderSettingsRequest {
         }
 
         Ok(())
+    }
+}
+
+impl UpsertNovelSettingsRequest {
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        validate_length_target_range(
+            Some(self.default_length_target_min),
+            Some(self.default_length_target_max),
+        )
+    }
+}
+
+impl CreateMasterOutlineBranchRequest {
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        validate_trimmed_chars(
+            &self.label,
+            NOVEL_TITLE_MAX_CHARS,
+            "invalid_outline_branch_label",
+        )
     }
 }
 

@@ -252,7 +252,7 @@ fn build_team_read_model_from_provider_scenes(
     scenes: &ProviderScenes,
     target_chars: u32,
 ) -> CurrentReadModel {
-    let target_chars = target_chars.clamp(7_000, 10_000);
+    let target_chars = target_chars.max(1);
     let scene_texts = [&scenes.scene_1, &scenes.scene_2, &scenes.scene_3];
     let scene_targets = [
         (target_chars * 25 / 100, target_chars * 30 / 100),
@@ -455,7 +455,7 @@ pub fn build_team_context(
 }
 
 fn build_outline(ctx: &TeamContext, target_chars: u32) -> OutlineArtifact {
-    let target = target_chars.clamp(7_000, 10_000);
+    let target = target_chars.max(1);
     let scene_allocations = (0..3u8)
         .map(|index| {
             let (min_pct, max_pct) = match index {
@@ -500,7 +500,7 @@ fn build_writer_request(
     let target_chars = outline
         .map(|outline| outline.chapter_target_chars)
         .unwrap_or(7_000)
-        .clamp(7_000, 10_000);
+        .max(1);
     let mut prompt = format!(
         r#"Draft one xuanhuan progression chapter as exactly three continuous scenes.
 Return only compact JSON with exactly these string fields:
@@ -820,7 +820,9 @@ fn apply_director_to_read_model(read_model: &mut CurrentReadModel, director: &Di
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::team::context::{PipelineState, SubmittedSceneDraft, DEFAULT_MAX_ROUNDS};
+    use crate::team::context::{
+        KnowledgeFact, PipelineState, SubmittedSceneDraft, DEFAULT_MAX_ROUNDS,
+    };
     use novelforge_core::ids::{ChapterId, NovelId, PlotLineId};
     use novelforge_core::models::{
         AuthorIntent, CurrentFocus, OpeningPack, PlotLine, PlotLineKind, PlotLineStatus,
@@ -1087,6 +1089,22 @@ mod tests {
             .any(|summary| summary.contains("占位")));
     }
 
+    #[test]
+    fn team_read_model_preserves_shorter_configured_target() {
+        let ctx = base_ctx();
+        let scenes = ProviderScenes {
+            scene_1: "一".repeat(1_500),
+            scene_2: "二".repeat(2_000),
+            scene_3: "三".repeat(1_800),
+        };
+
+        let read_model = build_team_read_model_from_provider_scenes(&ctx, &scenes, 5_600);
+
+        assert_eq!(read_model.chapter_length.target_chars, 5_600);
+        assert_eq!(read_model.scenes[0].target_words_min, 1_400);
+        assert_eq!(read_model.scenes[1].target_words_max, 2_240);
+    }
+
     struct MessyPassProvider;
 
     #[async_trait::async_trait]
@@ -1339,7 +1357,7 @@ mod tests {
         let mut ctx = base_ctx();
         ctx.put_artifact(StageArtifact::Outline(OutlineArtifact {
             narrative_structure: "三幕递进".to_owned(),
-            chapter_target_chars: 7_000,
+            chapter_target_chars: 5_600,
             conflict_intensity: 7,
             scene_allocations: vec![SceneAllocation {
                 scene_index: 0,
@@ -1363,6 +1381,12 @@ mod tests {
         assert!(request.prompt.contains("\"scene_1\""));
         assert!(request.prompt.contains("\"scene_2\""));
         assert!(request.prompt.contains("\"scene_3\""));
+        assert!(request
+            .prompt
+            .contains("Chapter target: 5600 Chinese characters"));
+        assert!(request
+            .prompt
+            .contains("scene_1 setup: 1400-1680 Chinese characters"));
         assert!(request.prompt.contains("公开羞辱开场"));
         assert!(request.prompt.contains("主角在试炼台前隐忍"));
     }
@@ -1386,6 +1410,22 @@ mod tests {
         assert!(request.prompt.contains("修炼体系"));
         assert!(request.prompt.contains("配角必须有个人目标"));
         assert!(request.prompt.contains("章末必须留下钩子"));
+    }
+
+    #[test]
+    fn writer_request_includes_known_world_rules() {
+        let mut ctx = base_ctx();
+        ctx.known_facts.push(KnowledgeFact {
+            key: "world_rule.ember_scar".to_owned(),
+            value: "火纹禁制只会在雨夜显形".to_owned(),
+            source: "world_bible".to_owned(),
+        });
+
+        let request = build_writer_request(&ctx, &[]);
+
+        assert!(request.prompt.contains("已知事实"));
+        assert!(request.prompt.contains("world_rule.ember_scar"));
+        assert!(request.prompt.contains("火纹禁制只会在雨夜显形"));
     }
 
     /// 真实 provider 路径：Verify 经 AgentRunner 真正调用 LLM，产生 auditor:/continuity: telemetry。

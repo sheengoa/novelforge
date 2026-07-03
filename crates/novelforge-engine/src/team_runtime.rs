@@ -94,17 +94,19 @@ pub async fn persist_team_write_chapter_command(
             text: draft.text.clone(),
         })
         .collect();
+    let context_facts = command.context_facts.clone();
 
     // 1) 复用旧命令完成兼容的 job/事件/投影。
     let result = persist_submitted_write_chapter_command(pool, command).await?;
 
     // 2) 运行 Agent Team pipeline，补充 stage 历史与 Agent telemetry。
-    let ctx = build_team_context(
+    let mut ctx = build_team_context(
         &result.read_model,
         Some(result.job_id),
         team_drafts,
         DEFAULT_MAX_ROUNDS,
     );
+    ctx.known_facts.extend(context_facts);
     // pipeline 失败不应破坏已成功的兼容写章结果，记录后忽略。
     if let Err(error) = run_write_chapter_persisted_shadow(
         pool,
@@ -182,6 +184,7 @@ pub async fn persist_team_write_chapter_primary_command(
             text: draft.text.clone(),
         })
         .collect();
+    let context_facts = command.context_facts.clone();
     let submitted_scene_count = team_drafts.len();
 
     create_job_if_absent(
@@ -207,12 +210,13 @@ pub async fn persist_team_write_chapter_primary_command(
     )
     .await?;
 
-    let ctx = build_team_context(
+    let mut ctx = build_team_context(
         &base_read_model,
         Some(job_id),
         team_drafts,
         DEFAULT_MAX_ROUNDS,
     );
+    ctx.known_facts.extend(context_facts);
     let outcome = match run_write_chapter_persisted(
         pool,
         provider,
@@ -469,8 +473,10 @@ fn next_team_primary_event(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::team::context::KnowledgeFact;
     use novelforge_llm::mock::MockProvider;
-    use novelforge_llm::provider::{LlmRequest, LlmResponse};
+    use novelforge_llm::provider::{LlmCallStatus, LlmRequest, LlmResponse, LlmUsage};
+    use std::sync::{Arc, Mutex};
 
     struct FailingProvider;
 
@@ -478,6 +484,42 @@ mod tests {
     impl LlmProvider for FailingProvider {
         async fn complete(&self, _request: LlmRequest) -> anyhow::Result<LlmResponse> {
             anyhow::bail!("provider failed")
+        }
+    }
+
+    struct CapturingProvider {
+        prompts: Arc<Mutex<Vec<String>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl LlmProvider for CapturingProvider {
+        async fn complete(&self, request: LlmRequest) -> anyhow::Result<LlmResponse> {
+            let operation = request.operation.clone();
+            self.prompts.lock().unwrap().push(request.prompt);
+            let text = if operation == "draft_scenes" {
+                serde_json::json!({
+                    "scene_1": "林辰在雨夜压住火种，火纹没有显形，他继续观察试炼台边的暗流。",
+                    "scene_2": "沈秋步步紧逼，他以退为进，让对手的后手暴露在众人视线里。",
+                    "scene_3": "玄铁令在袖中发烫，守阁老人留下的线索把黑莲堂危险推到眼前。"
+                })
+                .to_string()
+            } else {
+                serde_json::json!({ "continuation": "补写试炼压力，保持火纹规则不变。" })
+                    .to_string()
+            };
+            Ok(LlmResponse {
+                text,
+                usage: LlmUsage {
+                    prompt_tokens: 10,
+                    completion_tokens: 20,
+                    total_tokens: 30,
+                },
+                finish_reason: "stop".to_owned(),
+                latency_ms: 1,
+                retry_count: 0,
+                status: LlmCallStatus::Ok,
+                provider_error_kind: None,
+            })
         }
     }
 
@@ -513,6 +555,7 @@ mod tests {
                 scene_id: None,
                 text: "主角在试炼台前隐忍，未暴露火种。".to_owned(),
             }],
+            context_facts: Vec::new(),
         };
 
         let result =
@@ -541,6 +584,7 @@ mod tests {
                 scene_id: None,
                 text: "主角在试炼台前隐忍，未暴露火种。".to_owned(),
             }],
+            context_facts: Vec::new(),
         };
 
         let result = persist_team_write_chapter_primary_command(
@@ -585,6 +629,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn team_primary_command_passes_context_facts_to_writer_prompt() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let prompts = Arc::new(Mutex::new(Vec::new()));
+        let provider = CapturingProvider {
+            prompts: Arc::clone(&prompts),
+        };
+
+        persist_team_write_chapter_primary_command(
+            &pool,
+            &provider,
+            "mock",
+            7_000,
+            SubmittedWriteChapterCommand {
+                novel_id: None,
+                idempotency_key: Some("team-primary-context-facts".to_owned()),
+                submissions: vec![crate::workflow::SubmittedSceneDraft {
+                    scene_id: None,
+                    text: "主角在试炼台前隐忍，未暴露火种。".to_owned(),
+                }],
+                context_facts: vec![KnowledgeFact {
+                    key: "world_rule.ember_scar".to_owned(),
+                    value: "火纹禁制只会在雨夜显形".to_owned(),
+                    source: "world_bible".to_owned(),
+                }],
+            },
+        )
+        .await
+        .unwrap();
+
+        let prompts = prompts.lock().unwrap();
+        assert!(prompts.iter().any(|prompt| {
+            prompt.contains("world_rule.ember_scar") && prompt.contains("火纹禁制只会在雨夜显形")
+        }));
+    }
+
+    #[tokio::test]
     async fn team_primary_command_rejects_explicit_novel_without_read_model() {
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         let missing_novel_id = novelforge_core::ids::NovelId::new();
@@ -601,6 +681,7 @@ mod tests {
                     scene_id: None,
                     text: "主角在试炼台前隐忍，未暴露火种。".to_owned(),
                 }],
+                context_facts: Vec::new(),
             },
         )
         .await
@@ -625,6 +706,7 @@ mod tests {
                     scene_id: None,
                     text: "主角在试炼台前隐忍，未暴露火种。".to_owned(),
                 }],
+                context_facts: Vec::new(),
             },
         )
         .await
@@ -642,6 +724,7 @@ mod tests {
                     scene_id: None,
                     text: "这次文本不同，但幂等键相同，不能创建新 job。".to_owned(),
                 }],
+                context_facts: Vec::new(),
             },
         )
         .await
@@ -675,6 +758,7 @@ mod tests {
                     scene_id: None,
                     text: "主角在试炼台前隐忍，未暴露火种。".to_owned(),
                 }],
+                context_facts: Vec::new(),
             },
         )
         .await
@@ -729,6 +813,7 @@ mod tests {
                     scene_id: None,
                     text: "主角在试炼台前隐忍，未暴露火种。".to_owned(),
                 }],
+                context_facts: Vec::new(),
             },
         )
         .await
@@ -784,6 +869,7 @@ mod tests {
                     scene_id: None,
                     text: "主角在试炼台前隐忍，未暴露火种。".to_owned(),
                 }],
+                context_facts: Vec::new(),
             },
         )
         .await
@@ -807,6 +893,7 @@ mod tests {
                     scene_id: None,
                     text: "重复提交文本不同，但应复用已完成 job 和事件重建投影。".to_owned(),
                 }],
+                context_facts: Vec::new(),
             },
         )
         .await
@@ -841,6 +928,7 @@ mod tests {
                     scene_id: None,
                     text: "主角在试炼台前隐忍，未暴露火种。".to_owned(),
                 }],
+                context_facts: Vec::new(),
             },
         )
         .await
@@ -886,6 +974,7 @@ mod tests {
                     scene_id: None,
                     text: "重复提交文本不同，但应复用已完成 job 和重放后的投影。".to_owned(),
                 }],
+                context_facts: Vec::new(),
             },
         )
         .await
@@ -927,6 +1016,7 @@ mod tests {
                         scene_id: None,
                         text: "主角在试炼台前隐忍，未暴露火种。".to_owned(),
                     }],
+                    context_facts: Vec::new(),
                 },
             )
             .await
@@ -970,6 +1060,7 @@ mod tests {
                         scene_id: None,
                         text: "主角在试炼台前隐忍，未暴露火种。".to_owned(),
                     }],
+                    context_facts: Vec::new(),
                 },
             )
             .await
@@ -996,6 +1087,7 @@ mod tests {
                     scene_id: None,
                     text: "主角在试炼台前隐忍，未暴露火种。".to_owned(),
                 }],
+                context_facts: Vec::new(),
             },
         )
         .await;

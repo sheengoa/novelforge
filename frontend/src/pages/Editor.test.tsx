@@ -13,6 +13,7 @@ vi.mock("../api/client", async () => {
     applyRevisionHunk: vi.fn(),
     cancelJob: vi.fn(),
     getMasterOutline: vi.fn(),
+    getNovelSettings: vi.fn(),
     getSceneDraft: vi.fn(),
     getWorldBible: vi.fn(),
     upsertWorldBible: vi.fn(),
@@ -30,7 +31,9 @@ vi.mock("../api/client", async () => {
     resolveIntervention: vi.fn(),
     retryJob: vi.fn(),
     saveSceneDraft: vi.fn(),
+    startV2ChapterWrite: vi.fn(),
     startWriteChapter: vi.fn(),
+    upsertNovelSettings: vi.fn(),
   };
 });
 
@@ -38,6 +41,7 @@ import {
   applyRevisionHunk,
   cancelJob,
   getMasterOutline,
+  getNovelSettings,
   getSceneDraft,
   getWorldBible,
   upsertWorldBible,
@@ -55,12 +59,15 @@ import {
   resolveIntervention,
   retryJob,
   saveSceneDraft,
+  startV2ChapterWrite,
   startWriteChapter,
+  upsertNovelSettings,
 } from "../api/client";
 
 const mockedApplyRevisionHunk = vi.mocked(applyRevisionHunk);
 const mockedCancelJob = vi.mocked(cancelJob);
 const mockedGetMasterOutline = vi.mocked(getMasterOutline);
+const mockedGetNovelSettings = vi.mocked(getNovelSettings);
 const mockedGetSceneDraft = vi.mocked(getSceneDraft);
 const mockedGetWorldBible = vi.mocked(getWorldBible);
 const mockedUpsertWorldBible = vi.mocked(upsertWorldBible);
@@ -78,7 +85,9 @@ const mockedRecoverDraftConflict = vi.mocked(recoverDraftConflict);
 const mockedResolveIntervention = vi.mocked(resolveIntervention);
 const mockedRetryJob = vi.mocked(retryJob);
 const mockedSaveSceneDraft = vi.mocked(saveSceneDraft);
+const mockedStartV2ChapterWrite = vi.mocked(startV2ChapterWrite);
 const mockedStartWriteChapter = vi.mocked(startWriteChapter);
+const mockedUpsertNovelSettings = vi.mocked(upsertNovelSettings);
 
 function resetEditorStore() {
   useEditorStore.setState(useEditorStore.getInitialState(), true);
@@ -112,6 +121,29 @@ function resetSessionStore() {
   });
 }
 
+function mockCurrentChapter() {
+  mockedListChapters.mockResolvedValue({
+    chapters: [
+      {
+        chapter_id: "00000000-0000-0000-0000-000000000301",
+        novel_id: "00000000-0000-0000-0000-000000000201",
+        chapter_number: 1,
+        title: "第一章",
+        draft: "",
+        content: "",
+        annotations: [],
+        word_count: 0,
+        length_target_min: null,
+        length_target_max: null,
+        status: "draft",
+        created_at: "2026-07-01T00:00:00Z",
+        updated_at: "2026-07-01T00:00:00Z",
+        published_at: null,
+      },
+    ],
+  });
+}
+
 describe("Editor", () => {
   beforeEach(() => {
     window.localStorage.removeItem("novelforge.editor.defaultWordCountTarget");
@@ -134,6 +166,11 @@ describe("Editor", () => {
       locations: [],
       timeline: [],
     });
+    mockedGetNovelSettings.mockResolvedValue({
+      novel_id: "00000000-0000-0000-0000-000000000201",
+      default_length_target_min: 7000,
+      default_length_target_max: 10000,
+    });
     mockedListCharacters.mockResolvedValue({ characters: [] });
     mockedGetGuidedSetupDraft.mockResolvedValue({
       current_step: null,
@@ -153,6 +190,7 @@ describe("Editor", () => {
     mockedApplyRevisionHunk.mockReset();
     mockedCancelJob.mockReset();
     mockedGetSceneDraft.mockReset();
+    mockedGetNovelSettings.mockReset();
     mockedGetWorldBible.mockReset();
     mockedUpsertWorldBible.mockReset();
     mockedListCharacters.mockReset();
@@ -169,7 +207,9 @@ describe("Editor", () => {
     mockedRecoverDraftConflict.mockReset();
     mockedRetryJob.mockReset();
     mockedSaveSceneDraft.mockReset();
+    mockedStartV2ChapterWrite.mockReset();
     mockedStartWriteChapter.mockReset();
+    mockedUpsertNovelSettings.mockReset();
     resetEditorStore();
     resetSessionStore();
   });
@@ -207,10 +247,14 @@ describe("Editor", () => {
       currentTaskId: null,
       websocketStatus: "idle",
     });
-    mockedStartWriteChapter.mockRejectedValue(new Error("provider offline"));
+    mockCurrentChapter();
+    mockedStartV2ChapterWrite.mockRejectedValue(new Error("provider offline"));
 
     render(<Editor />);
 
+    await waitFor(() => {
+      expect(mockedListChapters).toHaveBeenCalled();
+    });
     fireEvent.click(screen.getByRole("button", { name: "提交章节" }));
 
     expect((await screen.findByRole("alert")).textContent).toContain(
@@ -228,10 +272,14 @@ describe("Editor", () => {
       currentNovelId: "00000000-0000-0000-0000-000000000201",
       currentNovelName: "Ash Crown",
     });
-    mockedStartWriteChapter.mockRejectedValue(new Error("provider timeout"));
+    mockCurrentChapter();
+    mockedStartV2ChapterWrite.mockRejectedValue(new Error("provider timeout"));
 
     render(<Editor />);
 
+    await waitFor(() => {
+      expect(mockedListChapters).toHaveBeenCalled();
+    });
     fireEvent.click(screen.getByRole("button", { name: "提交章节" }));
 
     expect(await screen.findByText(/AI 服务响应超时/)).toBeTruthy();
@@ -242,10 +290,14 @@ describe("Editor", () => {
       currentNovelId: "00000000-0000-0000-0000-000000000201",
       currentNovelName: "Ash Crown",
     });
-    mockedStartWriteChapter.mockRejectedValue(new Error("malformed JSON provider payload"));
+    mockCurrentChapter();
+    mockedStartV2ChapterWrite.mockRejectedValue(new Error("malformed JSON provider payload"));
 
     render(<Editor />);
 
+    await waitFor(() => {
+      expect(mockedListChapters).toHaveBeenCalled();
+    });
     fireEvent.click(screen.getByRole("button", { name: "提交章节" }));
 
     expect(await screen.findByText(/模型返回了非 JSON 格式的输出/)).toBeTruthy();
@@ -332,7 +384,8 @@ describe("Editor", () => {
       currentNovelId: "00000000-0000-0000-0000-000000000201",
       currentNovelName: "Ash Crown",
     });
-    mockedStartWriteChapter.mockResolvedValue({
+    mockCurrentChapter();
+    mockedStartV2ChapterWrite.mockResolvedValue({
       job_id: "00000000-0000-0000-0000-000000000999",
       accepted_scene_count: 1,
       blocked_scene_count: 0,
@@ -340,21 +393,28 @@ describe("Editor", () => {
 
     render(<Editor />);
 
+    await waitFor(() => {
+      expect(mockedListChapters).toHaveBeenCalled();
+    });
     const draft = screen.getByLabelText("场景草稿");
     fireEvent.change(draft, { target: { value: "Lin Chen hides the ember clue." } });
     fireEvent.click(screen.getByRole("button", { name: "提交章节" }));
 
     await waitFor(() => {
-      expect(mockedStartWriteChapter).toHaveBeenCalledWith({
-        idempotency_key: expect.any(String),
-        novel_id: "00000000-0000-0000-0000-000000000201",
-        scene_drafts: [
-          {
-            scene_id: "00000000-0000-0000-0000-000000000113",
-            text: "Lin Chen hides the ember clue.",
-          },
-        ],
-      });
+      expect(mockedStartV2ChapterWrite).toHaveBeenCalledWith(
+        "00000000-0000-0000-0000-000000000201",
+        "00000000-0000-0000-0000-000000000301",
+        {
+          idempotency_key: expect.any(String),
+          novel_id: "00000000-0000-0000-0000-000000000201",
+          scene_drafts: [
+            {
+              scene_id: "00000000-0000-0000-0000-000000000113",
+              text: "Lin Chen hides the ember clue.",
+            },
+          ],
+        },
+      );
     });
   });
 
@@ -1272,6 +1332,11 @@ describe("Editor", () => {
       currentNovelName: "Ash Crown",
     });
     mockedGetSceneDraft.mockResolvedValue(null);
+    mockedUpsertNovelSettings.mockResolvedValue({
+      novel_id: "00000000-0000-0000-0000-000000000201",
+      default_length_target_min: 5000,
+      default_length_target_max: 6500,
+    });
     mockedListChapters.mockResolvedValue({
       chapters: [
         {
@@ -2191,6 +2256,15 @@ describe("Editor", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "保存默认字数范围" }));
 
+    await waitFor(() => {
+      expect(mockedUpsertNovelSettings).toHaveBeenCalledWith(
+        "00000000-0000-0000-0000-000000000201",
+        {
+          default_length_target_min: 5000,
+          default_length_target_max: 6500,
+        },
+      );
+    });
     expect(await screen.findByText("18 / 5000-6500")).toBeTruthy();
   });
 

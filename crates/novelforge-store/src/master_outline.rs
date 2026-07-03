@@ -242,7 +242,7 @@ pub async fn insert_master_outline_tree_with_event(
     record_master_outline_tree_event(pool, outline, arcs_with_beats).await
 }
 
-async fn record_master_outline_tree_event(
+pub async fn record_master_outline_tree_event(
     pool: &SqlitePool,
     outline: &MasterOutlineRow,
     arcs_with_beats: &[(ArcRow, Vec<MasterBeatRow>)],
@@ -1043,12 +1043,41 @@ pub async fn insert_chapter_anchor(pool: &SqlitePool, row: &ChapterAnchorRow) ->
     Ok(())
 }
 
+pub async fn upsert_chapter_anchor(pool: &SqlitePool, row: &ChapterAnchorRow) -> Result<()> {
+    sqlx::query(
+        r#"
+        INSERT INTO chapter_anchor (
+            id, chapter_id, beat_id, constraints_json, was_satisfied,
+            fidelity_score, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            constraints_json = excluded.constraints_json,
+            was_satisfied = excluded.was_satisfied,
+            fidelity_score = excluded.fidelity_score
+        "#,
+    )
+    .bind(row.id.to_string())
+    .bind(row.chapter_id.0.to_string())
+    .bind(row.beat_id.to_string())
+    .bind(&row.constraints_json)
+    .bind(
+        row.was_satisfied
+            .map(|value| if value { 1_i64 } else { 0_i64 }),
+    )
+    .bind(row.fidelity_score)
+    .bind(&row.created_at)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 pub async fn insert_chapter_anchor_with_event(
     pool: &SqlitePool,
     novel_id: NovelId,
     row: &ChapterAnchorRow,
 ) -> Result<()> {
-    insert_chapter_anchor(pool, row).await?;
+    upsert_chapter_anchor(pool, row).await?;
 
     let event_store = crate::EventStore::new(pool.clone());
     let expected_version = event_store

@@ -95,14 +95,8 @@ pub fn render_writer_context(
         parts.push(render_revise_focus(revise_focus));
     }
 
-    if !ctx.known_facts.is_empty() {
-        let facts = ctx
-            .known_facts
-            .iter()
-            .map(|fact| format!("  - {} = {}（来源：{}）", fact.key, fact.value, fact.source))
-            .collect::<Vec<_>>()
-            .join("\n");
-        parts.push(format!("已知事实：\n{facts}"));
+    if let Some(facts) = render_known_facts(ctx) {
+        parts.push(facts);
     }
 
     parts.join("\n\n")
@@ -124,20 +118,38 @@ pub fn render_revise_focus(revise_focus: &[ReviseFocus]) -> String {
 
 /// Auditor 阶段上下文：draft、must_keep、must_avoid、taboo checks。
 pub fn render_auditor_context(ctx: &TeamContext, draft_text: &str) -> String {
+    let known_facts = render_known_facts(ctx)
+        .map(|facts| format!("{facts}\n"))
+        .unwrap_or_default();
     format!(
-        "必须保持：{must_keep}\n必须避免：{must_avoid}\n禁忌检查：{taboo}\n\n\
+        "{known_facts}必须保持：{must_keep}\n必须避免：{must_avoid}\n禁忌检查：{taboo}\n\n\
          故事质量审查维度：\n\
          - 天降线索：关键线索必须来自人物选择、前文铺垫、帮手布局或派系行动，不能靠随手捡到、偶然撞见解决。\n\
          - 反派降智：反派行动必须有动机、后手、掩护、内应或撤退方案，身份越高越不能粗糙莽撞。\n\
          - 轻量设定：修炼体系、宗门层级、派系利益、黑莲堂动机要穿插在动作和对话中，避免读者看不懂规则。\n\
          - 配角功能化：重要配角需要个人目标、记忆点或持续支线，不能只作为一次性递线索工具。\n\
-         - 章末钩子：章节结尾必须留下具体未解压力、选择、线索或危险，避免冲突结束后直接跳转。\n\n\
+        - 章末钩子：章节结尾必须留下具体未解压力、选择、线索或危险，避免冲突结束后直接跳转。\n\n\
          章节正文：\n{draft}",
+        known_facts = known_facts,
         must_keep = join_or_none(&ctx.author_intent.must_keep),
         must_avoid = join_or_none(&ctx.author_intent.must_avoid),
         taboo = join_or_none(&ctx.opening_pack.taboo_checks),
         draft = draft_text,
     )
+}
+
+fn render_known_facts(ctx: &TeamContext) -> Option<String> {
+    if ctx.known_facts.is_empty() {
+        return None;
+    }
+
+    let facts = ctx
+        .known_facts
+        .iter()
+        .map(|fact| format!("  - {} = {}（来源：{}）", fact.key, fact.value, fact.source))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some(format!("已知事实：\n{facts}"))
 }
 
 /// Continuity 阶段上下文：draft、previous promises、active plotlines。
@@ -232,7 +244,9 @@ mod tests {
     use super::*;
     use crate::agent_runtime::AgentKind;
     use crate::team::artifacts::{OutlineArtifact, SceneAllocation};
-    use crate::team::context::{PipelineState, SubmittedSceneDraft, DEFAULT_MAX_ROUNDS};
+    use crate::team::context::{
+        KnowledgeFact, PipelineState, SubmittedSceneDraft, DEFAULT_MAX_ROUNDS,
+    };
     use crate::team::registry::AgentRegistry;
     use novelforge_core::ids::NovelId;
     use novelforge_core::models::{AuthorIntent, CurrentFocus, OpeningPack};
@@ -367,6 +381,22 @@ mod tests {
         assert!(rendered.contains("配角功能化"));
         assert!(rendered.contains("章末钩子"));
         assert!(rendered.contains("修炼体系"));
+    }
+
+    #[test]
+    fn auditor_context_includes_known_facts() {
+        let mut ctx = ctx();
+        ctx.known_facts.push(KnowledgeFact {
+            key: "world_rule.ember_scar".to_owned(),
+            value: "火纹禁制只会在雨夜显形".to_owned(),
+            source: "world_bible".to_owned(),
+        });
+
+        let rendered = render_auditor_context(&ctx, "正文");
+
+        assert!(rendered.contains("已知事实"));
+        assert!(rendered.contains("world_rule.ember_scar"));
+        assert!(rendered.contains("火纹禁制只会在雨夜显形"));
     }
 
     #[test]

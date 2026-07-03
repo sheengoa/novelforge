@@ -638,6 +638,9 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+        let novels = novelforge_store::novels::list_novels(&pool).await.unwrap();
+        assert_eq!(novels.len(), 1);
+        assert_eq!(novels[0].title, "Ember Ascendant");
 
         let report = run_doctor(&database_url).await;
         assert_eq!(report.projection_check, "current");

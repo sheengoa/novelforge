@@ -240,7 +240,7 @@ fn build_chapter_length_diagnostics_with_rounds(
     continuation_rounds_used: u8,
     remaining_rounds: u8,
 ) -> ChapterLengthDiagnostics {
-    let target_chars = target_chars.clamp(7_000, 10_000);
+    let target_chars = target_chars.max(1);
     let min_acceptable_chars = target_chars * 9 / 10;
     let actual_chars = count_chinese_chapter_chars(&read_model.chapter_draft.chapter_text);
     let needs_continuation = actual_chars < min_acceptable_chars;
@@ -790,7 +790,7 @@ fn build_workflow_result_from_provider_scenes(
 
 pub fn build_provider_read_model(scenes: &ProviderScenes, target_chars: u32) -> CurrentReadModel {
     let mut read_model = build_demo_read_model();
-    let target_chars = target_chars.clamp(7_000, 10_000);
+    let target_chars = target_chars.max(1);
     let scene_texts = [&scenes.scene_1, &scenes.scene_2, &scenes.scene_3];
     let scene_targets = [
         (target_chars * 25 / 100, target_chars * 30 / 100),
@@ -1375,6 +1375,33 @@ mod tests {
         assert!(diagnostics.needs_continuation);
         assert_eq!(diagnostics.remaining_rounds, 2);
         assert!(diagnostics.recommended_scene_id.is_some());
+    }
+
+    #[test]
+    fn chapter_length_diagnostics_preserves_shorter_configured_target() {
+        let mut read_model = build_demo_read_model();
+        read_model.chapter_draft.chapter_text = "玄".repeat(4_800);
+
+        let diagnostics = build_chapter_length_diagnostics(&read_model, 5_600, 2);
+
+        assert_eq!(diagnostics.target_chars, 5_600);
+        assert_eq!(diagnostics.min_acceptable_chars, 5_040);
+        assert!(diagnostics.needs_continuation);
+    }
+
+    #[test]
+    fn provider_read_model_preserves_shorter_configured_target() {
+        let scenes = ProviderScenes {
+            scene_1: "一".repeat(1_500),
+            scene_2: "二".repeat(2_000),
+            scene_3: "三".repeat(1_800),
+        };
+
+        let read_model = build_provider_read_model(&scenes, 5_600);
+
+        assert_eq!(read_model.chapter_length.target_chars, 5_600);
+        assert_eq!(read_model.scenes[0].target_words_min, 1_400);
+        assert_eq!(read_model.scenes[1].target_words_max, 2_240);
     }
 
     #[test]

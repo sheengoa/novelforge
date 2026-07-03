@@ -8,6 +8,7 @@ pub mod interventions;
 pub mod job_queue;
 pub mod jobs;
 pub mod master_outline;
+pub mod novel_settings;
 pub mod novels;
 pub mod operation_history;
 pub mod plotlines;
@@ -37,6 +38,7 @@ mod phase_2_schema_tests {
         for table_name in [
             "local_users",
             "novels",
+            "novel_settings",
             "provider_configs",
             "provider_routes",
             "scene_draft_revisions",

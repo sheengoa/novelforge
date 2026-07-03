@@ -99,6 +99,17 @@ export type ListChaptersResponse = {
   chapters: ChapterResponse[];
 };
 
+export type NovelSettingsResponse = {
+  novel_id: string;
+  default_length_target_min: number;
+  default_length_target_max: number;
+};
+
+export type UpsertNovelSettingsRequest = {
+  default_length_target_min: number;
+  default_length_target_max: number;
+};
+
 export type ApplyRevisionHunkRequest = {
   hunk_id: string;
   before: string;
@@ -188,6 +199,10 @@ export type MasterOutlineBranchDiffItem = {
 };
 
 export type MasterOutlineBranchMergeDecision = "use_branch" | "keep_main";
+
+export type CreateMasterOutlineBranchRequest = {
+  label: string;
+};
 
 export type MergeMasterOutlineBranchRequest = {
   selections: Array<{
@@ -773,6 +788,23 @@ export async function listMasterOutlineBranches(
   return response.json() as Promise<ListMasterOutlineBranchesResponse>;
 }
 
+export async function createMasterOutlineBranch(
+  novelId: string,
+  request: CreateMasterOutlineBranchRequest,
+): Promise<MasterOutlineBranchResponse> {
+  const response = await fetch(`/api/novels/${encodeURIComponent(novelId)}/outline/branches`, {
+    method: "POST",
+    headers: apiHeaders(true),
+    body: JSON.stringify(request),
+  });
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to create master outline branch");
+  }
+
+  return response.json() as Promise<MasterOutlineBranchResponse>;
+}
+
 export async function listMasterOutlineSnapshots(
   novelId: string,
 ): Promise<ListMasterOutlineSnapshotsResponse> {
@@ -1071,6 +1103,33 @@ export async function getCurrentReadModel(novelId?: string | null): Promise<Curr
 export async function startWriteChapter(
   request?: StartWriteChapterRequest,
 ): Promise<StartWriteChapterResponse> {
+  return startWriteChapterCompat(request);
+}
+
+export async function startV2ChapterWrite(
+  novelId: string,
+  chapterId: string,
+  request: StartWriteChapterRequest,
+): Promise<StartWriteChapterResponse> {
+  const response = await fetch(
+    `/api/novels/${encodeURIComponent(novelId)}/chapters/${encodeURIComponent(chapterId)}/write`,
+    {
+      method: "POST",
+      headers: apiHeaders(true),
+      body: JSON.stringify(request),
+    },
+  );
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to start chapter writing job");
+  }
+
+  return response.json() as Promise<StartWriteChapterResponse>;
+}
+
+export async function startWriteChapterCompat(
+  request?: StartWriteChapterRequest,
+): Promise<StartWriteChapterResponse> {
   const response = await fetch("/api/jobs/write-chapter", {
     method: "POST",
     headers: apiHeaders(Boolean(request)),
@@ -1179,6 +1238,35 @@ export async function saveSceneDraft(
   }
 
   return response.json() as Promise<SceneDraftResponse>;
+}
+
+export async function getNovelSettings(novelId: string): Promise<NovelSettingsResponse> {
+  const response = await fetch(`/api/novels/${novelId}/settings`, {
+    headers: apiHeaders(),
+  });
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to fetch novel settings");
+  }
+
+  return response.json() as Promise<NovelSettingsResponse>;
+}
+
+export async function upsertNovelSettings(
+  novelId: string,
+  request: UpsertNovelSettingsRequest,
+): Promise<NovelSettingsResponse> {
+  const response = await fetch(`/api/novels/${novelId}/settings`, {
+    method: "PUT",
+    headers: apiHeaders(true),
+    body: JSON.stringify(request),
+  });
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to save novel settings");
+  }
+
+  return response.json() as Promise<NovelSettingsResponse>;
 }
 
 export async function getSettings(): Promise<SettingsResponse> {

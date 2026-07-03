@@ -28,6 +28,7 @@ import {
   applyRevisionHunk,
   cancelJob,
   getMasterOutline,
+  getNovelSettings,
   getSceneDraft,
   getWorldBible,
   getGuidedSetupDraft,
@@ -45,7 +46,8 @@ import {
   retryJob,
   saveSceneDraft,
   startGeneratePreview,
-  startWriteChapter,
+  startV2ChapterWrite,
+  upsertNovelSettings,
   upsertWorldBible,
   type CharacterResponse,
   type CrossEntityFinding,
@@ -1058,8 +1060,41 @@ export function Editor() {
         : guidedInterviewStep === "world"
           ? GUIDE_WORLD_QUICK_REPLIES
           : guidedInterviewStep === "arcs"
-            ? GUIDE_ARC_QUICK_REPLIES
-            : guidedCrossValidationQuickReplies ?? DIRECTOR_QUICK_REPLIES;
+          ? GUIDE_ARC_QUICK_REPLIES
+          : guidedCrossValidationQuickReplies ?? DIRECTOR_QUICK_REPLIES;
+
+  useEffect(() => {
+    let active = true;
+
+    async function loadNovelWordCountTarget() {
+      if (!currentNovelId) {
+        return;
+      }
+
+      try {
+        const settings = await getNovelSettings(currentNovelId);
+        if (!active) {
+          return;
+        }
+        const target = {
+          min: settings.default_length_target_min,
+          max: settings.default_length_target_max,
+        };
+        if (isValidWordCountTarget(target)) {
+          setDefaultWordCountTarget(target);
+          saveDefaultWordCountTarget(target);
+        }
+      } catch {
+        // Keep the locally cached target when backend settings are unavailable.
+      }
+    }
+
+    void loadNovelWordCountTarget();
+
+    return () => {
+      active = false;
+    };
+  }, [currentNovelId]);
 
   useEffect(() => {
     if (pendingIntervention?.point !== "character_change") {
@@ -1452,6 +1487,10 @@ export function Editor() {
       setSubmitError(t("editor.selectNovelFirst"));
       return;
     }
+    if (!currentChapterId) {
+      setSubmitError(t("editor.chapterUnavailable"));
+      return;
+    }
 
     setSubmitError(null);
     setSubmitRecoveryHint(null);
@@ -1459,7 +1498,7 @@ export function Editor() {
 
     try {
       const idempotencyKey = globalThis.crypto?.randomUUID?.() ?? `${currentSceneId}-${Date.now()}`;
-      const result = await startWriteChapter({
+      const result = await startV2ChapterWrite(currentNovelId, currentChapterId, {
         idempotency_key: idempotencyKey,
         novel_id: currentNovelId,
         scene_drafts: [
@@ -1841,7 +1880,7 @@ export function Editor() {
     );
   }
 
-  function handleSaveWordCountTarget() {
+  async function handleSaveWordCountTarget() {
     const target = {
       min: Number(wordCountTargetDraft.min),
       max: Number(wordCountTargetDraft.max),
@@ -1852,11 +1891,27 @@ export function Editor() {
       return;
     }
 
-    setDefaultWordCountTarget(target);
-    saveDefaultWordCountTarget(target);
-    setSubmitError(null);
-    setActionMessage("默认字数范围已更新。");
-    setIsWordCountSettingsOpen(false);
+    try {
+      const saved = currentNovelId
+        ? await upsertNovelSettings(currentNovelId, {
+            default_length_target_min: target.min,
+            default_length_target_max: target.max,
+          })
+        : null;
+      const savedTarget = saved
+        ? {
+            min: saved.default_length_target_min,
+            max: saved.default_length_target_max,
+          }
+        : target;
+      setDefaultWordCountTarget(savedTarget);
+      saveDefaultWordCountTarget(savedTarget);
+      setSubmitError(null);
+      setActionMessage("默认字数范围已更新。");
+      setIsWordCountSettingsOpen(false);
+    } catch (error) {
+      setSubmitError(error instanceof Error ? error.message : "默认字数范围保存失败。");
+    }
   }
 
   function handleSubmitPlanningModify() {

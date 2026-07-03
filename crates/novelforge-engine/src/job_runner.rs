@@ -183,6 +183,11 @@ async fn repair_quote_hunks(
                 return Ok(hunks);
             }
         }
+        bail!(
+            "provider revision repair failed self-check after {} attempts: {}",
+            MAX_REVISION_REPAIR_ATTEMPTS,
+            retry_reason.unwrap_or_else(|| "empty provider response".to_owned())
+        );
     }
 
     Ok(vec![RevisionRepairHunk {
@@ -1024,7 +1029,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn revision_repair_job_allows_three_self_check_attempts_before_fallback() {
+    async fn revision_repair_job_with_provider_fails_after_three_self_check_attempts() {
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         let novel_id = NovelId::new();
         let chapter_id = ChapterId::new();
@@ -1093,7 +1098,7 @@ mod tests {
         .await
         .unwrap();
 
-        let hunk_id = run_revision_repair_job_with_provider(
+        let error = run_revision_repair_job_with_provider(
             &pool,
             &job.queue_job_id,
             &SequencedRevisionProvider {
@@ -1112,7 +1117,7 @@ mod tests {
                     .to_string(),
                     serde_json::json!({
                         "hunks": [
-                            { "before": "自己还有退路", "after": "自己绝无退路" }
+                            { "before": "自己还有退路", "after": "自己还有退路" }
                         ]
                     })
                     .to_string(),
@@ -1121,16 +1126,16 @@ mod tests {
             },
         )
         .await
-        .unwrap();
+        .unwrap_err();
 
+        assert!(error
+            .to_string()
+            .contains("provider revision repair failed self-check"));
         let repaired = load_chapter_by_id(&pool, novel_id, chapter_id)
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(
-            repaired.content.as_deref(),
-            Some("林越低声说，自己绝无退路。山风仍旧温柔。")
-        );
+        assert_eq!(repaired.content.as_deref(), Some(original));
         let requests = seen_requests.lock().unwrap().clone();
         assert_eq!(requests.len(), 3);
         assert!(requests[1].prompt.contains("没有产生实际改写"));
@@ -1146,9 +1151,7 @@ mod tests {
                 event.event_type == novelforge_core::events::DomainEventType::RevisionHunkCreated
             })
             .collect();
-        assert_eq!(hunk_events.len(), 1);
-        assert_eq!(hunk_events[0].payload_json["hunk_id"], hunk_id);
-        assert_eq!(hunk_events[0].payload_json["after"], "自己绝无退路");
+        assert!(hunk_events.is_empty());
     }
 
     #[tokio::test]

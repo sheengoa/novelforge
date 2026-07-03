@@ -232,6 +232,10 @@ fn app_with_pool_token_and_static(
             get(routes::list_novels).post(routes::create_novel),
         )
         .route(
+            "/api/novels/:novel_id/settings",
+            get(routes::get_novel_settings).put(routes::upsert_novel_settings),
+        )
+        .route(
             "/api/novels/:novel_id/scenes/:scene_id/draft",
             get(routes::get_scene_draft).put(routes::save_scene_draft),
         )
@@ -256,6 +260,10 @@ fn app_with_pool_token_and_static(
             post(routes::apply_revision_hunk),
         )
         .route(
+            "/api/novels/:novel_id/chapters/:chapter_id/write",
+            post(routes::write_v2_chapter),
+        )
+        .route(
             "/api/novels/:novel_id/outline",
             get(routes::get_master_outline).put(routes::upsert_master_outline),
         )
@@ -269,7 +277,7 @@ fn app_with_pool_token_and_static(
         )
         .route(
             "/api/novels/:novel_id/outline/branches",
-            get(routes::list_master_outline_branches),
+            get(routes::list_master_outline_branches).post(routes::create_master_outline_branch),
         )
         .route(
             "/api/novels/:novel_id/outline/branches/:branch_id/merge",
@@ -4099,6 +4107,101 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn master_outline_branch_create_route_forks_active_outline_tree() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+        let novel_id = novelforge_core::ids::NovelId::new();
+        let outline = novelforge_store::master_outline::MasterOutlineRow {
+            id: uuid::Uuid::now_v7(),
+            novel_id,
+            branch_id: None,
+            version: 1,
+            title: "九霄之巅".to_owned(),
+            premise: "废柴少年踏上巅峰".to_owned(),
+            ending_anchor: "主角站在九霄之巅".to_owned(),
+            status: "Active".to_owned(),
+            created_at: "2026-07-01T00:00:00Z".to_owned(),
+            updated_at: "2026-07-01T00:00:00Z".to_owned(),
+        };
+        novelforge_store::master_outline::insert_master_outline(&pool, &outline)
+            .await
+            .unwrap();
+        let arc = novelforge_store::master_outline::ArcRow {
+            id: uuid::Uuid::now_v7(),
+            outline_id: outline.id,
+            arc_index: 1,
+            title: "深渊觉醒".to_owned(),
+            summary: "废柴现世到传承觉醒".to_owned(),
+            chapter_range_start: Some(1),
+            chapter_range_end: Some(15),
+            status: "Draft".to_owned(),
+            created_at: "2026-07-01T00:00:00Z".to_owned(),
+            updated_at: "2026-07-01T00:00:00Z".to_owned(),
+        };
+        novelforge_store::master_outline::insert_arc(&pool, &arc)
+            .await
+            .unwrap();
+        let beat = novelforge_store::master_outline::MasterBeatRow {
+            id: uuid::Uuid::now_v7(),
+            arc_id: arc.id,
+            beat_type: "Setup".to_owned(),
+            chapter_slot: Some(1),
+            anchored: true,
+            intensity: 0.5,
+            summary: "废柴现世".to_owned(),
+            constraints_json: r#"[{"kind":"MustHappen","description":"主角被抛弃"}]"#.to_owned(),
+            foreshadowing_json: "[]".to_owned(),
+            character_refs_json: "[]".to_owned(),
+            plotlines_json: "[]".to_owned(),
+            dependencies_json: "[]".to_owned(),
+            sort_order: 1,
+            created_at: "2026-07-01T00:00:00Z".to_owned(),
+            updated_at: "2026-07-01T00:00:00Z".to_owned(),
+        };
+        novelforge_store::master_outline::insert_master_beat(&pool, &beat)
+            .await
+            .unwrap();
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/novels/{}/outline/branches", novel_id.0))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(r#"{"label":"主角黑化线"}"#))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("create branch request should succeed");
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let json: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        assert_eq!(json["label"], "主角黑化线");
+        assert_eq!(json["status"], "Active");
+
+        let branch_id = uuid::Uuid::parse_str(json["id"].as_str().unwrap()).unwrap();
+        let branch_outline = novelforge_store::master_outline::load_master_outline_by_branch_id(
+            &pool, novel_id, branch_id,
+        )
+        .await
+        .unwrap();
+        assert_eq!(branch_outline.branch_id, Some(branch_id));
+        assert_eq!(branch_outline.title, "九霄之巅");
+        let branch_arcs = novelforge_store::master_outline::list_arcs(&pool, branch_outline.id)
+            .await
+            .unwrap();
+        assert_eq!(branch_arcs[0].title, "深渊觉醒");
+        let branch_beats =
+            novelforge_store::master_outline::list_master_beats(&pool, branch_arcs[0].id)
+                .await
+                .unwrap();
+        assert_eq!(branch_beats[0].summary, "废柴现世");
+    }
+
+    #[tokio::test]
     async fn master_outline_branch_selected_merge_route_applies_chosen_diff_items() {
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         let app = super::app_with_pool(pool.clone());
@@ -6364,6 +6467,387 @@ mod tests {
 
         assert_eq!(json["accepted_scene_count"], 1);
         assert_eq!(json["blocked_scene_count"], 0);
+    }
+
+    #[tokio::test]
+    async fn v2_write_chapter_route_requires_existing_novel_and_chapter() {
+        let _guard = with_team_pipeline_env_lock();
+        std::env::set_var(
+            novelforge_engine::team_runtime::TEAM_PIPELINE_FLAG,
+            "primary",
+        );
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool);
+        let novel_id = uuid::Uuid::now_v7();
+        let chapter_id = uuid::Uuid::now_v7();
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/novels/{novel_id}/chapters/{chapter_id}/write"
+                    ))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"scene_drafts":[{"scene_id":null,"text":"林辰把火种线索藏在心底。"}]}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("write chapter request should succeed");
+
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn v2_write_chapter_route_uses_chapter_length_target_in_payload() {
+        let _guard = with_team_pipeline_env_lock();
+        std::env::set_var(
+            novelforge_engine::team_runtime::TEAM_PIPELINE_FLAG,
+            "primary",
+        );
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+
+        let create_novel_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/novels")
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"title":"刀客","target_reader":"热血武侠读者","long_term_promise":"刀客以凡身破局。"}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("create novel request should succeed");
+        assert_eq!(create_novel_response.status(), StatusCode::CREATED);
+        let body = to_bytes(create_novel_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let created: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let novel_id = created["novel_id"].as_str().expect("novel_id should exist");
+
+        let create_chapter_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/novels/{novel_id}/chapters"))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"title":"第一章","draft":"刀客入城。","length_target_min":5200,"length_target_max":5600}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("create chapter request should succeed");
+        assert_eq!(create_chapter_response.status(), StatusCode::CREATED);
+        let body = to_bytes(create_chapter_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let chapter: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let chapter_id = chapter["chapter_id"]
+            .as_str()
+            .expect("chapter_id should exist");
+
+        let write_response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/novels/{novel_id}/chapters/{chapter_id}/write"))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"idempotency_key":"v2-length-target","scene_drafts":[{"scene_id":null,"text":"刀客把断刃藏进袖中。"}]}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("write chapter request should succeed");
+        assert_eq!(write_response.status(), StatusCode::OK);
+        let body = to_bytes(write_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let write: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let job_id = write["job_id"].as_str().expect("job_id should exist");
+
+        let payload: String = sqlx::query_scalar("SELECT payload_json FROM jobs WHERE job_id = ?")
+            .bind(job_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let payload: Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(payload["chapter_plan"]["length_target"]["min"], 5200);
+        assert_eq!(payload["chapter_plan"]["length_target"]["max"], 5600);
+    }
+
+    #[tokio::test]
+    async fn v2_write_chapter_route_inherits_novel_default_length_target() {
+        let _guard = with_team_pipeline_env_lock();
+        std::env::set_var(
+            novelforge_engine::team_runtime::TEAM_PIPELINE_FLAG,
+            "primary",
+        );
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+
+        let create_novel_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/novels")
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"title":"星火","target_reader":"热血读者","long_term_promise":"少年一路追光。"}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("create novel request should succeed");
+        assert_eq!(create_novel_response.status(), StatusCode::CREATED);
+        let body = to_bytes(create_novel_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let created: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let novel_id = created["novel_id"].as_str().expect("novel_id should exist");
+
+        let settings_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/novels/{novel_id}/settings"))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"default_length_target_min":5000,"default_length_target_max":6000}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("settings request should succeed");
+        assert_eq!(settings_response.status(), StatusCode::OK);
+
+        let create_chapter_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/novels/{novel_id}/chapters"))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(r#"{"title":"第一章","draft":"星火初燃。"}"#))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("create chapter request should succeed");
+        assert_eq!(create_chapter_response.status(), StatusCode::CREATED);
+        let body = to_bytes(create_chapter_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let chapter: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        assert_eq!(chapter["length_target_min"], 5000);
+        assert_eq!(chapter["length_target_max"], 6000);
+        let chapter_id = chapter["chapter_id"]
+            .as_str()
+            .expect("chapter_id should exist");
+
+        let write_response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/novels/{novel_id}/chapters/{chapter_id}/write"))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"idempotency_key":"v2-novel-default-length-target","scene_drafts":[{"scene_id":null,"text":"星火在夜色里亮起。"}]}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("write chapter request should succeed");
+        assert_eq!(write_response.status(), StatusCode::OK);
+        let body = to_bytes(write_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let write: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let job_id = write["job_id"].as_str().expect("job_id should exist");
+
+        let payload: String = sqlx::query_scalar("SELECT payload_json FROM jobs WHERE job_id = ?")
+            .bind(job_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let payload: Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(payload["chapter_plan"]["length_target"]["min"], 5000);
+        assert_eq!(payload["chapter_plan"]["length_target"]["max"], 6000);
+    }
+
+    #[tokio::test]
+    async fn v2_write_chapter_route_records_chapter_plan_constraints_and_post_write_state() {
+        let _guard = with_team_pipeline_env_lock();
+        std::env::set_var(
+            novelforge_engine::team_runtime::TEAM_PIPELINE_FLAG,
+            "primary",
+        );
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+
+        let create_novel_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/novels")
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"title":"九霄","target_reader":"修仙读者","long_term_promise":"废柴站上九霄之巅。"}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("create novel request should succeed");
+        assert_eq!(create_novel_response.status(), StatusCode::CREATED);
+        let body = to_bytes(create_novel_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let created: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let novel_id = created["novel_id"].as_str().expect("novel_id should exist");
+
+        let setup_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/novels/{novel_id}/guided-setup/complete"))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"premise":"林越被家族抛弃后觉醒封印灵根","ending_anchor":"站在九霄之巅","characters":[],"world_bible":{"settings":[{"kind":"power","name":"修仙体系"}],"rules":[{"id":"rule-1","description":"强行突破消耗寿命"}],"locations":[],"timeline":[]},"arcs":[{"index":1,"title":"深渊觉醒","summary":"废柴现世到传承觉醒","chapter_range_start":1,"chapter_range_end":15,"status":"Draft","beats":[{"beat_type":"Setup","chapter_slot":1,"anchored":true,"intensity":0.5,"summary":"深渊传承","constraints":[{"kind":"MustHappen","description":"护法者见证传承","params":{}}],"foreshadowing":[],"character_refs":[],"plotlines":[],"dependencies":[],"sort_order":1}]}]}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("guided setup request should succeed");
+        assert_eq!(setup_response.status(), StatusCode::CREATED);
+
+        let create_chapter_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/novels/{novel_id}/chapters"))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(r#"{"title":"第一章","draft":"深渊初醒。"}"#))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("create chapter request should succeed");
+        assert_eq!(create_chapter_response.status(), StatusCode::CREATED);
+        let body = to_bytes(create_chapter_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let chapter: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let chapter_id = chapter["chapter_id"]
+            .as_str()
+            .expect("chapter_id should exist");
+
+        let write_response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/novels/{novel_id}/chapters/{chapter_id}/write"))
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"idempotency_key":"v2-plan-state","scene_drafts":[{"scene_id":null,"text":"林越在深渊里护住灵根。"}]}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("write chapter request should succeed");
+        assert_eq!(write_response.status(), StatusCode::OK);
+        let body = to_bytes(write_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let write: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let job_id = write["job_id"].as_str().expect("job_id should exist");
+
+        let payload: String = sqlx::query_scalar("SELECT payload_json FROM jobs WHERE job_id = ?")
+            .bind(job_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let payload: Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(
+            payload["chapter_plan"]["master_beat"]["summary"],
+            "深渊传承"
+        );
+        assert_eq!(
+            payload["chapter_plan"]["world_bible_rules"][0]["description"],
+            "强行突破消耗寿命"
+        );
+        assert_eq!(
+            payload["chapter_plan"]["anchor"]["constraints"][0]["description"],
+            "护法者见证传承"
+        );
+
+        let anchor_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM chapter_anchor WHERE chapter_id = ?")
+                .bind(chapter_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(anchor_count, 1);
+
+        let series_state: String =
+            sqlx::query_scalar("SELECT state_json FROM series_state WHERE novel_id = ?")
+                .bind(novel_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let series_state: Value = serde_json::from_str(&series_state).unwrap();
+        assert_eq!(series_state["last_written_chapter_id"], chapter_id);
+        assert_eq!(
+            series_state["deviation_review"]["status"],
+            "deviation_detected"
+        );
+        assert_eq!(series_state["deviation_review"]["deviation_count"], 1);
+
+        let deviation_count: i64 = sqlx::query_scalar(
+            r#"
+            SELECT COUNT(*)
+            FROM deviation_log d
+            JOIN chapters c ON c.chapter_id = d.chapter_id
+            WHERE c.novel_id = ?
+            "#,
+        )
+        .bind(novel_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(deviation_count, 1);
+
+        let anchor: (Option<i64>, Option<f64>) = sqlx::query_as(
+            "SELECT was_satisfied, fidelity_score FROM chapter_anchor WHERE chapter_id = ?",
+        )
+        .bind(chapter_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(anchor.0, Some(0));
+        assert!(anchor.1.is_some_and(|score| (score - 0.4).abs() < 0.0001));
     }
 
     #[tokio::test]

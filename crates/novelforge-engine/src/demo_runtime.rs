@@ -46,13 +46,16 @@ pub fn demo_job_id() -> JobId {
 }
 
 pub async fn seed_demo(pool: &SqlitePool) -> Result<WorkflowResult> {
-    persist_mock_write_chapter(pool).await
+    let result = persist_mock_write_chapter(pool).await?;
+    ensure_demo_novel_metadata(pool).await?;
+    Ok(result)
 }
 
 pub async fn reset_demo(pool: &SqlitePool) -> Result<()> {
     let novel_id = demo_novel_id().0.to_string();
 
     for table in [
+        "novels",
         "workflow_events",
         "candidate_artifacts",
         "jobs",
@@ -63,6 +66,50 @@ pub async fn reset_demo(pool: &SqlitePool) -> Result<()> {
         let sql = format!("DELETE FROM {table} WHERE novel_id = ?");
         sqlx::query(&sql).bind(&novel_id).execute(pool).await?;
     }
+
+    Ok(())
+}
+
+async fn ensure_demo_novel_metadata(pool: &SqlitePool) -> Result<()> {
+    let read_model = load_or_rebuild_demo_read_model(pool)
+        .await?
+        .unwrap_or_else(build_demo_read_model);
+    novelforge_store::novels::ensure_local_user(pool).await?;
+    let now = OffsetDateTime::now_utc().unix_timestamp_nanos().to_string();
+
+    sqlx::query(
+        r#"
+        INSERT INTO novels (
+            novel_id,
+            owner_id,
+            title,
+            genre,
+            status,
+            target_reader,
+            long_term_promise,
+            created_at,
+            updated_at
+        )
+        VALUES (?, ?, ?, ?, 'drafting', ?, ?, ?, ?)
+        ON CONFLICT(novel_id) DO UPDATE SET
+            title = excluded.title,
+            genre = excluded.genre,
+            status = excluded.status,
+            target_reader = excluded.target_reader,
+            long_term_promise = excluded.long_term_promise,
+            updated_at = excluded.updated_at
+        "#,
+    )
+    .bind(read_model.novel.id.0.to_string())
+    .bind(novelforge_store::novels::LOCAL_USER_ID)
+    .bind(read_model.novel.title)
+    .bind(read_model.novel.genre.0)
+    .bind(read_model.author_intent.target_reader)
+    .bind(read_model.author_intent.long_term_promise)
+    .bind(now.clone())
+    .bind(now)
+    .execute(pool)
+    .await?;
 
     Ok(())
 }
@@ -241,6 +288,7 @@ pub async fn persist_submitted_write_chapter(
             novel_id: None,
             idempotency_key: None,
             submissions,
+            context_facts: Vec::new(),
         },
     )
     .await
@@ -251,6 +299,7 @@ pub struct SubmittedWriteChapterCommand {
     pub novel_id: Option<NovelId>,
     pub idempotency_key: Option<String>,
     pub submissions: Vec<SubmittedSceneDraft>,
+    pub context_facts: Vec<crate::team::context::KnowledgeFact>,
 }
 
 pub async fn persist_submitted_write_chapter_command(
@@ -1839,6 +1888,7 @@ mod tests {
                         scene_id: None,
                         text: "林辰把火种线索藏在心底，没有向旁人透露。".to_owned(),
                     }],
+                    context_facts: Vec::new(),
                 },
             )
             .await
@@ -1901,6 +1951,7 @@ mod tests {
                     scene_id: None,
                     text: "林辰把火种线索藏在心底，没有向旁人透露。".to_owned(),
                 }],
+                context_facts: Vec::new(),
             },
         )
         .await
@@ -1943,6 +1994,7 @@ mod tests {
                     scene_id: None,
                     text: "重复提交文本不同，但应复用已完成 job 和重放后的投影。".to_owned(),
                 }],
+                context_facts: Vec::new(),
             },
         )
         .await
