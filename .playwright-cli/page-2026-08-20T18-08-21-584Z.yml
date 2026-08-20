@@ -1,0 +1,112 @@
+- generic [ref=e3]:
+  - link "跳到主内容" [ref=e4] [cursor=pointer]:
+    - /url: "#main-content"
+  - complementary [ref=e5]:
+    - generic [ref=e6]:
+      - generic "NovelForge" [ref=e7]
+      - generic [ref=e10]: NovelForge
+    - generic [ref=e11]:
+      - paragraph [ref=e12]: 项目 · Ember Ascendant
+      - paragraph [ref=e13]: 本地小说项目
+    - generic [ref=e14]:
+      - paragraph [ref=e15]: "0"
+      - paragraph [ref=e16]: 本地小说 · SQLite
+      - button "新建小说" [ref=e17] [cursor=pointer]
+    - navigation "主导航" [ref=e19]:
+      - button "概览" [ref=e20] [cursor=pointer]
+      - button "故事线" [ref=e27] [cursor=pointer]
+      - button "世界观" [ref=e31] [cursor=pointer]
+      - button "编辑器" [ref=e35] [cursor=pointer]
+      - button "审稿" [ref=e40] [cursor=pointer]
+      - button "设置" [ref=e44] [cursor=pointer]
+    - generic [ref=e49]:
+      - button "切换主题" [ref=e50] [cursor=pointer]
+      - button "English" [ref=e53] [cursor=pointer]: En
+      - button "快捷入口" [ref=e54] [cursor=pointer]
+  - generic [ref=e56]:
+    - generic [ref=e57]: NovelForge Creative System
+    - generic [ref=e58]: 本地工作台
+  - text: 概览 故事线 世界观 编辑器 审稿 设置
+  - main [ref=e59]:
+    - generic [ref=e60]:
+      - generic [ref=e61]:
+        - generic [ref=e62]:
+          - paragraph
+          - heading "NovelForge 工作台" [level=1] [ref=e63]
+          - paragraph [ref=e64]: 起草已暂停，等待审稿仲裁。已通过的内容受到保护，防止角色获取无依据的信息。
+        - generic [ref=e65]:
+          - button "继续写作" [disabled] [ref=e66]
+          - button "暂停当前任务" [ref=e69] [cursor=pointer]
+      - generic [ref=e73]: 请先创建或选择一部小说。
+      - generic [ref=e74]:
+        - generic [ref=e80]:
+          - paragraph [ref=e81]: 连载控制
+          - heading "连载进度" [level=2] [ref=e82]
+        - generic [ref=e83]:
+          - generic [ref=e84]:
+            - term [ref=e85]: 总章数
+            - definition [ref=e86]: 0 章
+          - generic [ref=e87]:
+            - term [ref=e88]: 完成章数
+            - definition [ref=e89]: 0 章
+          - generic [ref=e90]:
+            - term [ref=e91]: 平均字数
+            - definition [ref=e92]: 0 字
+          - generic [ref=e93]:
+            - term [ref=e94]: 审查通过率
+            - definition [ref=e95]: 0%
+      - generic [ref=e96]:
+        - generic [ref=e97]:
+          - generic [ref=e98]:
+            - generic [ref=e99]:
+              - generic [ref=e100]: 当前任务
+              - heading "审计并修复第三场景" [level=2] [ref=e104]
+              - paragraph [ref=e105]: 审计器检测到烬脉信息过早暴露。在引用已有发现或重写该情节之前，仲裁暂缓通过。
+            - generic [ref=e106]:
+              - generic [ref=e107]: 风险
+              - generic [ref=e111]: "--"
+          - generic [ref=e114]:
+            - generic [ref=e115]: 场景分析
+            - generic [ref=e116]: 正在分析...
+        - generic [ref=e117]:
+          - generic [ref=e118]:
+            - generic [ref=e119]:
+              - paragraph [ref=e120]: 章节草稿
+              - heading "完整章节正文" [level=2] [ref=e121]
+            - generic [ref=e122]: 0 字
+          - paragraph [ref=e123]: 等待后端返回故事数据...
+        - generic [ref=e124]:
+          - generic [ref=e126]:
+            - paragraph [ref=e127]: 自动化模式
+            - heading "受控起草" [level=2] [ref=e128]
+          - generic [ref=e132]:
+            - generic [ref=e138]:
+              - term [ref=e139]: 耗时
+              - definition [ref=e140]:
+                - generic [ref=e141]: "--"
+                - generic [ref=e142]: 等待分析...
+            - generic [ref=e149]:
+              - term [ref=e150]: 阻断项
+              - definition [ref=e151]:
+                - generic [ref=e152]: "--"
+                - generic [ref=e153]: 活跃问题
+            - generic [ref=e160]:
+              - term [ref=e161]: 已接受
+              - definition [ref=e162]:
+                - generic [ref=e163]: "--"
+                - generic [ref=e164]: 场景已放行
+      - generic [ref=e165]:
+        - generic [ref=e173]:
+          - paragraph [ref=e174]: 阻断问题
+          - heading "正在分析..." [level=2] [ref=e175]
+          - paragraph [ref=e176]: 等待后端返回阻断证据...
+          - button "打开审稿" [ref=e177] [cursor=pointer]
+        - generic [ref=e180]:
+          - generic [ref=e181]:
+            - generic [ref=e182]:
+              - paragraph [ref=e183]: 最新已接受事实
+              - heading "分析状态已更新" [level=2] [ref=e184]
+            - generic [ref=e185]: 暂无分析数据
+          - generic [ref=e190]:
+            - paragraph [ref=e191]: 正在分析...
+            - paragraph [ref=e192]: 等待后端返回故事数据...

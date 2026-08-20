@@ -328,6 +328,10 @@ fn app_with_pool_token_and_static(
             get(routes::novel_read_model),
         )
         .route(
+            "/api/novels/:novel_id/workbench",
+            get(routes::novel_workbench_snapshot),
+        )
+        .route(
             "/api/novels/:novel_id/review/current",
             get(routes::novel_review),
         )
@@ -726,7 +730,7 @@ mod tests {
     #[tokio::test]
     async fn create_novel_rejects_overlong_title() {
         let pool = novelforge_store::db::connect_memory().await.unwrap();
-        let app = super::app_with_pool(pool);
+        let app = super::app_with_pool(pool.clone());
         let payload = serde_json::json!({
             "title": "A".repeat(121),
             "target_reader": "Progression readers",
@@ -1881,6 +1885,327 @@ mod tests {
         let json: Value = serde_json::from_slice(&body).expect("body should be JSON");
 
         assert_eq!(json["novels"][0]["title"], "Ash Crown");
+    }
+
+    #[tokio::test]
+    async fn new_novel_returns_empty_outline_and_world_bible() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool);
+        let create_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/novels")
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"title":"Ash Crown","target_reader":"Progression readers","long_term_promise":"A fallen heir rebuilds a flame empire."}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = to_bytes(create_response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let created: Value = serde_json::from_slice(&body).unwrap();
+        let novel_id = created["novel_id"].as_str().unwrap();
+
+        let outline_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/novels/{novel_id}/outline"))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(outline_response.status(), StatusCode::OK);
+        let body = to_bytes(outline_response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let outline: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(outline["novel_id"], novel_id);
+        assert_eq!(outline["outline_id"], "");
+        assert_eq!(outline["version"], 0);
+        assert_eq!(outline["arcs"], serde_json::json!([]));
+
+        let world_response = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/novels/{novel_id}/world-bible"))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(world_response.status(), StatusCode::OK);
+        let body = to_bytes(world_response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let world: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(world["novel_id"], novel_id);
+        assert_eq!(world["version"], 0);
+        assert_eq!(world["settings"], serde_json::json!([]));
+        assert_eq!(world["rules"], serde_json::json!([]));
+        assert_eq!(world["locations"], serde_json::json!([]));
+        assert_eq!(world["timeline"], serde_json::json!([]));
+    }
+
+    #[tokio::test]
+    async fn empty_context_routes_keep_missing_novel_not_found() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool);
+        let missing_novel_id = uuid::Uuid::now_v7();
+
+        for path in ["outline", "world-bible"] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/api/novels/{missing_novel_id}/{path}"))
+                        .header("x-novelforge-session", "local-dev-token")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+
+            assert_error_response(response, StatusCode::NOT_FOUND, "novel_not_found").await;
+        }
+    }
+
+    #[tokio::test]
+    async fn workbench_snapshot_route_returns_versioned_read_only_contract() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+        let create_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/novels")
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"title":"Ash Crown","target_reader":"Progression readers","long_term_promise":"A fallen heir rebuilds a flame empire."}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let create_body = to_bytes(create_response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let create_json: Value = serde_json::from_slice(&create_body).unwrap();
+        let novel_id = create_json["novel_id"].as_str().unwrap();
+        let novel_id_value =
+            novelforge_core::ids::NovelId(uuid::Uuid::parse_str(novel_id).unwrap());
+        let chapter_id = novelforge_core::ids::ChapterId::new();
+        let job_id = novelforge_core::ids::JobId::new();
+
+        novelforge_store::chapters::upsert_chapter(
+            &pool,
+            &novelforge_store::chapters::ChapterRow {
+                chapter_id,
+                novel_id: novel_id_value,
+                chapter_index: 1,
+                title: "月下归城".to_owned(),
+                status: "drafted".to_owned(),
+                plan_json: None,
+                body_json: None,
+                final_verdict: None,
+                draft: Some("第一章草稿".to_owned()),
+                content: None,
+                annotations_json: "[]".to_owned(),
+                word_count: 6,
+                length_target_min: None,
+                length_target_max: None,
+                published_at: None,
+            },
+        )
+        .await
+        .unwrap();
+        novelforge_store::guided_setup::upsert_guided_setup_draft(
+            &pool,
+            &novelforge_store::guided_setup::GuidedSetupDraftRow {
+                novel_id: novel_id_value,
+                current_step: Some("world".to_owned()),
+                draft_json: r#"{"premise":"失落王城"}"#.to_owned(),
+                updated_at: "2026-08-20T00:00:00Z".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        novelforge_store::world_bible::upsert_world_bible(
+            &pool,
+            &novelforge_store::world_bible::WorldBibleRow {
+                novel_id: novel_id_value,
+                settings_json: "[]".to_owned(),
+                rules_json: r#"[{"id":"rule-1","description":"王冠认主"}]"#.to_owned(),
+                locations_json: "[]".to_owned(),
+                timeline_json: "[]".to_owned(),
+                version: 1,
+                updated_at: "2026-08-20T00:00:00Z".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        novelforge_store::characters::upsert_character(
+            &pool,
+            &novelforge_store::characters::CharacterRow {
+                id: uuid::Uuid::now_v7(),
+                novel_id: novel_id_value,
+                name: "林越".to_owned(),
+                aliases_json: "[]".to_owned(),
+                role: "protagonist".to_owned(),
+                traits_json: r#"["冷静"]"#.to_owned(),
+                relationships_json: "[]".to_owned(),
+                arc_stage: "awakening".to_owned(),
+                arc_beats_json: "[]".to_owned(),
+                rule_bindings_json: "[]".to_owned(),
+                first_appearance_chapter: Some(1),
+                status: "active".to_owned(),
+                died_in_chapter: None,
+                updated_at: "2026-08-20T00:00:00Z".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        novelforge_store::plotlines::upsert_plot_line(
+            &pool,
+            &novelforge_store::plotlines::PlotLineRow {
+                id: uuid::Uuid::now_v7(),
+                novel_id: novel_id_value,
+                name: "归城".to_owned(),
+                line_type: "main".to_owned(),
+                priority: 10,
+                status: "active".to_owned(),
+                last_chapter_progressed: Some(1),
+                forget_risk_score: 0.1,
+                notes_json: "[]".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        let intervention_id = uuid::Uuid::now_v7();
+        novelforge_store::interventions::insert_intervention(
+            &pool,
+            &novelforge_store::interventions::InterventionRow {
+                id: intervention_id,
+                novel_id: novel_id_value,
+                chapter_id: Some(chapter_id),
+                point: "revision_arbitration".to_owned(),
+                label: "返修裁定".to_owned(),
+                description: "请选择返修策略".to_owned(),
+                actions_json: r#"["approve","modify"]"#.to_owned(),
+                status: "pending".to_owned(),
+                decision: None,
+                decision_note: None,
+                created_at: "2026-08-20T00:00:00Z".to_owned(),
+                updated_at: "2026-08-20T00:00:00Z".to_owned(),
+                resolved_at: None,
+            },
+        )
+        .await
+        .unwrap();
+        novelforge_store::jobs::create_job_if_absent(
+            &pool,
+            job_id,
+            novel_id_value,
+            novelforge_store::jobs::JobStatus::Running,
+            &serde_json::json!({
+                "workflow": "write_chapter",
+                "idempotency_key": "write-ash-crown-1",
+                "progress": 40,
+            }),
+        )
+        .await
+        .unwrap();
+        novelforge_store::revision_hunks::record_revision_hunk_created(
+            &pool,
+            &novelforge_store::revision_hunks::RevisionHunkCreatedRow {
+                novel_id: novel_id_value,
+                chapter_id,
+                hunk_id: "hunk-1".to_owned(),
+                before: "旧句".to_owned(),
+                after: "新句".to_owned(),
+                instruction: "加强语气".to_owned(),
+                quality_review: serde_json::json!({"score": 1.0}),
+            },
+        )
+        .await
+        .unwrap();
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/novels/{novel_id}/workbench"))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let json: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["contract_version"], "novel-workbench/v1");
+        assert_eq!(json["title"], "Ash Crown");
+        assert_eq!(json["phase"], "paused");
+        assert_eq!(json["dossier"]["current_step"], "world");
+        assert_eq!(json["chapters"][0]["content"], "第一章草稿");
+        assert_eq!(json["context"]["world_rules"][0]["id"], "rule-1");
+        assert_eq!(json["context"]["characters"][0]["name"], "林越");
+        assert_eq!(json["context"]["plotlines"][0]["name"], "归城");
+        assert_eq!(json["job"]["id"], job_id.0.to_string());
+        assert_eq!(json["job"]["progress"], 40);
+        assert_eq!(json["revision"]["hunks"][0]["status"], "pending");
+        assert_eq!(json["intervention"]["id"], intervention_id.to_string());
+        assert_eq!(json["decision_cards"][0]["actions"][0]["action"], "approve");
+    }
+
+    #[tokio::test]
+    async fn workbench_snapshot_route_returns_versioned_error_envelopes() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool);
+
+        for (path, expected_status, expected_code) in [
+            (
+                "/api/novels/not-a-uuid/workbench".to_owned(),
+                StatusCode::BAD_REQUEST,
+                "INVALID_NOVEL_ID",
+            ),
+            (
+                format!("/api/novels/{}/workbench", uuid::Uuid::now_v7()),
+                StatusCode::NOT_FOUND,
+                "NOVEL_NOT_FOUND",
+            ),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(path)
+                        .header("x-novelforge-session", "local-dev-token")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected_status);
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let json: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(json["error"]["code"], expected_code);
+            assert!(json["error"]["trace_id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty()));
+            assert!(json["error"]["retryable"].is_boolean());
+        }
     }
 
     #[tokio::test]

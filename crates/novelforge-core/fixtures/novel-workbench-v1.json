@@ -1,0 +1,41 @@
+{
+  "contract_version": "novel-workbench/v1",
+  "project_id": "novel-demo-1",
+  "title": "归城",
+  "phase": "writing",
+  "messages": [
+    {
+      "id": "msg-1",
+      "role": "director",
+      "status": "completed",
+      "content": "已完成第一章计划，请确认后开始写作。",
+      "created_at": "2026-08-20T00:00:00Z"
+    }
+  ],
+  "decision_cards": [
+    {
+      "id": "card-1",
+      "title": "确认章节计划",
+      "body": "确认后将进入正文生成。",
+      "agent_kind": "director",
+      "actions": [
+        { "id": "confirm", "action": "confirm", "label": "确认", "tone": "primary" },
+        { "id": "revise", "action": "revise", "label": "调整", "tone": "secondary" }
+      ]
+    }
+  ],
+  "job": {
+    "id": "job-1",
+    "kind": "write_chapter",
+    "status": "queued",
+    "idempotency_key": "write-novel-demo-1-chapter-1",
+    "progress": 0
+  },
+  "chapters": [
+    { "id": "chapter-1", "number": 1, "title": "月下归城", "status": "planned", "content": null }
+  ],
+  "dossier": { "target_reader": "成年玄幻读者", "long_term_promise": "找回失落的城" },
+  "context": { "world_rules": [], "characters": [], "plotlines": [] },
+  "revision": null,
+  "intervention": null
+}

@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import {
   ArrowRight,
+  Download,
   FilePenLine,
+  MoreHorizontal,
   RotateCcw,
   Save,
   SendHorizonal,
@@ -11,6 +13,7 @@ import {
 
 import { ChapterPromisePanel } from "../components/ChapterPromisePanel";
 import { SceneBoard } from "../components/SceneBoard";
+import { TaskStatusBar } from "../components/TaskStatusBar";
 import {
   SeriesWorkbench,
   type AgentQuickReply,
@@ -23,7 +26,6 @@ import {
   type WorkbenchHook,
   type WorkbenchOutlineNode,
 } from "../components/SeriesWorkbench";
-import { TaskStatusBar } from "../components/TaskStatusBar";
 import {
   applyRevisionHunk,
   cancelJob,
@@ -31,6 +33,7 @@ import {
   getNovelSettings,
   getSceneDraft,
   getWorldBible,
+  getWorkbenchSnapshot,
   getGuidedSetupDraft,
   createCharacter,
   listCharacters,
@@ -698,6 +701,72 @@ function worldRuleFromValue(rule: unknown): RelatedWorldRule | null {
   };
 }
 
+function worldRulesFromSnapshot(value: unknown): RelatedWorldRule[] {
+  return Array.isArray(value)
+    ? value
+        .map(worldRuleFromValue)
+        .filter((rule): rule is RelatedWorldRule => rule !== null)
+    : [];
+}
+
+function workbenchCharactersFromSnapshot(value: unknown): WorkbenchCharacter[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+
+  return value.flatMap((character) => {
+    if (!isRecord(character) || typeof character.id !== "string" || typeof character.name !== "string") {
+      return [];
+    }
+    const relationships = Array.isArray(character.relationships)
+      ? character.relationships.flatMap((relationship): WorkbenchCharacterRelationship[] => {
+          if (!isRecord(relationship) || typeof relationship.target !== "string") {
+            return [];
+          }
+          return [
+            {
+              target: relationship.target,
+              type: typeof relationship.type === "string" ? relationship.type : undefined,
+              description:
+                typeof relationship.description === "string"
+                  ? relationship.description
+                  : undefined,
+            },
+          ];
+        })
+      : [];
+
+    return [
+      {
+        id: character.id,
+        name: character.name,
+        role: typeof character.role === "string" ? character.role : undefined,
+        status: typeof character.status === "string" ? character.status : undefined,
+        relationships,
+      },
+    ];
+  });
+}
+
+function workbenchHooksFromSnapshot(value: unknown): WorkbenchHook[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+
+  return value.flatMap((plotline) => {
+    if (!isRecord(plotline) || typeof plotline.id !== "string" || typeof plotline.name !== "string") {
+      return [];
+    }
+    return [
+      {
+        id: plotline.id,
+        description: plotline.name,
+        status: typeof plotline.status === "string" ? plotline.status : undefined,
+      },
+    ];
+  });
+}
+
 function relatedWorldRulesForChapter(
   outline: MasterOutlineResponse,
   worldBible: WorldBibleResponse,
@@ -931,6 +1000,7 @@ export function Editor() {
   const setCurrentTaskId = useSessionStore((state) => state.setCurrentTaskId);
   const setJobCounts = useSessionStore((state) => state.setJobCounts);
   const setCurrentJobStep = useSessionStore((state) => state.setCurrentJobStep);
+  const recordRevisionHunk = useSessionStore((state) => state.recordRevisionHunk);
   const resetLiveGeneration = useSessionStore((state) => state.resetLiveGeneration);
   const setRiskState = useSessionStore((state) => state.setRiskState);
   const interventionNotificationVersion = useSessionStore(
@@ -1302,6 +1372,107 @@ export function Editor() {
       active = false;
     };
   }, [currentNovelId, currentSceneId, markSaved, setDraft]);
+
+  useEffect(() => {
+    let active = true;
+
+    async function loadWorkbenchSnapshot() {
+      if (!currentNovelId) {
+        return;
+      }
+
+      try {
+        const snapshot = await getWorkbenchSnapshot(currentNovelId);
+        if (!active) {
+          return;
+        }
+
+        setAgentMessages(
+          snapshot.messages.length > 0
+            ? snapshot.messages.map((message) => ({
+                id: message.id,
+                role: message.role,
+                text: message.content,
+                timestamp: new Intl.DateTimeFormat(language === "zh" ? "zh-CN" : "en-US", {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                  hour12: false,
+                }).format(new Date(message.created_at)),
+              }))
+            : [
+                {
+                  id: "director-initial",
+                  role: "Director",
+                  text: "我会根据本章草稿与实时预览协调写作、审查和返修。",
+                  timestamp: "09:00",
+                },
+              ],
+        );
+
+        const chapter = snapshot.chapters[0] ?? null;
+        if (chapter) {
+          setCurrentChapterId(chapter.id);
+          setChapterPreviewText(chapter.content);
+          setWorkbenchOutlineNodes(
+            snapshot.chapters.map((item) => ({
+              id: item.id,
+              title: item.title,
+              status: item.status,
+            })),
+          );
+        }
+        setWorkbenchCharacters(workbenchCharactersFromSnapshot(snapshot.context.characters));
+        setWorkbenchHooks(workbenchHooksFromSnapshot(snapshot.context.plotlines));
+        setRelatedWorldRules(worldRulesFromSnapshot(snapshot.context.world_rules));
+
+        setCurrentTaskId(snapshot.job?.id ?? null);
+        setCurrentJobStep(snapshot.job ? `${snapshot.job.kind}:${snapshot.job.status}` : null);
+
+        setPendingIntervention(
+          snapshot.intervention?.status === "pending"
+            ? {
+                id: snapshot.intervention.id,
+                point: snapshot.intervention.point,
+                label: snapshot.intervention.label,
+                description: snapshot.intervention.description,
+                actions: snapshot.intervention.actions,
+              }
+            : null,
+        );
+
+        if (chapter && snapshot.revision) {
+          snapshot.revision.hunks.forEach((hunk) => {
+            recordRevisionHunk({
+              chapterId: chapter.id,
+              hunkId: hunk.id,
+              before: hunk.before,
+              after: hunk.after,
+              status: hunk.status,
+              action:
+                hunk.status === "accepted"
+                  ? "accept"
+                  : hunk.status === "reverted"
+                    ? "revert"
+                    : null,
+            });
+          });
+        }
+      } catch {
+        // The existing local workbench remains usable while the snapshot is unavailable.
+      }
+    }
+
+    void loadWorkbenchSnapshot();
+    return () => {
+      active = false;
+    };
+  }, [
+    currentNovelId,
+    language,
+    recordRevisionHunk,
+    setCurrentJobStep,
+    setCurrentTaskId,
+  ]);
 
   useEffect(() => {
     let active = true;
@@ -2398,27 +2569,89 @@ export function Editor() {
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+    <div className="novelforge-editor mx-auto flex w-full max-w-[1180px] flex-col gap-3 px-4 py-5 sm:px-6 lg:px-9 lg:py-9">
+      <section className="workbench-panel overflow-hidden rounded-[18px]" aria-label="小说项目进度">
+        <div className="flex flex-col gap-4 px-4 py-4 sm:px-5 lg:flex-row lg:items-center lg:justify-between">
+          <div className="min-w-0">
+            <h1
+              aria-label={t("editor.title")}
+              className="truncate text-xl font-semibold leading-tight sm:text-2xl"
+            >
+              {currentNovelName || t("editor.title")}
+            </h1>
+            <p className="mt-1 text-sm text-muted-foreground">{currentChapter} · {currentScene}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex rounded-full border border-border bg-background p-1 text-xs font-semibold">
+              <span className="rounded-full bg-white/[0.08] px-3 py-2 text-foreground">本章</span>
+              <span className="px-3 py-2 text-muted-foreground">连续</span>
+            </div>
+            <button
+              type="button"
+              aria-label={t("editor.submitChapter")}
+              onClick={handleSubmit}
+              disabled={isSubmitting || !currentNovelId}
+              className="focus-ring inline-flex h-11 items-center justify-center gap-2 rounded-full bg-accent px-5 text-sm font-semibold text-accent-foreground transition hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <SendHorizonal aria-hidden="true" className="h-4 w-4" />
+              {isSubmitting ? t("editor.submitting") : "请求写作"}
+            </button>
+            <button
+              type="button"
+              aria-label="导出章节"
+              onClick={handleGeneratePreview}
+              disabled={isGeneratingPreview || !currentNovelId}
+              className="focus-ring inline-flex h-11 items-center justify-center gap-2 rounded-full border border-border bg-surface px-4 text-sm font-semibold transition hover:bg-surface-raised disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <Download aria-hidden="true" className="h-4 w-4" />
+              导出章节
+            </button>
+            <button
+              type="button"
+              aria-label="更多小说操作"
+              className="focus-ring flex h-11 w-11 items-center justify-center rounded-full border border-border bg-surface text-muted-foreground hover:bg-surface-raised hover:text-foreground"
+            >
+              <MoreHorizontal aria-hidden="true" className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+        <div className="border-t border-border px-4 py-3 sm:px-5">
+          <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+            <div className="flex min-w-0 gap-1 overflow-x-auto rounded-full border border-border bg-background p-1 text-xs font-semibold">
+              {["档案确认", "章节计划", "正文写作", "审校返修", "章节定稿"].map((stage, index) => (
+                <span
+                  key={stage}
+                  className={index === 0 ? "shrink-0 rounded-full bg-white/[0.08] px-3 py-2 text-foreground" : "shrink-0 px-3 py-2 text-muted-foreground"}
+                >
+                  {stage}
+                </span>
+              ))}
+            </div>
+            <p className="shrink-0 text-xs text-muted-foreground">
+              {liveGenerationStatus === "completed" ? "最近任务已完成" : "章节进度 0/1"}
+              <span className="mx-2">·</span>
+              {currentTaskId ? "任务进行中" : "预计剩余 1 章"}
+            </p>
+          </div>
+          <div className="mt-3 h-1 overflow-hidden rounded-full bg-muted">
+            <div className="h-full w-[20%] rounded-full bg-accent" />
+          </div>
+        </div>
+      </section>
+
       <TaskStatusBar />
 
-      <section className="flex flex-col gap-4 border-b border-border pb-6 lg:flex-row lg:items-end lg:justify-between">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
-            <FilePenLine aria-hidden="true" className="h-4 w-4" />
-            {t("editor.kicker")}
-          </div>
-          <h1 className="mt-2 text-3xl font-semibold leading-tight sm:text-4xl">
-            {t("editor.title")}
-          </h1>
-          <p className="mt-3 max-w-2xl text-base leading-7 text-muted-foreground">
-            {currentChapter} {t("editor.description")}
-          </p>
+      <section className="flex flex-wrap items-center justify-between gap-2 px-1 py-1">
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          <FilePenLine aria-hidden="true" className="h-4 w-4" />
+          {t("editor.kicker")}
         </div>
-        <div className="flex flex-wrap gap-3">
+        <div className="flex flex-wrap gap-2">
           <button
             type="button"
             onClick={openWordCountSettings}
-            className="focus-ring inline-flex h-11 items-center justify-center gap-2 rounded-md border border-border bg-surface px-4 text-sm font-semibold transition hover:bg-surface-raised"
+            aria-label="字数设置"
+            className="focus-ring inline-flex h-9 items-center justify-center gap-2 rounded-full border border-border bg-surface px-3 text-xs font-semibold transition hover:bg-surface-raised"
           >
             <Settings2 aria-hidden="true" className="h-4 w-4" />
             字数设置
@@ -2430,25 +2663,17 @@ export function Editor() {
               markSaved();
               setActionMessage(t("editor.markSavedFeedback"));
             }}
-            className="focus-ring inline-flex h-11 items-center justify-center gap-2 rounded-md border border-border bg-surface px-4 text-sm font-semibold transition hover:bg-surface-raised disabled:cursor-not-allowed disabled:opacity-60"
+            className="focus-ring inline-flex h-9 items-center justify-center gap-2 rounded-full border border-border bg-surface px-3 text-xs font-semibold transition hover:bg-surface-raised disabled:cursor-not-allowed disabled:opacity-60"
           >
             <Save aria-hidden="true" className="h-4 w-4" />
             {t("editor.markSaved")}
           </button>
           <button
             type="button"
-            onClick={handleSubmit}
-            disabled={isSubmitting || !currentNovelId}
-            className="focus-ring inline-flex h-11 items-center justify-center gap-2 rounded-md bg-accent px-4 text-sm font-semibold text-accent-foreground transition hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            <SendHorizonal aria-hidden="true" className="h-4 w-4" />
-            {isSubmitting ? t("editor.submitting") : t("editor.submitChapter")}
-          </button>
-          <button
-            type="button"
             onClick={handleGeneratePreview}
             disabled={isGeneratingPreview || !currentNovelId}
-            className="focus-ring inline-flex h-11 items-center justify-center gap-2 rounded-md border border-border bg-surface px-4 text-sm font-semibold transition hover:bg-surface-raised disabled:cursor-not-allowed disabled:opacity-60"
+            aria-label={t("editor.generatePreview")}
+            className="focus-ring inline-flex h-9 items-center justify-center gap-2 rounded-full border border-border bg-surface px-3 text-xs font-semibold transition hover:bg-surface-raised disabled:cursor-not-allowed disabled:opacity-60"
           >
             <FilePenLine aria-hidden="true" className="h-4 w-4" />
             {isGeneratingPreview ? t("editor.generatingPreview") : t("editor.generatePreview")}
@@ -2457,7 +2682,7 @@ export function Editor() {
             type="button"
             onClick={handleProduceNextChapterPlan}
             disabled={!currentNovelId}
-            className="focus-ring inline-flex h-11 items-center justify-center gap-2 rounded-md border border-border bg-surface px-4 text-sm font-semibold transition hover:bg-surface-raised disabled:cursor-not-allowed disabled:opacity-60"
+            className="focus-ring inline-flex h-9 items-center justify-center gap-2 rounded-full border border-border bg-surface px-3 text-xs font-semibold transition hover:bg-surface-raised disabled:cursor-not-allowed disabled:opacity-60"
           >
             <FilePenLine aria-hidden="true" className="h-4 w-4" />
             写下一章
@@ -2465,7 +2690,7 @@ export function Editor() {
           <button
             type="button"
             onClick={() => setCurrentPage("review")}
-            className="focus-ring inline-flex h-11 items-center justify-center gap-2 rounded-md border border-border bg-surface px-4 text-sm font-semibold transition hover:bg-surface-raised"
+            className="focus-ring inline-flex h-9 items-center justify-center gap-2 rounded-full border border-border bg-surface px-3 text-xs font-semibold transition hover:bg-surface-raised"
           >
             {t("nav.review")}
             <ArrowRight aria-hidden="true" className="h-4 w-4" />
@@ -3187,58 +3412,6 @@ export function Editor() {
       ) : null}
 
       {currentNovelId ? (
-      <section className="workbench-panel rounded-lg p-5 sm:p-6" aria-labelledby="recovery-controls-title">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <p className="text-sm font-medium text-muted-foreground">
-              {t("editor.recoveryControls")}
-            </p>
-            <h2 id="recovery-controls-title" className="mt-2 text-xl font-semibold">
-              {t("editor.jobDraftRecovery")}
-            </h2>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={handleCancelJob}
-              className="focus-ring inline-flex h-10 items-center justify-center gap-2 rounded-md border border-border px-3 text-sm font-semibold"
-            >
-              <XCircle aria-hidden="true" className="h-4 w-4" />
-              {t("editor.cancelJob")}
-            </button>
-            <button
-              type="button"
-              onClick={handleRetryJob}
-              className="focus-ring inline-flex h-10 items-center justify-center gap-2 rounded-md border border-border px-3 text-sm font-semibold"
-            >
-              <RotateCcw aria-hidden="true" className="h-4 w-4" />
-              {t("editor.retryJob")}
-            </button>
-            <button
-              type="button"
-              onClick={handleReloadScene}
-              disabled={!currentNovelId}
-              className="focus-ring inline-flex h-10 items-center justify-center gap-2 rounded-md border border-border px-3 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <RotateCcw aria-hidden="true" className="h-4 w-4" />
-              {t("editor.reloadScene")}
-            </button>
-            <button
-              type="button"
-              onClick={handleKeepLocalCopy}
-              className="focus-ring inline-flex h-10 items-center justify-center rounded-md border border-border px-3 text-sm font-semibold"
-            >
-              {t("editor.keepLocalCopy")}
-            </button>
-          </div>
-        </div>
-        {jobRecoveryMessage ? (
-          <p className="mt-3 text-sm font-semibold text-risk">{jobRecoveryMessage}</p>
-        ) : null}
-      </section>
-      ) : null}
-
-      {currentNovelId ? (
       <SeriesWorkbench
         novelTitle={currentNovelName}
         chapterTitle={`${currentChapter} ${currentScene}`}
@@ -3278,6 +3451,58 @@ export function Editor() {
         }
         onRevertRevisionHunk={(hunkId) => void handleRevisionHunk(hunkId, "revert")}
       />
+      ) : null}
+
+      {currentNovelId ? (
+      <section className="workbench-panel rounded-[18px] p-4 sm:p-5" aria-labelledby="recovery-controls-title">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <p className="text-xs font-medium text-muted-foreground">
+              {t("editor.recoveryControls")}
+            </p>
+            <h2 id="recovery-controls-title" className="mt-1 text-lg font-semibold">
+              {t("editor.jobDraftRecovery")}
+            </h2>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={handleCancelJob}
+              className="focus-ring inline-flex h-9 items-center justify-center gap-2 rounded-full border border-border px-3 text-xs font-semibold"
+            >
+              <XCircle aria-hidden="true" className="h-4 w-4" />
+              {t("editor.cancelJob")}
+            </button>
+            <button
+              type="button"
+              onClick={handleRetryJob}
+              className="focus-ring inline-flex h-9 items-center justify-center gap-2 rounded-full border border-border px-3 text-xs font-semibold"
+            >
+              <RotateCcw aria-hidden="true" className="h-4 w-4" />
+              {t("editor.retryJob")}
+            </button>
+            <button
+              type="button"
+              onClick={handleReloadScene}
+              disabled={!currentNovelId}
+              className="focus-ring inline-flex h-9 items-center justify-center gap-2 rounded-full border border-border px-3 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <RotateCcw aria-hidden="true" className="h-4 w-4" />
+              {t("editor.reloadScene")}
+            </button>
+            <button
+              type="button"
+              onClick={handleKeepLocalCopy}
+              className="focus-ring inline-flex h-9 items-center justify-center rounded-full border border-border px-3 text-xs font-semibold"
+            >
+              {t("editor.keepLocalCopy")}
+            </button>
+          </div>
+        </div>
+        {jobRecoveryMessage ? (
+          <p className="mt-3 text-sm font-semibold text-risk">{jobRecoveryMessage}</p>
+        ) : null}
+      </section>
       ) : null}
 
       {currentNovelId ? (

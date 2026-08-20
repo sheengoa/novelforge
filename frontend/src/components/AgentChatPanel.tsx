@@ -53,7 +53,7 @@ function AgentAvatar({ role }: { role: string }) {
   return (
     <div
       aria-hidden="true"
-      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-accent text-xs font-bold text-accent-foreground"
+      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-border bg-surface-raised text-xs font-bold text-foreground"
     >
       {role.slice(0, 1).toUpperCase()}
     </div>
@@ -66,7 +66,7 @@ function quoteText(quote: AgentQuote): string {
 
 function QuoteBlock({ quote }: { quote: AgentQuote }) {
   return (
-    <div className="mb-3 border-l-4 border-risk bg-risk/10 px-3 py-2 text-sm leading-6">
+    <div className="mb-3 rounded-md border border-risk/40 bg-risk/10 px-3 py-2 text-sm leading-6">
       <p className="text-xs font-semibold text-risk-foreground">引用段落</p>
       <p className="mt-1 line-clamp-3 whitespace-pre-wrap text-muted-foreground">
         {quoteText(quote)}
@@ -189,11 +189,17 @@ export function AgentChatPanel({
   }
 
   return (
-    <section className="flex min-h-[640px] flex-col border-r border-border bg-surface font-sans">
-      <div className="border-b border-border px-5 py-4">
-        <p className="text-sm font-medium text-muted-foreground">群聊协作</p>
+    <section className="flex min-h-[560px] flex-col border-b border-border bg-surface font-sans lg:border-b-0 lg:border-r">
+      <div className="border-b border-border px-4 py-4 sm:px-5">
+        <div className="flex items-center gap-2">
+          <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-accent" />
+          <p className="text-base font-semibold">Director 对话</p>
+        </div>
         <div className="mt-1 flex items-start justify-between gap-3">
-          <h2 className="text-lg font-semibold">{novelTitle ?? "Director 与 Agent 团队"}</h2>
+          <div>
+            <h2 className="text-sm font-normal text-muted-foreground">群聊协作 · Director 统一沟通，内部 Agent 负责执行</h2>
+            {novelTitle ? <p className="sr-only">{novelTitle}</p> : null}
+          </div>
           {onOpenSettings ? (
             <button
               type="button"
@@ -206,11 +212,11 @@ export function AgentChatPanel({
           ) : null}
         </div>
         {chapterTitle ? (
-          <p className="mt-1 text-sm text-muted-foreground">当前章节：{chapterTitle}</p>
+          <p className="mt-2 text-xs text-muted-foreground">当前章节：{chapterTitle}</p>
         ) : null}
       </div>
 
-      <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+      <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-5">
         {isLoadingMessages ? (
           <MessageSkeletons />
         ) : messages.length === 0 ? (
@@ -228,7 +234,7 @@ export function AgentChatPanel({
                   <p className="text-sm font-semibold">{message.role}</p>
                   <time className="text-xs text-muted-foreground">{message.timestamp}</time>
                 </div>
-                <div className="mt-2 rounded-md border border-border bg-background p-3">
+                <div className="mt-2 rounded-xl border border-border bg-background p-3">
                   {message.quote ? <QuoteBlock quote={message.quote} /> : null}
                   <p className="whitespace-pre-wrap text-sm leading-6">{message.text}</p>
                 </div>
@@ -262,7 +268,7 @@ export function AgentChatPanel({
                   setInput(reply.value);
                   inputRef.current?.focus();
                 }}
-                className="focus-ring rounded-md border border-border bg-surface-raised px-3 py-1 text-xs font-semibold text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+                className="focus-ring rounded-full border border-border bg-surface-raised px-3 py-1.5 text-xs font-semibold text-muted-foreground hover:bg-accent hover:text-accent-foreground"
               >
                 {reply.label}
               </button>
@@ -271,7 +277,7 @@ export function AgentChatPanel({
         ) : null}
 
         {pendingQuote ? (
-          <div className="mb-3 border-l-4 border-risk bg-risk/10 px-3 py-2">
+          <div className="mb-3 rounded-md border border-risk/40 bg-risk/10 px-3 py-2">
             <div className="flex items-center justify-between gap-3">
               <p className="text-xs font-semibold text-risk-foreground">引用段落</p>
               <button
@@ -305,13 +311,14 @@ export function AgentChatPanel({
                 submitMessage();
               }
             }}
-            className="focus-ring min-h-20 flex-1 resize-none rounded-md border border-border bg-background px-3 py-2 text-sm leading-6"
+            placeholder="输入指令或与 Agent 讨论"
+            className="focus-ring min-h-12 flex-1 resize-none rounded-[22px] border border-border bg-background px-4 py-3 text-sm leading-6"
           />
           <button
             type="button"
             aria-label="发送"
             onClick={submitMessage}
-            className="focus-ring flex h-11 w-11 shrink-0 items-center justify-center rounded-md bg-accent text-accent-foreground disabled:cursor-not-allowed disabled:opacity-50"
+            className="focus-ring flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-accent text-accent-foreground disabled:cursor-not-allowed disabled:opacity-50"
             disabled={!input.trim()}
           >
             <Send aria-hidden="true" className="h-4 w-4" />

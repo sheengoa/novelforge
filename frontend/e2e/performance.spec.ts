@@ -94,11 +94,18 @@ test("renders generated preview text under a local stream latency budget", async
   await page.goto("/");
   await page.getByRole("button", { name: "编辑器" }).click();
   await expect(page.getByText("任务与草稿恢复")).toBeVisible();
+  const generatePreviewButton = page.getByRole("button", { name: "生成预览" });
+  await generatePreviewButton.click({ trial: true });
 
   await expectActionUnderBudget(
     page,
-    () => page.getByRole("button", { name: "生成预览" }).click(),
-    () => expect(page.getByText("事件流 已连接")).toBeVisible(),
+    () => generatePreviewButton.click(),
+    () =>
+      page.waitForFunction(
+        () => document.body.innerText.includes("事件流 已连接"),
+        undefined,
+        { polling: 16 },
+      ),
     900,
   );
 

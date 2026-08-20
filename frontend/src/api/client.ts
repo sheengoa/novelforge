@@ -1,3 +1,6 @@
+import type { WorkbenchSnapshot } from "../contracts/novelWorkbench";
+import { parseWorkbenchSnapshot } from "../contracts/novelWorkbench";
+
 export type ReviewVerdict = "pass" | "blocked" | "revise" | "human_review" | (string & {});
 
 export type CurrentReview = {
@@ -694,6 +697,18 @@ export async function listNovels(): Promise<ListNovelsResponse> {
   }
 
   return response.json() as Promise<ListNovelsResponse>;
+}
+
+export async function getWorkbenchSnapshot(novelId: string): Promise<WorkbenchSnapshot> {
+  const response = await fetch(`/api/novels/${encodeURIComponent(novelId)}/workbench`, {
+    headers: apiHeaders(),
+  });
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to fetch novel workbench");
+  }
+
+  return parseWorkbenchSnapshot(await response.json());
 }
 
 export async function createNovel(

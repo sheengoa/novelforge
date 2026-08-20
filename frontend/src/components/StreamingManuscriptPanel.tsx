@@ -364,8 +364,8 @@ export function StreamingManuscriptPanel({
   }
 
   return (
-    <section className="flex min-h-[640px] flex-col bg-background">
-      <header className="border-b border-border bg-surface px-6 py-4">
+    <section className="flex min-h-[560px] flex-col bg-background">
+      <header className="border-b border-border bg-surface px-4 py-4 sm:px-6">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0">
             <p className="text-sm font-medium text-muted-foreground">正文预览</p>
@@ -387,7 +387,7 @@ export function StreamingManuscriptPanel({
         </div>
       </header>
 
-      <div className="border-b border-border bg-surface px-6 py-3">
+      <div className="border-b border-border bg-surface px-4 py-3 sm:px-6">
         <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
           <div className="flex flex-wrap gap-2 text-xs font-semibold text-muted-foreground">
             <span className="rounded-md bg-red-500/20 px-2 py-1">致命矛盾</span>
@@ -431,7 +431,7 @@ export function StreamingManuscriptPanel({
 
       <div
         data-testid="manuscript-content-panel"
-        className="relative flex-1 overflow-auto p-6"
+        className="relative flex-1 overflow-auto p-4 sm:p-6"
       >
         {activeContentTab === "manuscript" ? (
           isLoading ? (

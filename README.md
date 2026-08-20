@@ -6,6 +6,14 @@
 
 你在本地编辑草稿，AI 帮你扩写章节，审稿系统自动检查设定矛盾——所有数据留在自己机器上，不需要云服务。
 
+## 产品边界
+
+- NovelForge 是独立小说 Agent 产品，最终技术栈为 Rust/Axum + React/Vite。
+- 工作台覆盖小说创建、Agent 对话、档案、总纲、世界观、人物、章节计划、写作、审稿、修订、人工介入、定稿、备份和恢复。
+- 运行时不依赖 Sheengo API、数据库、Redis、对象存储或认证 cookie。
+- 不迁移、不兼容 Sheengo 原有小说或音乐项目数据；升级后应在 NovelForge 中创建新小说。
+- `novel-workbench/v1` 是 Rust server 与 Vite 前端共享的版本化工作台快照契约，未知版本和缺失关键字段会被拒绝。
+
 ---
 
 ## 功能概览
@@ -151,6 +159,8 @@ NOVELFORGE_DATABASE_URL=sqlite:/tmp/novelforge-restore-check.sqlite \
 #### Known Local-First Limitations（已知本地优先限制）
 
 NovelForge 是单用户本地优先产品。SQLite 适合作为本地生产数据库，但不是分布式高可用数据库。Session Token 面向本地/私有部署保护，不等同于托管账号系统。
+
+当前工作台快照会持久化并恢复领域事件派生的 Agent 消息、章节、任务、上下文、修订和人工介入状态；用户在群聊输入框发送的全部历史消息尚未形成独立、完整的持久化消息流。这不会影响现有章节生产闭环，但刷新后的聊天逐字历史不能宣称与旧 Sheengo 实现零差异。
 
 ---
 

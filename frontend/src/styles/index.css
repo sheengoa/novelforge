@@ -12,7 +12,7 @@
   html {
     min-width: 320px;
     background: hsl(var(--background));
-    font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     letter-spacing: 0;
   }
 
@@ -25,6 +25,11 @@
     color: hsl(var(--foreground));
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
+  }
+
+  ::selection {
+    background: hsl(var(--accent) / 0.22);
+    color: hsl(var(--foreground));
   }
 
   button,
@@ -49,10 +54,22 @@
   .workbench-panel {
     border: 1px solid hsl(var(--border));
     background: hsl(var(--surface));
-    box-shadow: 0 1px 2px hsl(var(--shadow) / 0.06);
+    box-shadow:
+      inset 0 1px 0 hsl(var(--foreground) / 0.025),
+      0 24px 72px hsl(var(--shadow) / 0.2);
   }
 
   .focus-ring {
     @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background;
+  }
+
+  .nav-label::after {
+    content: attr(data-label);
+  }
+}
+
+@media (max-width: 1023px) {
+  [data-testid="series-workbench-layout"] {
+    grid-template-columns: minmax(0, 1fr) !important;
   }
 }

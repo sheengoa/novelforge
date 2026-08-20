@@ -242,8 +242,8 @@ export function SeriesWorkbench({
   }
 
   return (
-    <div className="overflow-hidden rounded-lg border border-border bg-surface shadow-sm">
-      <div className="border-b border-border bg-surface px-5 py-3">
+    <div className="overflow-hidden rounded-[18px] border border-border bg-surface shadow-[0_28px_80px_hsl(var(--shadow)/0.22)]">
+      <div className="border-b border-border bg-surface px-4 py-3 sm:px-5">
         <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
           <AgentStatusIndicator agents={agents} />
           <div className="flex flex-wrap items-center gap-2">
@@ -277,7 +277,7 @@ export function SeriesWorkbench({
           </div>
         </div>
       </div>
-      <div className="border-b border-border bg-background px-5 py-3 text-sm text-muted-foreground">
+      <div className="border-b border-border bg-background px-4 py-2.5 text-sm text-muted-foreground sm:px-5">
         {activeTab === "outline" ? (
           <OutlineTree
             nodes={outlineNodes}
@@ -301,7 +301,7 @@ export function SeriesWorkbench({
       </div>
       <div
         data-testid="series-workbench-layout"
-        className="grid min-h-[680px] grid-cols-1 lg:grid-cols-[var(--workbench-left)_8px_minmax(0,1fr)]"
+        className="grid min-h-[560px] grid-cols-1 lg:grid-cols-[var(--workbench-left)_8px_minmax(0,1fr)]"
         style={{
           "--workbench-left": `${splitPercent}%`,
           gridTemplateColumns: `${splitPercent}% 8px minmax(0, 1fr)`,

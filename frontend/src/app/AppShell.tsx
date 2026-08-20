@@ -59,17 +59,19 @@ function NavigationButton({
       onClick={() => onNavigate(item.page)}
       title={label}
       className={clsx(
-        "group relative flex h-11 w-11 shrink-0 items-center justify-center rounded-md border text-muted-foreground transition",
-        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+        "group relative flex h-11 w-11 shrink-0 items-center justify-center gap-3 rounded-md border px-0 text-muted-foreground transition md:w-full md:justify-start md:px-3",
+        "focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent focus-visible:outline-offset-2",
         active
-          ? "border-accent bg-accent text-accent-foreground"
+          ? "border-white/[0.04] bg-white/[0.075] text-foreground"
           : "border-transparent hover:border-border hover:bg-surface-raised hover:text-foreground",
       )}
     >
       <Icon aria-hidden="true" className="h-5 w-5" strokeWidth={2} />
-      {active ? (
-        <span className="absolute -right-3 hidden h-6 w-1 rounded-full bg-accent md:block" />
-      ) : null}
+      <span
+        aria-hidden="true"
+        data-label={label}
+        className="nav-label hidden text-sm font-medium md:inline"
+      />
     </button>
   );
 }
@@ -209,16 +211,35 @@ export function AppShell({ children }: AppShellProps) {
         {t("app.skip")}
       </a>
 
-      <aside className="fixed inset-y-0 left-0 z-30 hidden w-20 border-r border-border bg-surface md:flex md:flex-col md:items-center">
-        <div className="flex h-20 w-full items-center justify-center border-b border-border">
+      <aside className="fixed inset-y-0 left-0 z-30 hidden w-[230px] flex-col border-r border-border bg-[#000405] px-5 py-5 md:flex">
+        <div className="flex h-12 items-center gap-3">
           <div
             aria-label={t("app.name")}
-            className="flex h-11 w-11 items-center justify-center rounded-md border border-border bg-surface-raised text-foreground"
+            className="flex h-9 w-9 items-center justify-center rounded-md border border-border bg-surface-raised text-foreground"
           >
-            <BookOpenText aria-hidden="true" className="h-5 w-5" />
+            <BookOpenText aria-hidden="true" className="h-4 w-4" />
           </div>
+          <span className="text-sm font-semibold">NovelForge</span>
         </div>
-        <nav aria-label={t("app.primary")} className="flex flex-1 flex-col items-center gap-3 px-4 py-6">
+        <section className="mt-5 rounded-2xl border border-border bg-surface px-4 py-5">
+          <p className="break-words text-sm font-semibold leading-6">项目 · {currentNovelLabel}</p>
+          <p className="mt-1 text-xs text-muted-foreground">本地小说项目</p>
+        </section>
+        <section className="mt-4 rounded-2xl border border-border bg-surface px-4 py-5">
+          <p className="text-2xl font-semibold">{novels.length}</p>
+          <p className="mt-1 text-xs text-muted-foreground">本地小说 · SQLite</p>
+          <button
+            type="button"
+            aria-label={t("novel.new")}
+            tabIndex={-1}
+            onClick={() => setIsCreatingNovel(true)}
+            className="focus-ring mt-4 inline-flex h-9 items-center justify-center gap-2 rounded-full border border-border px-3 text-xs font-semibold hover:bg-surface-raised"
+          >
+            <Plus aria-hidden="true" className="h-4 w-4" />
+            {t("novel.new")}
+          </button>
+        </section>
+        <nav aria-label={t("app.primary")} className="mt-4 flex flex-1 flex-col gap-1.5">
           {navigationItems.map((item) => (
             <NavigationButton
               key={item.page}
@@ -229,13 +250,13 @@ export function AppShell({ children }: AppShellProps) {
             />
           ))}
         </nav>
-        <div className="flex flex-col gap-3 border-t border-border p-4">
+        <div className="flex items-center gap-2 border-t border-border pt-4">
           <button
             type="button"
             aria-label="切换主题"
             title="切换主题"
             onClick={() => setTheme(nextTheme)}
-            className="focus-ring flex h-11 w-11 items-center justify-center rounded-md border border-border bg-surface-raised text-muted-foreground transition hover:border-accent hover:text-foreground"
+            className="focus-ring flex h-10 w-10 items-center justify-center rounded-full border border-border bg-surface text-muted-foreground transition hover:text-foreground"
           >
             {theme === "dark" ? (
               <Sun aria-hidden="true" className="h-5 w-5" />
@@ -248,30 +269,35 @@ export function AppShell({ children }: AppShellProps) {
             aria-label={languageLabel}
             title={languageLabel}
             onClick={toggleLanguage}
-            className="focus-ring flex h-11 w-11 items-center justify-center rounded-md border border-border bg-surface-raised text-xs font-semibold text-muted-foreground transition hover:border-accent hover:text-foreground"
+            className="focus-ring flex h-10 w-10 items-center justify-center rounded-full border border-border bg-surface text-xs font-semibold text-muted-foreground transition hover:text-foreground"
           >
             {language === "en" ? "中" : "En"}
           </button>
           <button
             type="button"
-            aria-label={t("novel.new")}
-            title={t("novel.new")}
+            aria-label="快捷入口"
+            title="快捷入口"
             onClick={() => setIsCreatingNovel(true)}
-            className="focus-ring flex h-11 w-11 items-center justify-center rounded-md border border-border bg-surface-raised text-muted-foreground transition hover:border-accent hover:text-foreground"
+            className="focus-ring ml-auto flex h-10 w-10 items-center justify-center rounded-full border border-border bg-surface text-muted-foreground transition hover:text-foreground"
           >
             <Plus aria-hidden="true" className="h-5 w-5" />
           </button>
         </div>
       </aside>
 
-      <header className="sticky top-0 z-20 border-b border-border bg-surface/95 backdrop-blur md:hidden">
+      <div className="fixed left-[230px] right-0 top-0 z-20 hidden h-16 items-center justify-between border-b border-border bg-background/95 px-8 text-xs text-muted-foreground backdrop-blur md:flex">
+        <span>NovelForge Creative System</span>
+        <span className="rounded-full border border-border px-3 py-1.5">本地工作台</span>
+      </div>
+
+      <header className="sticky top-0 z-20 border-b border-border bg-background/95 backdrop-blur md:hidden">
         <div className="flex min-h-16 items-center justify-between gap-3 px-4">
           <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md border border-border bg-surface-raised">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-border bg-surface-raised">
               <BookOpenText aria-hidden="true" className="h-5 w-5" />
             </div>
             <div className="min-w-0">
-              <p className="truncate text-sm font-semibold">{t("app.name")}</p>
+              <p className="truncate text-sm font-semibold">NovelForge</p>
               <p className="truncate text-xs text-muted-foreground">
                 {currentNovelLabel} - {activeLabel}
               </p>
@@ -280,6 +306,7 @@ export function AppShell({ children }: AppShellProps) {
           {showNewNovelEntry ? (
             <button
               type="button"
+              aria-label="移动端新建小说"
               onClick={() => setIsCreatingNovel(true)}
               className="focus-ring inline-flex h-10 items-center justify-center gap-2 rounded-md border border-border bg-surface-raised px-3 text-sm font-semibold"
             >
@@ -288,9 +315,9 @@ export function AppShell({ children }: AppShellProps) {
             </button>
           ) : null}
         </div>
-        <nav aria-label={t("app.primary")} className="grid grid-cols-6 gap-2 px-4 pb-3">
+        <nav aria-label={t("app.primary")} className="flex gap-2 overflow-x-auto px-4 pb-3">
           {navigationItems.map((item) => (
-            <div key={item.page} className="flex min-w-0 justify-center">
+            <div key={item.page} className="flex shrink-0 justify-center">
               <NavigationButton
                 item={item}
                 label={t(item.labelKey)}
@@ -302,7 +329,7 @@ export function AppShell({ children }: AppShellProps) {
         </nav>
       </header>
 
-      <main id="main-content" className="min-w-0 md:pl-20">
+      <main id="main-content" className="min-w-0 md:pl-[230px] md:pt-16">
         {showNewNovelEntry ? (
           <div className="border-b border-border bg-surface px-4 py-3 md:hidden">
             <button
