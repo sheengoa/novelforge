@@ -1,51 +1,69 @@
 import { expect, type Page, test } from "@playwright/test";
 
-async function createNovelViaApi(page: Page) {
+const sessionHeader = { "x-novelforge-session": "local-dev-token" };
+
+async function createNovel(page: Page) {
   const response = await page.request.post("/api/novels", {
-    headers: {
-      "content-type": "application/json",
-      "x-novelforge-session": "local-dev-token",
-    },
+    headers: { "content-type": "application/json", ...sessionHeader },
     data: {
       title: `Accessible Ash Crown ${Date.now()}`,
       target_reader: "Progression readers",
       long_term_promise: "A fallen heir rebuilds a flame empire.",
     },
   });
-
   expect(response.ok()).toBeTruthy();
 }
 
-test("keyboard navigation reaches primary controls and labelled forms", async ({ page }) => {
-  await createNovelViaApi(page);
+async function openEditor(page: Page) {
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "NovelForge 工作台" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "小说" }).first()).toHaveAttribute("href", /\/studio\/novel\//);
+  await page.getByRole("link", { name: "小说" }).first().click();
+  await expect(page.getByTestId("novel-v2-workbench")).toBeVisible();
+}
+
+test("keyboard navigation reaches the skip link and primary controls", async ({ page }) => {
+  await createNovel(page);
   await page.goto("/");
 
   await page.keyboard.press("Tab");
   await expect(page.getByText("跳到主内容")).toBeFocused();
-
   await page.keyboard.press("Tab");
-  await expect(page.getByRole("button", { name: "概览" }).first()).toBeFocused();
+  await expect(page.getByRole("link", { name: "Sheengo" }).first()).toBeFocused();
 
   const focusedOutline = await page
-    .getByRole("button", { name: "概览" })
+    .getByRole("link", { name: "Sheengo" })
     .first()
     .evaluate((element) => getComputedStyle(element).outlineStyle);
   expect(focusedOutline).not.toBe("none");
+});
 
-  await page.getByRole("button", { name: "新建小说" }).first().click();
-  const dialog = page.getByRole("dialog", { name: "新建小说" });
-  await expect(dialog).toBeVisible();
-  await expect(page.getByRole("heading", { name: "新建小说" })).toBeVisible();
-  await expect(page.getByLabel("标题")).toBeVisible();
-  await page.getByRole("button", { name: "取消" }).click();
+test("editor controls remain labelled and word-count settings are keyboard accessible", async ({ page }) => {
+  await createNovel(page);
+  await openEditor(page);
 
-  await page.getByRole("button", { name: "编辑器" }).first().click();
-  await expect(page.getByLabel("场景草稿")).toBeVisible();
+  await expect(page.getByTestId("agent-chat-panel").getByRole("textbox")).toBeVisible();
+  await expect(page.getByRole("button", { name: "档案" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "调整 Agent 群聊与正文 workspace 宽度" })).toBeVisible();
 
-  await page.getByRole("button", { name: "设置" }).first().click();
-  await page.keyboard.press("Tab");
-  await expect(page.getByRole("textbox", { name: "服务类型" })).toBeVisible();
-  await page.getByRole("textbox", { name: "服务类型" }).focus();
-  await expect(page.getByRole("textbox", { name: "服务类型" })).toBeFocused();
-  await expect(page.getByRole("textbox", { name: "模型" })).toBeVisible();
+  await page.getByTestId("word-count-target").click();
+  const settings = page.getByTestId("word-count-popover");
+  await expect(settings.getByLabel("最低字数")).toBeVisible();
+  await expect(settings.getByLabel("最高字数")).toBeVisible();
+  await settings.getByLabel("最低字数").focus();
+  await expect(settings.getByLabel("最低字数")).toBeFocused();
+});
+
+test("mobile editor has no horizontal overflow and keeps the chat input visible", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await createNovel(page);
+  await openEditor(page);
+
+  const dimensions = await page.evaluate(() => ({
+    viewport: document.documentElement.clientWidth,
+    scrollWidth: document.documentElement.scrollWidth,
+  }));
+  expect(dimensions.scrollWidth).toBeLessThanOrEqual(dimensions.viewport + 1);
+  await expect(page.getByTestId("agent-chat-panel").getByRole("textbox")).toBeVisible();
+  await expect(page.getByRole("button", { name: "档案" })).toBeVisible();
 });

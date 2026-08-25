@@ -620,8 +620,9 @@ describe("App job stream", () => {
     });
     render(<App />);
 
-    const worldBibleButtons = await screen.findAllByRole("button", { name: "世界观" });
-    fireEvent.click(worldBibleButtons[0]);
+    act(() => {
+      useSessionStore.getState().setCurrentPage("world-bible");
+    });
 
     expect(await screen.findByRole("heading", { name: "世界观" })).toBeTruthy();
     expect(screen.getByText("世界观编辑器")).toBeTruthy();

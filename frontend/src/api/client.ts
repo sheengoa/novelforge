@@ -68,6 +68,239 @@ export type ListNovelsResponse = {
   novels: NovelSummary[];
 };
 
+export type CreationReadiness = {
+  status?: string;
+  checks?: Record<string, { ready?: boolean; message?: string }>;
+};
+
+const CREATION_READINESS_CHECK_ORDER = ["database", "cache", "object_storage"] as const;
+
+/** Return the user-facing infrastructure warnings in the frozen product order. */
+export function getCreationReadinessMessages(readiness: CreationReadiness): string[] {
+  return CREATION_READINESS_CHECK_ORDER.flatMap((key) => {
+    const check = readiness.checks?.[key];
+    return check?.ready === false && check.message ? [check.message] : [];
+  });
+}
+
+/** Return the frozen Agent-facing impact summary for failed readiness checks. */
+export function getCreationReadinessImpactMessages(
+  readiness: CreationReadiness,
+): string[] {
+  const checks = readiness.checks ?? {};
+  const unavailable = new Set(
+    Object.entries(checks)
+      .filter(([, check]) => check.ready === false)
+      .map(([name]) => name),
+  );
+  const impacts: string[] = [];
+  if (unavailable.has("provider")) impacts.push("模型生成暂不可用");
+  if (unavailable.has("worker_queue")) impacts.push("后台写作任务暂不可用");
+  if (unavailable.has("artifact_storage") || unavailable.has("artifacts") || unavailable.has("object_storage")) {
+    impacts.push("产物存储和导出可能受影响");
+  }
+  if (unavailable.has("search") || unavailable.has("meilisearch")) impacts.push("全文检索暂不可用");
+  return impacts;
+}
+
+export async function getCreationReadiness(): Promise<CreationReadiness> {
+  const response = await fetch("/api/ready", { headers: apiHeaders() });
+  if (response.status !== 503 && !response.ok) {
+    throw await readError(response, "Failed to load creation readiness");
+  }
+  return response.json() as Promise<CreationReadiness>;
+}
+
+export type LegacyAgentMessage = {
+  id: string;
+  role: "user" | "agent" | "system";
+  title: string;
+  body: string;
+  agentKind?: string | null;
+  status?: string;
+  timestamp?: string;
+  quickReplies?: string[];
+  questions?: string[];
+};
+
+export type LegacyWorkbenchJob = {
+  id: string;
+  project_id?: string;
+  status: string;
+  idempotency_key?: string;
+  current_role?: string | null;
+  error?: string | null;
+  context?: Record<string, unknown>;
+};
+
+export type LegacyWriteSeriesRequest = {
+  idempotency_key: string;
+  start_chapter_index: number;
+  chapter_count: number;
+  title_prefix: string;
+  goal: string;
+};
+
+export type LegacyWriteSeriesResponse = {
+  project_id: string;
+  status: string;
+  job: LegacyWorkbenchJob;
+};
+
+export type LegacyExportResponse = {
+  target_format: string;
+  content: string;
+};
+
+export async function sendLegacyAgentMessage(
+  novelId: string,
+  payload: {
+    message: string;
+    setup_mode?: string;
+    decision_mode?: string;
+    record_user_message?: boolean;
+  },
+): Promise<{ message: LegacyAgentMessage; agent_messages: LegacyAgentMessage[] }> {
+  const response = await fetch(`/api/novel/v2/${encodeURIComponent(novelId)}/agent-chat`, {
+    method: "POST",
+    headers: apiHeaders(true),
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    throw await readError(response, "Failed to send Director message");
+  }
+  return response.json() as Promise<{ message: LegacyAgentMessage; agent_messages: LegacyAgentMessage[] }>;
+}
+
+export type LegacyWritingFlowUpdate = {
+  workflow_stage?: string;
+  start_mode?: string;
+  setup_mode?: string;
+  decision_mode?: string;
+  confirmation_node?: string;
+  writing_mode?: string;
+  writing_chapter_count?: number;
+  setup_dossier?: unknown;
+  chapter_plan?: unknown;
+  import_candidates?: unknown;
+  decision_card?: unknown;
+};
+
+export async function updateLegacyWritingFlow(
+  novelId: string,
+  request: LegacyWritingFlowUpdate,
+): Promise<{ agent_messages: LegacyAgentMessage[]; [key: string]: unknown }> {
+  const response = await fetch(
+    `/api/v1/novel/v2/${encodeURIComponent(novelId)}/writing-flow`,
+    {
+      method: "PATCH",
+      headers: apiHeaders(true),
+      body: JSON.stringify(request),
+    },
+  );
+  if (!response.ok) {
+    throw await readError(response, "Failed to update writing flow");
+  }
+  return response.json() as Promise<{ agent_messages: LegacyAgentMessage[]; [key: string]: unknown }>;
+}
+
+export type LegacyDecisionAction = {
+  card_id: string;
+  action_id: string;
+  action: string;
+  payload?: unknown;
+};
+
+export async function submitLegacyDecisionAction(
+  novelId: string,
+  request: LegacyDecisionAction,
+): Promise<{
+  decision_action_result: unknown;
+  decision_action_results: unknown[];
+  decision_cards: unknown[];
+  agent_messages: LegacyAgentMessage[];
+}> {
+  const response = await fetch(
+    `/api/novel/v2/${encodeURIComponent(novelId)}/writing-flow/decision-action-results`,
+    {
+      method: "POST",
+      headers: apiHeaders(true),
+      body: JSON.stringify(request),
+    },
+  );
+  if (!response.ok) {
+    throw await readError(response, "Failed to submit decision action");
+  }
+  return response.json() as Promise<{
+    decision_action_result: unknown;
+    decision_action_results: unknown[];
+    decision_cards: unknown[];
+    agent_messages: LegacyAgentMessage[];
+  }>;
+}
+
+export async function writeLegacyNovelSeries(
+  novelId: string,
+  payload: LegacyWriteSeriesRequest,
+): Promise<LegacyWriteSeriesResponse> {
+  const response = await fetch(
+    `/api/novel/v2/${encodeURIComponent(novelId)}/chapters/write-series`,
+    {
+      method: "POST",
+      headers: apiHeaders(true),
+      body: JSON.stringify(payload),
+    },
+  );
+  if (!response.ok) {
+    throw await readError(response, "Failed to start continuous writing");
+  }
+  return response.json() as Promise<LegacyWriteSeriesResponse>;
+}
+
+export async function cancelLegacyNovelJob(
+  novelId: string,
+  jobId: string,
+): Promise<LegacyWorkbenchJob> {
+  const response = await fetch(
+    `/api/novel/v2/${encodeURIComponent(novelId)}/jobs/${encodeURIComponent(jobId)}/cancel`,
+    {
+      method: "POST",
+      headers: apiHeaders(),
+    },
+  );
+  if (!response.ok) {
+    throw await readError(response, "Failed to cancel novel job");
+  }
+  return response.json() as Promise<LegacyWorkbenchJob>;
+}
+
+export async function resetLegacyNovelProject(novelId: string): Promise<{ project_id: string; reset: true }> {
+  const response = await fetch(`/api/novel/v2/${encodeURIComponent(novelId)}/reset`, {
+    method: "POST",
+    headers: apiHeaders(true),
+    body: JSON.stringify({ confirmation: "重新开始" }),
+  });
+  if (!response.ok) {
+    throw await readError(response, "Failed to reset novel project");
+  }
+  return response.json() as Promise<{ project_id: string; reset: true }>;
+}
+
+export async function exportLegacyNovelProject(
+  novelId: string,
+  targetFormat: "md" | "txt" | "json" = "md",
+): Promise<LegacyExportResponse> {
+  const response = await fetch(`/api/novel/v2/${encodeURIComponent(novelId)}/export`, {
+    method: "POST",
+    headers: apiHeaders(true),
+    body: JSON.stringify({ target_format: targetFormat }),
+  });
+  if (!response.ok) {
+    throw await readError(response, "Failed to export novel project");
+  }
+  return response.json() as Promise<LegacyExportResponse>;
+}
+
 export type ChapterAnnotation = {
   id: string;
   start_char: number;
@@ -101,6 +334,57 @@ export type ChapterResponse = {
 export type ListChaptersResponse = {
   chapters: ChapterResponse[];
 };
+
+const LEGACY_CHAPTER_TIMESTAMP = "1970-01-01T00:00:00Z";
+
+function legacyRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+}
+
+function legacyText(value: unknown, fallback = ""): string {
+  return typeof value === "string" ? value : fallback;
+}
+
+function legacyNumber(value: unknown, fallback = 0): number {
+  return typeof value === "number" && Number.isFinite(value)
+    ? value
+    : typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value))
+      ? Number(value)
+      : fallback;
+}
+
+/** 将冻结 Sheengo 章节 payload 映射为 NovelForge 工作台章节模型。 */
+export function mapLegacyChapter(item: unknown, novelId: string): ChapterResponse {
+  const record = legacyRecord(item);
+  const chapterId = legacyText(record.id);
+  if (!chapterId) {
+    throw new Error("Legacy chapter payload is missing id");
+  }
+
+  const draft = legacyText(record.draft);
+  const content = legacyText(record.content, draft);
+  const annotations = Array.isArray(record.annotations) ? record.annotations : [];
+  const wordCount = legacyNumber(record.word_count, content.replace(/\s/g, "").length);
+
+  return {
+    chapter_id: chapterId,
+    novel_id: legacyText(record.project_id, novelId),
+    chapter_number: legacyNumber(record.index),
+    title: legacyText(record.title, "未命名章节"),
+    draft,
+    content,
+    annotations: annotations as ChapterAnnotation[],
+    word_count: wordCount,
+    length_target_min:
+      typeof record.length_target_min === "number" ? record.length_target_min : null,
+    length_target_max:
+      typeof record.length_target_max === "number" ? record.length_target_max : null,
+    status: legacyText(record.status, "draft"),
+    created_at: legacyText(record.created_at, LEGACY_CHAPTER_TIMESTAMP),
+    updated_at: legacyText(record.updated_at, LEGACY_CHAPTER_TIMESTAMP),
+    published_at: typeof record.published_at === "string" ? record.published_at : null,
+  };
+}
 
 export type NovelSettingsResponse = {
   novel_id: string;
@@ -711,6 +995,101 @@ export async function getWorkbenchSnapshot(novelId: string): Promise<WorkbenchSn
   return parseWorkbenchSnapshot(await response.json());
 }
 
+export async function getLegacyWorkbenchSnapshot(novelId: string): Promise<WorkbenchSnapshot> {
+  const response = await fetch(`/api/v1/novel/v2/${encodeURIComponent(novelId)}/workbench`, {
+    headers: apiHeaders(),
+  });
+  if (!response.ok) throw await readError(response, "Failed to fetch novel workbench");
+  return parseWorkbenchSnapshot(await response.json());
+}
+
+export async function getLegacyContextOverview(novelId: string): Promise<Record<string, unknown>> {
+  const response = await fetch(`/api/v1/novel/v2/${encodeURIComponent(novelId)}/context-overview`, {
+    headers: apiHeaders(),
+  });
+  if (!response.ok) throw await readError(response, "Failed to fetch context overview");
+  return response.json() as Promise<Record<string, unknown>>;
+}
+
+export async function getLegacyContextDetails(novelId: string): Promise<Record<string, unknown>> {
+  const response = await fetch(`/api/v1/novel/v2/${encodeURIComponent(novelId)}/context-details`, {
+    headers: apiHeaders(),
+  });
+  if (!response.ok) throw await readError(response, "Failed to fetch context details");
+  return response.json() as Promise<Record<string, unknown>>;
+}
+
+export async function getLegacyAgentFlow(novelId: string): Promise<Record<string, unknown>> {
+  const response = await fetch(`/api/v1/novel/v2/${encodeURIComponent(novelId)}/agent-flow`, {
+    headers: apiHeaders(),
+  });
+  if (!response.ok) throw await readError(response, "Failed to fetch agent flow");
+  return response.json() as Promise<Record<string, unknown>>;
+}
+
+export async function getLegacyEventsToken(): Promise<string> {
+  const response = await fetch("/api/v1/events/token", {
+    method: "POST",
+    headers: apiHeaders(true),
+  });
+  if (!response.ok) throw await readError(response, "Failed to create event stream token");
+  const payload = (await response.json()) as { sse_token?: string };
+  return payload.sse_token ?? "";
+}
+
+export function openLegacyEvents(token: string): () => void {
+  const controller = new AbortController();
+  void fetch(`/api/v1/events?sse_token=${encodeURIComponent(token)}`, {
+    headers: { Accept: "text/event-stream" },
+    signal: controller.signal,
+  }).catch(() => undefined);
+  return () => controller.abort();
+}
+
+export async function connectLegacyEvents(): Promise<() => void> {
+  return openLegacyEvents(await getLegacyEventsToken());
+}
+
+export async function listLegacyCharacters(novelId: string): Promise<Record<string, unknown>> {
+  const response = await fetch(`/api/v1/novel/v2/${encodeURIComponent(novelId)}/characters`, {
+    headers: apiHeaders(),
+  });
+  if (!response.ok) throw await readError(response, "Failed to fetch characters");
+  return response.json() as Promise<Record<string, unknown>>;
+}
+
+export async function listLegacyPlotlines(novelId: string): Promise<Record<string, unknown>> {
+  const response = await fetch(`/api/v1/novel/v2/${encodeURIComponent(novelId)}/plotlines`, {
+    headers: apiHeaders(),
+  });
+  if (!response.ok) throw await readError(response, "Failed to fetch plotlines");
+  return response.json() as Promise<Record<string, unknown>>;
+}
+
+export async function getLegacyRuntimeActivity(
+  novelId: string,
+  page = 1,
+  size = 20,
+): Promise<Record<string, unknown>> {
+  const query = new URLSearchParams({ page: String(page), size: String(size) });
+  const response = await fetch(
+    `/api/v1/novel/v2/${encodeURIComponent(novelId)}/runtime-activity?${query.toString()}`,
+    { headers: apiHeaders() },
+  );
+  if (!response.ok) throw await readError(response, "Failed to fetch runtime activity");
+  return response.json() as Promise<Record<string, unknown>>;
+}
+
+export async function listLegacyChapters(novelId: string): Promise<ListChaptersResponse> {
+  const response = await fetch(`/api/v1/novel/v2/${encodeURIComponent(novelId)}/chapters`, {
+    headers: apiHeaders(),
+  });
+  if (!response.ok) throw await readError(response, "Failed to fetch chapters");
+  const payload = (await response.json()) as { items?: unknown[]; chapters?: unknown[] };
+  const items = payload.items ?? payload.chapters ?? [];
+  return { chapters: items.map((item) => mapLegacyChapter(item, novelId)) };
+}
+
 export async function createNovel(
   request: CreateNovelRequest,
 ): Promise<CreateNovelResponse> {
@@ -737,6 +1116,30 @@ export async function listChapters(novelId: string): Promise<ListChaptersRespons
   }
 
   return response.json() as Promise<ListChaptersResponse>;
+}
+
+export async function updateNovelChapter(
+  novelId: string,
+  chapterId: string,
+  request: {
+    length_target_min?: number | null;
+    length_target_max?: number | null;
+  },
+): Promise<ChapterResponse> {
+  const response = await fetch(
+    `/api/novels/${encodeURIComponent(novelId)}/chapters/${encodeURIComponent(chapterId)}`,
+    {
+      method: "PATCH",
+      headers: apiHeaders(true),
+      body: JSON.stringify(request),
+    },
+  );
+
+  if (!response.ok) {
+    throw await readError(response, "Failed to update novel chapter");
+  }
+
+  return response.json() as Promise<ChapterResponse>;
 }
 
 export async function applyRevisionHunk(

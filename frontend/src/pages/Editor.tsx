@@ -1,56 +1,61 @@
 import { useEffect, useState } from "react";
 import {
-  ArrowRight,
-  Download,
-  FilePenLine,
-  MoreHorizontal,
-  RotateCcw,
-  Save,
-  SendHorizonal,
-  Settings2,
-  XCircle,
-} from "lucide-react";
-
-import { ChapterPromisePanel } from "../components/ChapterPromisePanel";
-import { SceneBoard } from "../components/SceneBoard";
-import { TaskStatusBar } from "../components/TaskStatusBar";
+  WritingProgressHeader,
+  type WorkbenchJob,
+  type WritingMode,
+} from "../components/WritingProgressHeader";
 import {
   SeriesWorkbench,
   type AgentQuickReply,
+  type AgentDecisionCard,
   type ManuscriptAnnotation,
   type RelatedWorldRule,
   type RevisionDiffHunk,
   type SendAgentMessagePayload,
   type WorkbenchCharacter,
   type WorkbenchCharacterRelationship,
+  type WorkbenchChapter,
   type WorkbenchHook,
   type WorkbenchOutlineNode,
+  type NovelStartMode,
+  type SetupMode,
 } from "../components/SeriesWorkbench";
 import {
   applyRevisionHunk,
-  cancelJob,
   getMasterOutline,
   getNovelSettings,
   getSceneDraft,
-  getWorldBible,
   getWorkbenchSnapshot,
+  getLegacyWorkbenchSnapshot,
+  getLegacyContextOverview,
+  getLegacyContextDetails,
+  getLegacyAgentFlow,
+  getLegacyRuntimeActivity,
+  listLegacyCharacters,
+  listLegacyPlotlines,
+  listLegacyChapters,
+  listChapters,
+  cancelLegacyNovelJob,
+  resetLegacyNovelProject,
+  sendLegacyAgentMessage,
+  submitLegacyDecisionAction,
+  writeLegacyNovelSeries,
   getGuidedSetupDraft,
   createCharacter,
-  listCharacters,
-  listChapters,
-  listInterventions,
+  updateNovelChapter,
   createRevisionRepairJob,
   completeGuidedSetup,
   deferGuidedSetupCrossValidation,
   upsertGuidedSetupDraft,
-  recoverDraftConflict,
   produceNextChapterPlan,
   resolveIntervention,
-  retryJob,
   saveSceneDraft,
-  startGeneratePreview,
-  startV2ChapterWrite,
-  upsertNovelSettings,
+  updateLegacyWritingFlow,
+  getLegacyEventsToken,
+  getCreationReadiness,
+  getCreationReadinessImpactMessages,
+  getCreationReadinessMessages,
+  openLegacyEvents,
   upsertWorldBible,
   type CharacterResponse,
   type CrossEntityFinding,
@@ -59,9 +64,11 @@ import {
   type MasterOutlineResponse,
   type ProduceNextChapterResponse,
   type WorldBibleResponse,
+  type LegacyAgentMessage,
 } from "../api/client";
-import { formatSaveState, formatStatus, useI18n, type TranslationKey } from "../i18n";
-import { editorScenes, useEditorStore } from "../stores/editorStore";
+import { NovelChapterExportControl } from "../components/NovelChapterExportControl";
+import { useI18n, type TranslationKey } from "../i18n";
+import { useEditorStore } from "../stores/editorStore";
 import { useSessionStore } from "../stores/sessionStore";
 import {
   type CharacterFieldConflict,
@@ -90,138 +97,7 @@ type GuidedInterviewDraft = {
 
 type GuidedInterviewStep = "premise" | "characters" | "world" | "arcs";
 
-const DEFAULT_WORD_COUNT_TARGET: WordCountTarget = { min: 7000, max: 10000 };
-const WORD_COUNT_TARGET_STORAGE_KEY = "novelforge.editor.defaultWordCountTarget";
-const DIRECTOR_QUICK_REPLIES: AgentQuickReply[] = [
-  {
-    id: "outline-next",
-    label: "展开下一章大纲",
-    value: "/outline 展开下一章场景大纲",
-  },
-  {
-    id: "guided-setup",
-    label: "总纲创建引导",
-    value: "/guide start",
-  },
-  {
-    id: "guide-xianxia",
-    label: "修仙升级流",
-    value: "/guide 修仙升级流",
-  },
-  {
-    id: "guide-urban",
-    label: "都市逆袭",
-    value: "/guide 都市逆袭",
-  },
-  {
-    id: "guide-mystery",
-    label: "悬疑探案",
-    value: "/guide 悬疑探案",
-  },
-  {
-    id: "guide-apocalypse",
-    label: "末世求生",
-    value: "/guide 末世求生",
-  },
-  {
-    id: "revise-quote",
-    label: "返修引用段落",
-    value: "/revise 把引用段落改得更克制",
-  },
-  {
-    id: "chapter-intent",
-    label: "补充本章意图",
-    value: "本章要强化主角目标、阻力和代价。",
-  },
-];
-const GUIDE_PREMISE_QUICK_REPLIES: AgentQuickReply[] = [
-  {
-    id: "guide-premise-xianxia",
-    label: "废柴少年获得奇遇",
-    value: "废柴少年获得奇遇，一步步踏上巅峰。",
-  },
-  {
-    id: "guide-premise-rebirth",
-    label: "重生改写遗憾",
-    value: "主角重生回到过去，改写所有遗憾。",
-  },
-  {
-    id: "guide-premise-apocalypse",
-    label: "末世建立文明",
-    value: "在末世中建立文明，却发现世界的真相。",
-  },
-  {
-    id: "guide-ending-peak",
-    label: "站在世界之巅",
-    value: "结局希望主角站在世界之巅，让所有人仰望。",
-  },
-];
-const GUIDE_CHARACTER_QUICK_REPLIES: AgentQuickReply[] = [
-  {
-    id: "guide-character-force",
-    label: "强大敌对势力",
-    value: "最大的对抗力量来自一个强大的敌对势力。",
-  },
-  {
-    id: "guide-character-shadow",
-    label: "主角黑暗面",
-    value: "真正的反派是主角内心的黑暗面。",
-  },
-  {
-    id: "guide-character-mentor",
-    label: "神秘导师",
-    value: "还需要一个神秘导师人物推动主角成长。",
-  },
-  {
-    id: "guide-character-companion",
-    label: "青梅伙伴",
-    value: "加入一个从小一起长大的伙伴作为重要关系线。",
-  },
-];
-const GUIDE_WORLD_QUICK_REPLIES: AgentQuickReply[] = [
-  {
-    id: "guide-world-xianxia",
-    label: "标准修仙体系",
-    value: "力量体系采用标准修仙：炼气、筑基、金丹、元婴、化神。",
-  },
-  {
-    id: "guide-world-reiki",
-    label: "灵气复苏体系",
-    value: "世界规则是灵气复苏，凡人在灵气潮汐中觉醒异能。",
-  },
-  {
-    id: "guide-world-bloodline",
-    label: "血脉觉醒体系",
-    value: "力量来自血脉浓度和觉醒程度。",
-  },
-  {
-    id: "guide-world-sects",
-    label: "宗门割据",
-    value: "地理格局是宗门林立，以实力划分领地。",
-  },
-];
-const GUIDE_ARC_QUICK_REPLIES: AgentQuickReply[] = [
-  {
-    id: "guide-arc-confirm",
-    label: "看起来不错，确认",
-    value: "看起来不错，确认。",
-  },
-  {
-    id: "guide-arc-adjust-second",
-    label: "调整第二卷",
-    value: "调整第二卷的结构，让中段冲突更复杂。",
-  },
-  {
-    id: "guide-arc-add-volume",
-    label: "增加一卷",
-    value: "增加一卷，插入在第二卷和第三卷之间。",
-  },
-  {
-    id: "guide-arc-custom",
-    label: "自定义修改",
-    value: "我想自定义调整弧结构：",
-  },
-];
+const DEFAULT_WORD_COUNT_TARGET: WordCountTarget = { min: 1800, max: 2400 };
 const GUIDE_CROSS_VALIDATION_QUICK_REPLIES: AgentQuickReply[] = [
   {
     id: "guide-cross-create-guardian",
@@ -258,20 +134,27 @@ function isValidWordCountTarget(value: unknown): value is WordCountTarget {
   );
 }
 
-function loadDefaultWordCountTarget(): WordCountTarget {
-  if (typeof window === "undefined") {
-    return DEFAULT_WORD_COUNT_TARGET;
-  }
-
-  try {
-    const stored = window.localStorage.getItem(WORD_COUNT_TARGET_STORAGE_KEY);
-    const parsed = stored ? JSON.parse(stored) : null;
-    return isValidWordCountTarget(parsed) ? parsed : DEFAULT_WORD_COUNT_TARGET;
-  } catch {
-    return DEFAULT_WORD_COUNT_TARGET;
-  }
+function isReadinessMessage(message: { id?: string; text?: string }) {
+  return Boolean(
+    message.id?.startsWith("opening-capability-degraded") ||
+    message.text?.includes("创作能力处于降级状态") ||
+    message.text?.includes("模型生成暂不可用") ||
+    message.text?.includes("未列出的创作能力仍可正常使用"),
+  );
 }
 
+function legacyAgentMessagesForEditor(
+  messages: LegacyAgentMessage[],
+) {
+  return messages.map((message) => ({
+    id: message.id,
+    role: message.role === "user" ? "User" : "Director",
+    text: message.body,
+    quickReplies: message.quickReplies,
+    questions: message.questions,
+    timestamp: message.timestamp ?? "",
+  }));
+}
 function guidedSetupRequestForPrompt(prompt: string): GuidedSetupRequest {
   if (prompt.includes("末世")) {
     return {
@@ -286,13 +169,25 @@ function guidedSetupRequestForPrompt(prompt: string): GuidedSetupRequest {
           relationships: [],
           arc_stage: "survival",
           arc_beats: [],
-          rule_bindings: [{ rule_id: "rule-1", binding_type: "cost", notes: "资源选择必须有代价" }],
+          rule_bindings: [
+            {
+              rule_id: "rule-1",
+              binding_type: "cost",
+              notes: "资源选择必须有代价",
+            },
+          ],
           first_appearance_chapter: 1,
           status: "active",
         },
       ],
       world_bible: {
-        settings: [{ kind: "survival", name: "末世生存规则", scarcity: "water-food-medicine" }],
+        settings: [
+          {
+            kind: "survival",
+            name: "末世生存规则",
+            scarcity: "water-food-medicine",
+          },
+        ],
         rules: [
           {
             id: "rule-1",
@@ -302,7 +197,9 @@ function guidedSetupRequestForPrompt(prompt: string): GuidedSetupRequest {
           },
         ],
         locations: [{ id: "loc-1", name: "废墟据点", kind: "settlement" }],
-        timeline: [{ era: "灾变第 0 天", event: "城市基础设施崩溃，幸存者开始聚集" }],
+        timeline: [
+          { era: "灾变第 0 天", event: "城市基础设施崩溃，幸存者开始聚集" },
+        ],
       },
       arcs: [
         {
@@ -356,7 +253,13 @@ function guidedSetupRequestForPrompt(prompt: string): GuidedSetupRequest {
       ],
       world_bible: {
         settings: [{ kind: "urban", name: "都市金手指规则" }],
-        rules: [{ id: "rule-1", description: "金手指能力不能无代价解决所有冲突", scope: "Hard" }],
+        rules: [
+          {
+            id: "rule-1",
+            description: "金手指能力不能无代价解决所有冲突",
+            scope: "Hard",
+          },
+        ],
         locations: [{ id: "loc-1", name: "海城", kind: "city" }],
         timeline: [],
       },
@@ -412,7 +315,13 @@ function guidedSetupRequestForPrompt(prompt: string): GuidedSetupRequest {
       ],
       world_bible: {
         settings: [{ kind: "mystery", name: "悬疑线索规则" }],
-        rules: [{ id: "rule-1", description: "关键线索必须在揭示前完成公平埋设", scope: "Hard" }],
+        rules: [
+          {
+            id: "rule-1",
+            description: "关键线索必须在揭示前完成公平埋设",
+            scope: "Hard",
+          },
+        ],
         locations: [{ id: "loc-1", name: "旧城区", kind: "district" }],
         timeline: [],
       },
@@ -460,13 +369,21 @@ function guidedSetupRequestForPrompt(prompt: string): GuidedSetupRequest {
         relationships: [],
         arc_stage: "awakening",
         arc_beats: [],
-        rule_bindings: [{ rule_id: "rule-1", binding_type: "cost", notes: "突破需付出寿命" }],
+        rule_bindings: [
+          { rule_id: "rule-1", binding_type: "cost", notes: "突破需付出寿命" },
+        ],
         first_appearance_chapter: 1,
         status: "active",
       },
     ],
     world_bible: {
-      settings: [{ kind: "power", name: "标准修仙体系", levels: ["炼气", "筑基", "金丹", "元婴", "化神"] }],
+      settings: [
+        {
+          kind: "power",
+          name: "标准修仙体系",
+          levels: ["炼气", "筑基", "金丹", "元婴", "化神"],
+        },
+      ],
       rules: [
         {
           id: "rule-1",
@@ -511,7 +428,9 @@ function guidedSetupRequestForPrompt(prompt: string): GuidedSetupRequest {
   };
 }
 
-function guidedSetupRequestFromInterview(draft: GuidedInterviewDraft): GuidedSetupRequest {
+function guidedSetupRequestFromInterview(
+  draft: GuidedInterviewDraft,
+): GuidedSetupRequest {
   const base = guidedSetupRequestForPrompt(draft.world ?? draft.premise ?? "");
   const premise = draft.premise?.trim() || base.premise;
   const characterAnswer = draft.characters?.trim();
@@ -554,28 +473,27 @@ function guidedSetupRequestFromInterview(draft: GuidedInterviewDraft): GuidedSet
   };
 }
 
-function guidedInterviewDraftFromRecord(value: Record<string, unknown>): GuidedInterviewDraft {
+function guidedInterviewDraftFromRecord(
+  value: Record<string, unknown>,
+): GuidedInterviewDraft {
   return {
     premise: typeof value.premise === "string" ? value.premise : undefined,
-    characters: typeof value.characters === "string" ? value.characters : undefined,
+    characters:
+      typeof value.characters === "string" ? value.characters : undefined,
     world: typeof value.world === "string" ? value.world : undefined,
-    arcDecision: typeof value.arcDecision === "string" ? value.arcDecision : undefined,
+    arcDecision:
+      typeof value.arcDecision === "string" ? value.arcDecision : undefined,
   };
-}
-
-function saveDefaultWordCountTarget(target: WordCountTarget) {
-  if (typeof window === "undefined") {
-    return;
-  }
-
-  window.localStorage.setItem(WORD_COUNT_TARGET_STORAGE_KEY, JSON.stringify(target));
 }
 
 function countManuscriptWords(text: string): number {
   return text.replace(/\s/g, "").length;
 }
 
-function formatElapsedTime(startedAt: number | undefined, completedAt: number): string {
+function formatElapsedTime(
+  startedAt: number | undefined,
+  completedAt: number,
+): string {
   if (startedAt === undefined) {
     return "未知";
   }
@@ -628,8 +546,12 @@ function mergeManuscriptAnnotations(
   }
 
   const merged = new Map<string, ManuscriptAnnotation>();
-  storedAnnotations.forEach((annotation) => merged.set(annotation.id, annotation));
-  realtimeAnnotations.forEach((annotation) => merged.set(annotation.id, annotation));
+  storedAnnotations.forEach((annotation) =>
+    merged.set(annotation.id, annotation),
+  );
+  realtimeAnnotations.forEach((annotation) =>
+    merged.set(annotation.id, annotation),
+  );
   return Array.from(merged.values());
 }
 
@@ -715,25 +637,37 @@ function workbenchCharactersFromSnapshot(value: unknown): WorkbenchCharacter[] {
   }
 
   return value.flatMap((character) => {
-    if (!isRecord(character) || typeof character.id !== "string" || typeof character.name !== "string") {
+    if (
+      !isRecord(character) ||
+      typeof character.id !== "string" ||
+      typeof character.name !== "string"
+    ) {
       return [];
     }
     const relationships = Array.isArray(character.relationships)
-      ? character.relationships.flatMap((relationship): WorkbenchCharacterRelationship[] => {
-          if (!isRecord(relationship) || typeof relationship.target !== "string") {
-            return [];
-          }
-          return [
-            {
-              target: relationship.target,
-              type: typeof relationship.type === "string" ? relationship.type : undefined,
-              description:
-                typeof relationship.description === "string"
-                  ? relationship.description
-                  : undefined,
-            },
-          ];
-        })
+      ? character.relationships.flatMap(
+          (relationship): WorkbenchCharacterRelationship[] => {
+            if (
+              !isRecord(relationship) ||
+              typeof relationship.target !== "string"
+            ) {
+              return [];
+            }
+            return [
+              {
+                target: relationship.target,
+                type:
+                  typeof relationship.type === "string"
+                    ? relationship.type
+                    : undefined,
+                description:
+                  typeof relationship.description === "string"
+                    ? relationship.description
+                    : undefined,
+              },
+            ];
+          },
+        )
       : [];
 
     return [
@@ -741,7 +675,8 @@ function workbenchCharactersFromSnapshot(value: unknown): WorkbenchCharacter[] {
         id: character.id,
         name: character.name,
         role: typeof character.role === "string" ? character.role : undefined,
-        status: typeof character.status === "string" ? character.status : undefined,
+        status:
+          typeof character.status === "string" ? character.status : undefined,
         relationships,
       },
     ];
@@ -754,17 +689,48 @@ function workbenchHooksFromSnapshot(value: unknown): WorkbenchHook[] {
   }
 
   return value.flatMap((plotline) => {
-    if (!isRecord(plotline) || typeof plotline.id !== "string" || typeof plotline.name !== "string") {
+    if (
+      !isRecord(plotline) ||
+      typeof plotline.id !== "string" ||
+      typeof plotline.name !== "string"
+    ) {
       return [];
     }
     return [
       {
         id: plotline.id,
         description: plotline.name,
-        status: typeof plotline.status === "string" ? plotline.status : undefined,
+        status:
+          typeof plotline.status === "string" ? plotline.status : undefined,
       },
     ];
   });
+}
+
+function isAgentDecisionCard(value: unknown): value is AgentDecisionCard {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const card = value as Record<string, unknown>;
+  return (
+    typeof card.id === "string" &&
+    typeof card.title === "string" &&
+    typeof card.body === "string" &&
+    typeof card.agent_kind === "string" &&
+    Array.isArray(card.actions) &&
+    card.actions.every((action) => {
+      if (!action || typeof action !== "object" || Array.isArray(action)) {
+        return false;
+      }
+      const item = action as Record<string, unknown>;
+      return (
+        typeof item.id === "string" &&
+        typeof item.action === "string" &&
+        typeof item.label === "string" &&
+        typeof item.tone === "string"
+      );
+    })
+  );
 }
 
 function relatedWorldRulesForChapter(
@@ -802,7 +768,10 @@ function relatedWorldRulesForChapter(
     .filter((rule) => rule.id !== undefined && ruleIds.has(rule.id));
 }
 
-function chapterBeats(outline: MasterOutlineResponse, chapterNumber: number | null) {
+function chapterBeats(
+  outline: MasterOutlineResponse,
+  chapterNumber: number | null,
+) {
   if (chapterNumber === null) {
     return [];
   }
@@ -887,7 +856,12 @@ function characterRelationshipsForWorkbench(
         return null;
       }
 
-      const rawTarget = textField(relationship, ["target", "target_id", "character_id", "name"]);
+      const rawTarget = textField(relationship, [
+        "target",
+        "target_id",
+        "character_id",
+        "name",
+      ]);
       if (!rawTarget) {
         return null;
       }
@@ -895,10 +869,17 @@ function characterRelationshipsForWorkbench(
       return {
         target: characterNameById.get(rawTarget) ?? rawTarget,
         type: textField(relationship, ["type", "relation", "kind"]),
-        description: textField(relationship, ["description", "notes", "summary", "evidence"]),
+        description: textField(relationship, [
+          "description",
+          "notes",
+          "summary",
+          "evidence",
+        ]),
       };
     })
-    .filter((relationship): relationship is WorkbenchCharacterRelationship => Boolean(relationship));
+    .filter((relationship): relationship is WorkbenchCharacterRelationship =>
+      Boolean(relationship),
+    );
 }
 
 function charactersForChapter(
@@ -906,7 +887,9 @@ function charactersForChapter(
   characters: CharacterResponse[],
   chapterNumber: number | null,
 ): WorkbenchCharacter[] {
-  const characterNameById = new Map(characters.map((character) => [character.id, character.name]));
+  const characterNameById = new Map(
+    characters.map((character) => [character.id, character.name]),
+  );
   const refs = new Set<string>();
   for (const { beat } of chapterBeats(outline, chapterNumber)) {
     for (const ref of beat.character_refs) {
@@ -928,11 +911,16 @@ function charactersForChapter(
       name: character.name,
       role: character.role,
       status: character.status,
-      relationships: characterRelationshipsForWorkbench(character.relationships, characterNameById),
+      relationships: characterRelationshipsForWorkbench(
+        character.relationships,
+        characterNameById,
+      ),
     }));
 }
 
-function buildOutlineTargetOptions(outline: MasterOutlineResponse): OutlineTargetOption[] {
+function buildOutlineTargetOptions(
+  outline: MasterOutlineResponse,
+): OutlineTargetOption[] {
   const options: OutlineTargetOption[] = [
     {
       value: "总纲标题",
@@ -946,8 +934,14 @@ function buildOutlineTargetOptions(outline: MasterOutlineResponse): OutlineTarge
     options.push(
       { value: arcPath, label: `${arc.title} · 标题` },
       { value: `${arcPath} / summary`, label: `${arc.title} · 摘要` },
-      { value: `${arcPath} / chapter_range_start`, label: `${arc.title} · 起始章节` },
-      { value: `${arcPath} / chapter_range_end`, label: `${arc.title} · 结束章节` },
+      {
+        value: `${arcPath} / chapter_range_start`,
+        label: `${arc.title} · 起始章节`,
+      },
+      {
+        value: `${arcPath} / chapter_range_end`,
+        label: `${arc.title} · 结束章节`,
+      },
       { value: `${arcPath} / status`, label: `${arc.title} · 状态` },
     );
 
@@ -961,7 +955,10 @@ function buildOutlineTargetOptions(outline: MasterOutlineResponse): OutlineTarge
         { value: `${beatPath} / chapter_slot`, label: `${beatLabel} · 章节位` },
         { value: `${beatPath} / constraints`, label: `${beatLabel} · 约束` },
         { value: `${beatPath} / foreshadowing`, label: `${beatLabel} · 伏笔` },
-        { value: `${beatPath} / character_refs`, label: `${beatLabel} · 人物引用` },
+        {
+          value: `${beatPath} / character_refs`,
+          label: `${beatLabel} · 人物引用`,
+        },
         { value: `${beatPath} / plotlines`, label: `${beatLabel} · 主线绑定` },
       );
     });
@@ -974,7 +971,9 @@ export function Editor() {
   const { language, t } = useI18n();
   const currentChapterKey = useEditorStore((state) => state.currentChapterKey);
   const currentSceneId = useEditorStore((state) => state.currentSceneId);
-  const currentSceneTitleKey = useEditorStore((state) => state.currentSceneTitleKey);
+  const currentSceneTitleKey = useEditorStore(
+    (state) => state.currentSceneTitleKey,
+  );
   const draft = useEditorStore((state) => state.draft);
   const saveState = useEditorStore((state) => state.saveState);
   const setDraft = useEditorStore((state) => state.setDraft);
@@ -982,13 +981,23 @@ export function Editor() {
   const markSaved = useEditorStore((state) => state.markSaved);
   const currentNovelId = useSessionStore((state) => state.currentNovelId);
   const currentNovelName = useSessionStore((state) => state.currentNovelName);
+  const setCurrentNovel = useSessionStore((state) => state.setCurrentNovel);
   const currentTaskId = useSessionStore((state) => state.currentTaskId);
+  const currentJobStep = useSessionStore((state) => state.currentJobStep);
   const sendV2Frame = useSessionStore((state) => state.sendV2Frame);
-  const liveGenerationJobId = useSessionStore((state) => state.liveGenerationJobId);
-  const liveGenerationOperation = useSessionStore((state) => state.liveGenerationOperation);
+  const liveGenerationJobId = useSessionStore(
+    (state) => state.liveGenerationJobId,
+  );
+  const liveGenerationOperation = useSessionStore(
+    (state) => state.liveGenerationOperation,
+  );
   const liveGeneratedText = useSessionStore((state) => state.liveGeneratedText);
-  const liveGenerationStatus = useSessionStore((state) => state.liveGenerationStatus);
-  const liveGenerationError = useSessionStore((state) => state.liveGenerationError);
+  const liveGenerationStatus = useSessionStore(
+    (state) => state.liveGenerationStatus,
+  );
+  const liveGenerationError = useSessionStore(
+    (state) => state.liveGenerationError,
+  );
   const liveGenerationInterruption = useSessionStore(
     (state) => state.liveGenerationInterruption,
   );
@@ -996,98 +1005,158 @@ export function Editor() {
   const revisionHunks = useSessionStore((state) => state.revisionHunks);
   const agentStatuses = useSessionStore((state) => state.agentStatuses);
   const setCurrentPage = useSessionStore((state) => state.setCurrentPage);
-  const openCharacterChangeDetail = useSessionStore((state) => state.openCharacterChangeDetail);
+  const openCharacterChangeDetail = useSessionStore(
+    (state) => state.openCharacterChangeDetail,
+  );
   const setCurrentTaskId = useSessionStore((state) => state.setCurrentTaskId);
-  const setJobCounts = useSessionStore((state) => state.setJobCounts);
   const setCurrentJobStep = useSessionStore((state) => state.setCurrentJobStep);
-  const recordRevisionHunk = useSessionStore((state) => state.recordRevisionHunk);
-  const resetLiveGeneration = useSessionStore((state) => state.resetLiveGeneration);
-  const setRiskState = useSessionStore((state) => state.setRiskState);
+  const recordRevisionHunk = useSessionStore(
+    (state) => state.recordRevisionHunk,
+  );
   const interventionNotificationVersion = useSessionStore(
     (state) => state.interventionNotificationVersion,
   );
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [submitRecoveryHint, setSubmitRecoveryHint] = useState<string | null>(null);
-  const [draftConflict, setDraftConflict] = useState<LocalizedMessage | null>(null);
-  const [draftRecoveryMessage, setDraftRecoveryMessage] = useState<string | null>(null);
-  const [jobRecoveryMessage, setJobRecoveryMessage] = useState<string | null>(null);
-  const [nextChapterPlan, setNextChapterPlan] = useState<string[]>([]);
+  const [draftConflict, setDraftConflict] = useState<LocalizedMessage | null>(
+    null,
+  );
   const [actionMessage, setActionMessage] = useState<string | null>(null);
-  const [pendingIntervention, setPendingIntervention] = useState<
-    ProduceNextChapterResponse["pending_intervention"]
-  >(null);
+  const [pendingIntervention, setPendingIntervention] =
+    useState<ProduceNextChapterResponse["pending_intervention"]>(null);
   const [pendingInterventionCount, setPendingInterventionCount] = useState(0);
   const [interventionModifyDraft, setInterventionModifyDraft] = useState("");
-  const [isInterventionModifyOpen, setIsInterventionModifyOpen] = useState(false);
+  const [isInterventionModifyOpen, setIsInterventionModifyOpen] =
+    useState(false);
   const [planningModifyDraft, setPlanningModifyDraft] = useState("");
-  const [planningChapterRangeDraft, setPlanningChapterRangeDraft] = useState("");
-  const [planningPacingTargetDraft, setPlanningPacingTargetDraft] = useState("");
-  const [planningPlotlineInstructionDraft, setPlanningPlotlineInstructionDraft] = useState("");
+  const [planningChapterRangeDraft, setPlanningChapterRangeDraft] =
+    useState("");
+  const [planningPacingTargetDraft, setPlanningPacingTargetDraft] =
+    useState("");
+  const [
+    planningPlotlineInstructionDraft,
+    setPlanningPlotlineInstructionDraft,
+  ] = useState("");
   const [isPlanningModifyOpen, setIsPlanningModifyOpen] = useState(false);
   const [chapterRevisionDraft, setChapterRevisionDraft] = useState("");
   const [isChapterRevisionOpen, setIsChapterRevisionOpen] = useState(false);
   const [outlineUpdateDraft, setOutlineUpdateDraft] = useState("");
   const [outlineUpdateTargetDraft, setOutlineUpdateTargetDraft] = useState("");
-  const [outlineUpdateStrategyDraft, setOutlineUpdateStrategyDraft] = useState("");
-  const [outlineUpdateDependencyDraft, setOutlineUpdateDependencyDraft] = useState("");
-  const [outlineUpdateTargetOptions, setOutlineUpdateTargetOptions] = useState<OutlineTargetOption[]>([]);
+  const [outlineUpdateStrategyDraft, setOutlineUpdateStrategyDraft] =
+    useState("");
+  const [outlineUpdateDependencyDraft, setOutlineUpdateDependencyDraft] =
+    useState("");
+  const [outlineUpdateTargetOptions, setOutlineUpdateTargetOptions] = useState<
+    OutlineTargetOption[]
+  >([]);
   const [isOutlineUpdateOpen, setIsOutlineUpdateOpen] = useState(false);
   const [falsePositiveDraft, setFalsePositiveDraft] = useState("");
   const [isFalsePositiveOpen, setIsFalsePositiveOpen] = useState(false);
-  const [outlineRollbackSnapshotId, setOutlineRollbackSnapshotId] = useState("");
+  const [outlineRollbackSnapshotId, setOutlineRollbackSnapshotId] =
+    useState("");
   const [isOutlineRollbackOpen, setIsOutlineRollbackOpen] = useState(false);
   const [branchSwitchBranchId, setBranchSwitchBranchId] = useState("");
   const [isBranchSwitchOpen, setIsBranchSwitchOpen] = useState(false);
   const [includeCharacterTraits, setIncludeCharacterTraits] = useState(true);
-  const [includeCharacterRelationships, setIncludeCharacterRelationships] = useState(true);
-  const [selectedCharacterTraits, setSelectedCharacterTraits] = useState<string[]>([]);
-  const [selectedCharacterRelationshipTargets, setSelectedCharacterRelationshipTargets] = useState<string[]>([]);
-  const [characterConflictResolutions, setCharacterConflictResolutions] = useState<
-    Record<string, CharacterConflictResolution>
-  >({});
-  const [characterFieldConflictResolutions, setCharacterFieldConflictResolutions] = useState<
-    Record<string, CharacterConflictResolution>
-  >({});
-  const [isCharacterChangeDetailOpen, setIsCharacterChangeDetailOpen] = useState(false);
+  const [includeCharacterRelationships, setIncludeCharacterRelationships] =
+    useState(true);
+  const [selectedCharacterTraits, setSelectedCharacterTraits] = useState<
+    string[]
+  >([]);
+  const [
+    selectedCharacterRelationshipTargets,
+    setSelectedCharacterRelationshipTargets,
+  ] = useState<string[]>([]);
+  const [characterConflictResolutions, setCharacterConflictResolutions] =
+    useState<Record<string, CharacterConflictResolution>>({});
+  const [
+    characterFieldConflictResolutions,
+    setCharacterFieldConflictResolutions,
+  ] = useState<Record<string, CharacterConflictResolution>>({});
+  const [isCharacterChangeDetailOpen, setIsCharacterChangeDetailOpen] =
+    useState(false);
   const [draftRevision, setDraftRevision] = useState<number | null>(null);
   const [currentChapterId, setCurrentChapterId] = useState<string | null>(null);
-  const [chapterPreviewText, setChapterPreviewText] = useState<string | null>(null);
-  const [chapterAnnotations, setChapterAnnotations] = useState<ManuscriptAnnotation[]>([]);
-  const [defaultWordCountTarget, setDefaultWordCountTarget] = useState(loadDefaultWordCountTarget);
-  const [chapterWordCountOverride, setChapterWordCountOverride] =
-    useState<WordCountTarget | null>(null);
-  const [wordCountTargetDraft, setWordCountTargetDraft] = useState(defaultWordCountTarget);
-  const [isWordCountSettingsOpen, setIsWordCountSettingsOpen] = useState(false);
-  const [guidedInterviewStep, setGuidedInterviewStep] = useState<GuidedInterviewStep | null>(null);
-  const [guidedInterviewDraft, setGuidedInterviewDraft] = useState<GuidedInterviewDraft>({});
-  const [guidedCrossValidationQuickReplies, setGuidedCrossValidationQuickReplies] =
-    useState<AgentQuickReply[] | null>(null);
-  const [guidedCrossValidationFinding, setGuidedCrossValidationFinding] =
-    useState<CrossEntityFinding | null>(null);
-  const [guidedSetupWorldBible, setGuidedSetupWorldBible] = useState<WorldBibleResponse | null>(
+  const [chapterPreviewText, setChapterPreviewText] = useState<string | null>(
     null,
   );
-  const [workbenchOutlineNodes, setWorkbenchOutlineNodes] = useState<WorkbenchOutlineNode[]>([]);
+  const [chapterAnnotations, setChapterAnnotations] = useState<
+    ManuscriptAnnotation[]
+  >([]);
+  const [defaultWordCountTarget, setDefaultWordCountTarget] = useState(
+    DEFAULT_WORD_COUNT_TARGET,
+  );
+  const [chapterWordCountOverride, setChapterWordCountOverride] =
+    useState<WordCountTarget | null>(null);
+  const [isExportingChapters, setIsExportingChapters] = useState(false);
+  const [writingMode, setWritingMode] = useState<WritingMode>("single");
+  const [writingChapterCount, setWritingChapterCount] = useState(3);
+  const [resetProjectOpen, setResetProjectOpen] = useState(false);
+  const [resetProjectPending, setResetProjectPending] = useState(false);
+  const [guidedInterviewStep, setGuidedInterviewStep] =
+    useState<GuidedInterviewStep | null>(null);
+  const [startChoice, setStartChoice] = useState<NovelStartMode | null>(null);
+  const [setupChoice, setSetupChoice] = useState<SetupMode | null>(null);
+  const [guidedInterviewDraft, setGuidedInterviewDraft] =
+    useState<GuidedInterviewDraft>({});
+  const [
+    guidedCrossValidationQuickReplies,
+    setGuidedCrossValidationQuickReplies,
+  ] = useState<AgentQuickReply[] | null>(null);
+  const [guidedCrossValidationFinding, setGuidedCrossValidationFinding] =
+    useState<CrossEntityFinding | null>(null);
+  const [guidedSetupWorldBible, setGuidedSetupWorldBible] =
+    useState<WorldBibleResponse | null>(null);
+  const [workbenchOutlineNodes, setWorkbenchOutlineNodes] = useState<
+    WorkbenchOutlineNode[]
+  >([]);
   const [workbenchHooks, setWorkbenchHooks] = useState<WorkbenchHook[]>([]);
-  const [workbenchCharacters, setWorkbenchCharacters] = useState<WorkbenchCharacter[]>([]);
-  const [relatedWorldRules, setRelatedWorldRules] = useState<RelatedWorldRule[]>([]);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isGeneratingPreview, setIsGeneratingPreview] = useState(false);
-  const [liveGenerationStartedAtByJob, setLiveGenerationStartedAtByJob] = useState<
-    Record<string, number>
+  const [workbenchCharacters, setWorkbenchCharacters] = useState<
+    WorkbenchCharacter[]
+  >([]);
+  const [relatedWorldRules, setRelatedWorldRules] = useState<
+    RelatedWorldRule[]
+  >([]);
+  const [workbenchDossier, setWorkbenchDossier] = useState<
+    Record<string, unknown>
   >({});
+  const [workbenchContext, setWorkbenchContext] = useState<
+    Record<string, unknown>
+  >({});
+  const [workbenchDecisionCards, setWorkbenchDecisionCards] = useState<
+    AgentDecisionCard[]
+  >([]);
+  const [decisionPendingActionId, setDecisionPendingActionId] = useState<
+    string | null
+  >(null);
+  const [workbenchChapterCount, setWorkbenchChapterCount] = useState(0);
+  const [workbenchChapters, setWorkbenchChapters] = useState<
+    WorkbenchChapter[]
+  >([]);
+  const [workbenchTotalWords, setWorkbenchTotalWords] = useState(0);
+  const [workbenchWorkflowStage, setWorkbenchWorkflowStage] =
+    useState("setup_dossier");
+  const [latestWorkbenchJob, setLatestWorkbenchJob] =
+    useState<WorkbenchJob | null>(null);
+  const [legacyWorkbenchReady, setLegacyWorkbenchReady] = useState(false);
+  const [legacyChaptersReady, setLegacyChaptersReady] = useState(false);
+  const [liveGenerationStartedAtByJob, setLiveGenerationStartedAtByJob] =
+    useState<Record<string, number>>({});
   const [agentMessages, setAgentMessages] = useState([
     {
       id: "director-initial",
       role: "Director",
-      text: "我会根据本章草稿与实时预览协调写作、审查和返修。",
-      timestamp: "09:00",
+      text: "我会先帮你把新书方向整理成可连载方案。告诉我题材、主角和核心悬念；如果还没确定，我会逐项追问。",
+      timestamp: "",
     },
   ]);
   const currentChapter = t(currentChapterKey);
   const currentScene = t(currentSceneTitleKey);
-  const visibleAnnotations = mergeManuscriptAnnotations(chapterAnnotations, streamAnnotations);
-  const chapterWordCountTarget = chapterWordCountOverride ?? defaultWordCountTarget;
+  const visibleAnnotations = mergeManuscriptAnnotations(
+    chapterAnnotations,
+    streamAnnotations,
+  );
+  const chapterWordCountTarget =
+    chapterWordCountOverride ?? defaultWordCountTarget;
   const currentRevisionHunks = currentChapterId
     ? revisionHunks.filter((hunk) => hunk.chapterId === currentChapterId)
     : [];
@@ -1121,23 +1190,21 @@ export function Editor() {
           relationships: [],
         };
   const pendingInterventionConflicts = pendingCharacterChangeDetail.conflicts;
-  const pendingInterventionConflictGroups = groupCharacterConflicts(pendingInterventionConflicts);
-  const directorQuickReplies =
-    guidedInterviewStep === "premise"
-      ? GUIDE_PREMISE_QUICK_REPLIES
-      : guidedInterviewStep === "characters"
-        ? GUIDE_CHARACTER_QUICK_REPLIES
-        : guidedInterviewStep === "world"
-          ? GUIDE_WORLD_QUICK_REPLIES
-          : guidedInterviewStep === "arcs"
-          ? GUIDE_ARC_QUICK_REPLIES
-          : guidedCrossValidationQuickReplies ?? DIRECTOR_QUICK_REPLIES;
-
+  const pendingInterventionConflictGroups = groupCharacterConflicts(
+    pendingInterventionConflicts,
+  );
   useEffect(() => {
     let active = true;
 
     async function loadNovelWordCountTarget() {
       if (!currentNovelId) {
+        setDefaultWordCountTarget(DEFAULT_WORD_COUNT_TARGET);
+        return;
+      }
+
+      setDefaultWordCountTarget(DEFAULT_WORD_COUNT_TARGET);
+
+      if (!currentChapterId) {
         return;
       }
 
@@ -1152,10 +1219,9 @@ export function Editor() {
         };
         if (isValidWordCountTarget(target)) {
           setDefaultWordCountTarget(target);
-          saveDefaultWordCountTarget(target);
         }
       } catch {
-        // Keep the locally cached target when backend settings are unavailable.
+        // A failed settings request must not borrow the previous project's target.
       }
     }
 
@@ -1164,7 +1230,7 @@ export function Editor() {
     return () => {
       active = false;
     };
-  }, [currentNovelId]);
+  }, [currentChapterId, currentNovelId]);
 
   useEffect(() => {
     if (pendingIntervention?.point !== "character_change") {
@@ -1178,7 +1244,9 @@ export function Editor() {
 
     setSelectedCharacterTraits(pendingCharacterChangeDetail.traits);
     setSelectedCharacterRelationshipTargets(
-      pendingCharacterChangeDetail.relationships.map((relationship) => relationship.target),
+      pendingCharacterChangeDetail.relationships.map(
+        (relationship) => relationship.target,
+      ),
     );
     setCharacterConflictResolutions({});
     setCharacterFieldConflictResolutions({});
@@ -1227,11 +1295,14 @@ export function Editor() {
           text: isPolishCompletion
             ? `润色完成。\n字数：${wordCount}\n耗时：${elapsed}`
             : `写作完成。\n字数：${wordCount}\n耗时：${elapsed}`,
-          timestamp: new Intl.DateTimeFormat(language === "zh" ? "zh-CN" : "en-US", {
-            hour: "2-digit",
-            minute: "2-digit",
-            hour12: false,
-          }).format(new Date(completedAt)),
+          timestamp: new Intl.DateTimeFormat(
+            language === "zh" ? "zh-CN" : "en-US",
+            {
+              hour: "2-digit",
+              minute: "2-digit",
+              hour12: false,
+            },
+          ).format(new Date(completedAt)),
         },
       ];
     });
@@ -1248,7 +1319,7 @@ export function Editor() {
     let active = true;
 
     async function loadGuidedSetupDraft() {
-      if (!currentNovelId) {
+      if (!currentNovelId || !currentChapterId) {
         return;
       }
 
@@ -1268,11 +1339,14 @@ export function Editor() {
 
         setGuidedInterviewDraft(guidedInterviewDraftFromRecord(response.draft));
         setGuidedInterviewStep(response.current_step);
-        const timestamp = new Intl.DateTimeFormat(language === "zh" ? "zh-CN" : "en-US", {
-          hour: "2-digit",
-          minute: "2-digit",
-          hour12: false,
-        }).format(new Date());
+        const timestamp = new Intl.DateTimeFormat(
+          language === "zh" ? "zh-CN" : "en-US",
+          {
+            hour: "2-digit",
+            minute: "2-digit",
+            hour12: false,
+          },
+        ).format(new Date());
         appendGuidedInterviewPrompt(response.current_step, timestamp);
       } catch {
         // Draft recovery is best-effort; normal editor loading should continue.
@@ -1322,21 +1396,29 @@ export function Editor() {
     setAgentMessages((messages) => {
       const existingIds = new Set(messages.map((message) => message.id));
       const annotationMessages = streamAnnotations
-        .filter((annotation) => !existingIds.has(`annotation-report-${annotation.id}`))
+        .filter(
+          (annotation) =>
+            !existingIds.has(`annotation-report-${annotation.id}`),
+        )
         .map((annotation) => ({
           id: `annotation-report-${annotation.id}`,
           role: annotation.agent,
           text: annotation.suggestion
             ? `${annotation.message}\n建议：${annotation.suggestion}`
             : annotation.message,
-          timestamp: new Intl.DateTimeFormat(language === "zh" ? "zh-CN" : "en-US", {
-            hour: "2-digit",
-            minute: "2-digit",
-            hour12: false,
-          }).format(new Date()),
+          timestamp: new Intl.DateTimeFormat(
+            language === "zh" ? "zh-CN" : "en-US",
+            {
+              hour: "2-digit",
+              minute: "2-digit",
+              hour12: false,
+            },
+          ).format(new Date()),
         }));
 
-      return annotationMessages.length > 0 ? [...messages, ...annotationMessages] : messages;
+      return annotationMessages.length > 0
+        ? [...messages, ...annotationMessages]
+        : messages;
     });
   }, [language, streamAnnotations]);
 
@@ -1344,7 +1426,7 @@ export function Editor() {
     let active = true;
 
     async function loadDraft() {
-      if (!currentNovelId) {
+      if (!currentNovelId || !currentChapterId) {
         return;
       }
 
@@ -1371,10 +1453,11 @@ export function Editor() {
     return () => {
       active = false;
     };
-  }, [currentNovelId, currentSceneId, markSaved, setDraft]);
+  }, [currentChapterId, currentNovelId, currentSceneId, markSaved, setDraft]);
 
   useEffect(() => {
     let active = true;
+    let disconnect: (() => void) | undefined;
 
     async function loadWorkbenchSnapshot() {
       if (!currentNovelId) {
@@ -1382,10 +1465,28 @@ export function Editor() {
       }
 
       try {
-        const snapshot = await getWorkbenchSnapshot(currentNovelId);
+        const eventToken = await getLegacyEventsToken().catch(() => null);
+        let snapshot;
+        try {
+          snapshot = await getLegacyWorkbenchSnapshot(currentNovelId);
+        } catch {
+          snapshot = await getWorkbenchSnapshot(currentNovelId);
+        }
+        await getLegacyContextOverview(currentNovelId).catch(() => undefined);
+        if (eventToken) {
+          disconnect = openLegacyEvents(eventToken);
+        }
+        await getLegacyAgentFlow(currentNovelId).catch(() => undefined);
+        await getLegacyContextDetails(currentNovelId).catch(() => undefined);
+        await listLegacyCharacters(currentNovelId).catch(() => undefined);
+        await listLegacyPlotlines(currentNovelId).catch(() => undefined);
         if (!active) {
           return;
         }
+        if (snapshot.title) {
+          setCurrentNovel(currentNovelId, snapshot.title);
+        }
+        setLegacyWorkbenchReady(true);
 
         setAgentMessages(
           snapshot.messages.length > 0
@@ -1393,23 +1494,84 @@ export function Editor() {
                 id: message.id,
                 role: message.role,
                 text: message.content,
-                timestamp: new Intl.DateTimeFormat(language === "zh" ? "zh-CN" : "en-US", {
-                  hour: "2-digit",
-                  minute: "2-digit",
-                  hour12: false,
-                }).format(new Date(message.created_at)),
+                quickReplies: message.quick_replies,
+                questions: message.questions,
+                timestamp: new Intl.DateTimeFormat(
+                  language === "zh" ? "zh-CN" : "en-US",
+                  {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                    hour12: false,
+                  },
+                ).format(new Date(message.created_at)),
               }))
             : [
                 {
                   id: "director-initial",
                   role: "Director",
-                  text: "我会根据本章草稿与实时预览协调写作、审查和返修。",
-                  timestamp: "09:00",
+                  text: "我会先帮你把新书方向整理成可连载方案。告诉我题材、主角和核心悬念；如果还没确定，我会逐项追问。",
+                  timestamp: "",
                 },
               ],
         );
+        const readiness = await getCreationReadiness().catch(() => undefined);
+        const infrastructureWarnings = getCreationReadinessMessages(
+          readiness ?? {},
+        );
+        if (infrastructureWarnings.length > 0 && active) {
+          setAgentMessages((messages) => {
+            if (messages.some(isReadinessMessage)) return messages;
+            return [
+              ...messages,
+              {
+                id: "opening-capability-degraded",
+                role: "Director",
+                text: `我检测到创作能力处于降级状态：${infrastructureWarnings.join("；")}。`,
+                timestamp: "",
+              },
+              {
+                id: "opening-capability-degraded-details",
+                role: "Director",
+                text: readinessImpactText(readiness ?? {}),
+                timestamp: "",
+              },
+              {
+                id: "opening-capability-degraded-safe",
+                role: "Director",
+                text: "未列出的创作能力仍可正常使用。",
+                timestamp: "",
+              },
+            ];
+          });
+        }
 
         const chapter = snapshot.chapters[0] ?? null;
+        setWorkbenchChapters(
+          snapshot.chapters.map((item) => ({
+            id: item.id,
+            index: item.number,
+            title: item.title,
+            status: item.status,
+            content: item.content,
+          })),
+        );
+        setWorkbenchChapterCount(snapshot.chapters.length);
+        setWorkbenchTotalWords(
+          snapshot.chapters.reduce(
+            (total, item) => total + (item.content?.length ?? 0),
+            0,
+          ),
+        );
+        setWorkbenchWorkflowStage(snapshot.phase);
+        setLatestWorkbenchJob(
+          snapshot.job
+            ? {
+                id: snapshot.job.id,
+                status: snapshot.job.status,
+                context: { idempotency_key: snapshot.job.idempotency_key },
+              }
+            : null,
+        );
         if (chapter) {
           setCurrentChapterId(chapter.id);
           setChapterPreviewText(chapter.content);
@@ -1420,13 +1582,30 @@ export function Editor() {
               status: item.status,
             })),
           );
+        } else {
+          setCurrentChapterId(null);
+          setChapterPreviewText(null);
+          setChapterAnnotations([]);
+          setChapterWordCountOverride(null);
+          setWorkbenchOutlineNodes([]);
         }
-        setWorkbenchCharacters(workbenchCharactersFromSnapshot(snapshot.context.characters));
-        setWorkbenchHooks(workbenchHooksFromSnapshot(snapshot.context.plotlines));
-        setRelatedWorldRules(worldRulesFromSnapshot(snapshot.context.world_rules));
+        setWorkbenchCharacters(
+          workbenchCharactersFromSnapshot(snapshot.context.characters),
+        );
+        setWorkbenchHooks(
+          workbenchHooksFromSnapshot(snapshot.context.plotlines),
+        );
+        setRelatedWorldRules(
+          worldRulesFromSnapshot(snapshot.context.world_rules),
+        );
+        setWorkbenchDossier(snapshot.dossier);
+        setWorkbenchContext(snapshot.context);
+        setWorkbenchDecisionCards(snapshot.decision_cards);
 
         setCurrentTaskId(snapshot.job?.id ?? null);
-        setCurrentJobStep(snapshot.job ? `${snapshot.job.kind}:${snapshot.job.status}` : null);
+        setCurrentJobStep(
+          snapshot.job ? `${snapshot.job.kind}:${snapshot.job.status}` : null,
+        );
 
         setPendingIntervention(
           snapshot.intervention?.status === "pending"
@@ -1465,11 +1644,15 @@ export function Editor() {
     void loadWorkbenchSnapshot();
     return () => {
       active = false;
+      disconnect?.();
+      setLegacyWorkbenchReady(false);
+      setLegacyChaptersReady(false);
     };
   }, [
     currentNovelId,
     language,
     recordRevisionHunk,
+    setCurrentNovel,
     setCurrentJobStep,
     setCurrentTaskId,
   ]);
@@ -1478,7 +1661,7 @@ export function Editor() {
     let active = true;
 
     async function loadChapterPreview() {
-      if (!currentNovelId) {
+      if (!currentNovelId || !legacyWorkbenchReady) {
         setCurrentChapterId(null);
         setChapterPreviewText(null);
         setChapterAnnotations([]);
@@ -1487,11 +1670,18 @@ export function Editor() {
         setWorkbenchHooks([]);
         setWorkbenchCharacters([]);
         setRelatedWorldRules([]);
+        setWorkbenchDossier({});
+        setWorkbenchContext({});
         return;
       }
 
       try {
-        const response = await listChapters(currentNovelId);
+        let response;
+        try {
+          response = await listLegacyChapters(currentNovelId);
+        } catch {
+          response = await listChapters(currentNovelId);
+        }
         const chapter = response.chapters[0] ?? null;
         const chapterNumber = chapter?.chapter_number ?? null;
         const nextAnnotations =
@@ -1500,63 +1690,54 @@ export function Editor() {
             .map(manuscriptAnnotationFromChapter) ?? [];
 
         if (active) {
+          setWorkbenchChapterCount(response.chapters.length);
+          setWorkbenchTotalWords(
+            response.chapters.reduce(
+              (total, item) => total + (item.word_count ?? item.content.length),
+              0,
+            ),
+          );
           setCurrentChapterId(chapter?.chapter_id ?? null);
           setChapterPreviewText(chapter?.content || chapter?.draft || null);
           setChapterAnnotations(nextAnnotations);
           setChapterWordCountOverride(
             chapter &&
-              (chapter.length_target_min !== null || chapter.length_target_max !== null)
+              (chapter.length_target_min !== null ||
+                chapter.length_target_max !== null)
               ? {
                   min: chapter.length_target_min ?? defaultWordCountTarget.min,
                   max: chapter.length_target_max ?? defaultWordCountTarget.max,
                 }
-                : null,
+              : null,
           );
           setAgentMessages((messages) => {
             const existingIds = new Set(messages.map((message) => message.id));
             const annotationMessages = nextAnnotations
-              .filter((annotation) => !existingIds.has(`annotation-report-${annotation.id}`))
+              .filter(
+                (annotation) =>
+                  !existingIds.has(`annotation-report-${annotation.id}`),
+              )
               .map((annotation) => ({
                 id: `annotation-report-${annotation.id}`,
                 role: annotation.agent,
                 text: annotation.suggestion
                   ? `${annotation.message}\n建议：${annotation.suggestion}`
                   : annotation.message,
-                timestamp: new Intl.DateTimeFormat(language === "zh" ? "zh-CN" : "en-US", {
-                  hour: "2-digit",
-                  minute: "2-digit",
-                  hour12: false,
-                }).format(new Date()),
+                timestamp: new Intl.DateTimeFormat(
+                  language === "zh" ? "zh-CN" : "en-US",
+                  {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                    hour12: false,
+                  },
+                ).format(new Date()),
               }));
 
             return annotationMessages.length > 0
               ? [...messages, ...annotationMessages]
               : messages;
           });
-        }
-
-        try {
-          const [outline, worldBible, charactersResponse] = await Promise.all([
-            getMasterOutline(currentNovelId),
-            getWorldBible(currentNovelId),
-            listCharacters(currentNovelId),
-          ]);
-
-          if (active) {
-            setWorkbenchOutlineNodes(outlineNodesForChapter(outline, chapterNumber));
-            setWorkbenchHooks(hooksForChapter(outline, chapterNumber));
-            setWorkbenchCharacters(
-              charactersForChapter(outline, charactersResponse.characters, chapterNumber),
-            );
-            setRelatedWorldRules(relatedWorldRulesForChapter(outline, worldBible, chapterNumber));
-          }
-        } catch {
-          if (active) {
-            setWorkbenchOutlineNodes([]);
-            setWorkbenchHooks([]);
-            setWorkbenchCharacters([]);
-            setRelatedWorldRules([]);
-          }
+          setLegacyChaptersReady(true);
         }
       } catch {
         if (active) {
@@ -1568,6 +1749,9 @@ export function Editor() {
           setWorkbenchHooks([]);
           setWorkbenchCharacters([]);
           setRelatedWorldRules([]);
+          setWorkbenchChapterCount(0);
+          setWorkbenchTotalWords(0);
+          setLatestWorkbenchJob(null);
         }
       }
     }
@@ -1577,21 +1761,24 @@ export function Editor() {
     return () => {
       active = false;
     };
-  }, [currentNovelId, defaultWordCountTarget, language]);
+  }, [currentNovelId, defaultWordCountTarget, language, legacyWorkbenchReady]);
 
   useEffect(() => {
     let active = true;
 
     async function loadPendingInterventions() {
-      if (!currentNovelId) {
+      if (!currentNovelId || !legacyChaptersReady) {
         setPendingInterventionCount(0);
         return;
       }
 
       try {
-        const response = await listInterventions(currentNovelId, "pending");
+        const response = await getLegacyRuntimeActivity(currentNovelId, 1, 20);
         if (active) {
-          setPendingInterventionCount(response.interventions.length);
+          const pending = response.pending_interventions_total;
+          setPendingInterventionCount(
+            typeof pending === "number" ? pending : 0,
+          );
         }
       } catch {
         if (active) {
@@ -1605,7 +1792,7 @@ export function Editor() {
     return () => {
       active = false;
     };
-  }, [currentNovelId, interventionNotificationVersion]);
+  }, [currentNovelId, interventionNotificationVersion, legacyChaptersReady]);
 
   useEffect(() => {
     setIncludeCharacterTraits(true);
@@ -1651,137 +1838,110 @@ export function Editor() {
     }, 800);
 
     return () => window.clearTimeout(timeout);
-  }, [currentNovelId, currentSceneId, draft, draftRevision, markSaved, saveState]);
+  }, [
+    currentNovelId,
+    currentSceneId,
+    draft,
+    draftRevision,
+    markSaved,
+    saveState,
+  ]);
 
-  async function handleSubmit() {
-    if (!currentNovelId) {
-      setSubmitError(t("editor.selectNovelFirst"));
+  async function handleExportChapters(chapters: WorkbenchChapter[]) {
+    if (!chapters.length) {
+      setSubmitError("暂无可导出的章节。");
       return;
     }
-    if (!currentChapterId) {
-      setSubmitError(t("editor.chapterUnavailable"));
-      return;
-    }
-
-    setSubmitError(null);
-    setSubmitRecoveryHint(null);
-    setIsSubmitting(true);
-
+    setIsExportingChapters(true);
     try {
-      const idempotencyKey = globalThis.crypto?.randomUUID?.() ?? `${currentSceneId}-${Date.now()}`;
-      const result = await startV2ChapterWrite(currentNovelId, currentChapterId, {
-        idempotency_key: idempotencyKey,
-        novel_id: currentNovelId,
-        scene_drafts: [
-          {
-            scene_id: currentSceneId,
-            text: draft,
-          },
-        ],
-      });
-      setJobCounts(result.accepted_scene_count, result.blocked_scene_count);
-      setCurrentJobStep("write_chapter_accepted");
-      setRiskState(0, null);
-      setCurrentTaskId(result.job_id);
+      const content = chapters
+        .map(
+          (chapter) =>
+            `# ${chapter.title}\n\n${(chapter.content ?? "").trimEnd()}\n`,
+        )
+        .join("\n");
+      const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${currentNovelName.trim() || "novel"}.md`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      setActionMessage("章节已导出。");
     } catch (error) {
-      const message = error instanceof Error ? error.message : "";
-      setSubmitError(
-        message
-          ? t("editor.startJobUnavailableWithMessage", { message })
-          : t("editor.startJobUnavailable"),
-      );
-      setSubmitRecoveryHint(t(recoveryHintKeyForSubmitError(message)));
+      setSubmitError(error instanceof Error ? error.message : "导出失败。");
     } finally {
-      setIsSubmitting(false);
+      setIsExportingChapters(false);
     }
   }
 
-  async function handleGeneratePreview() {
+  async function handleRequestSerialStart() {
     if (!currentNovelId) {
       setSubmitError(t("editor.selectNovelFirst"));
       return;
     }
 
-    setSubmitError(null);
-    setSubmitRecoveryHint(null);
-    setIsGeneratingPreview(true);
-
+    const chapterCount = writingMode === "multi" ? writingChapterCount : 1;
     try {
-      const result = await startGeneratePreview({
-        prompt: draft.trim() || `${currentChapter} ${currentScene}`,
-        operation: "draft_chapter",
-        novel_id: currentNovelId,
+      const result = await writeLegacyNovelSeries(currentNovelId, {
+        idempotency_key:
+          globalThis.crypto?.randomUUID?.() ?? `write-series-${Date.now()}`,
+        start_chapter_index: 1,
+        chapter_count: chapterCount,
+        title_prefix: "第",
+        goal:
+          draft.trim() ||
+          "保持人物动机、世界规则和剧情线连续，完成当前写作闭环。",
       });
-      resetLiveGeneration(result.job_id);
-      setCurrentTaskId(result.job_id);
-      setCurrentJobStep("provider_generation_started");
+      setCurrentTaskId(result.job.id);
+      setCurrentJobStep(`write_series:${result.status}`);
+      setActionMessage("连续写作任务已排队。");
     } catch (error) {
-      const message = error instanceof Error ? error.message : "";
       setSubmitError(
-        message
-          ? t("editor.startJobUnavailableWithMessage", { message })
-          : t("editor.startJobUnavailable"),
+        error instanceof Error ? error.message : "无法启动连续写作任务。",
       );
-      setSubmitRecoveryHint(t(recoveryHintKeyForSubmitError(message)));
-    } finally {
-      setIsGeneratingPreview(false);
     }
   }
 
-  async function handleReloadScene() {
+  async function handleCancelSerialWriting() {
+    if (!currentNovelId || !currentTaskId) {
+      return;
+    }
+    try {
+      const job = await cancelLegacyNovelJob(currentNovelId, currentTaskId);
+      setCurrentJobStep(`write_series:${job.status}`);
+      setActionMessage("连续写作任务已取消。");
+      setCurrentTaskId(null);
+    } catch (error) {
+      setSubmitError(error instanceof Error ? error.message : "取消写作失败。");
+    }
+  }
+
+  async function handleResetProject() {
     if (!currentNovelId) {
       return;
     }
-
-    const loaded = await getSceneDraft(currentNovelId, currentSceneId);
-    setDraft(loaded?.draft_text ?? "");
-    setDraftRevision(loaded?.revision ?? null);
-    setDraftConflict(null);
-    setDraftRecoveryMessage(null);
-    markSaved();
-  }
-
-  async function handleKeepLocalCopy() {
-    const recovery = await recoverDraftConflict();
-    setDraftRecoveryMessage(recovery.message);
-  }
-
-  async function handleCancelJob() {
-    if (!currentTaskId) {
-      setJobRecoveryMessage(t("editor.noActiveJobCancel"));
-      return;
-    }
-
+    setResetProjectPending(true);
     try {
-      const job = await cancelJob(currentTaskId);
-      setCurrentJobStep(job.progress_step);
-      setJobRecoveryMessage(t("editor.jobStatus", { status: formatStatus(language, job.status) }));
+      await resetLegacyNovelProject(currentNovelId);
+      setResetProjectOpen(false);
+      setCurrentTaskId(null);
+      setCurrentJobStep(null);
+      setChapterPreviewText(null);
+      setChapterAnnotations([]);
+      setWorkbenchOutlineNodes([]);
+      setWorkbenchHooks([]);
+      setWorkbenchCharacters([]);
+      setRelatedWorldRules([]);
+      setWorkbenchDecisionCards([]);
+      setAgentMessages([]);
+      setActionMessage("项目已清空，可以重新开始。");
     } catch (error) {
-      setJobRecoveryMessage(
-        error instanceof Error
-          ? t("editor.cancelFailedWithMessage", { message: error.message })
-          : t("editor.cancelFailed"),
-      );
-    }
-  }
-
-  async function handleRetryJob() {
-    if (!currentTaskId) {
-      setJobRecoveryMessage(t("editor.noActiveJobRetry"));
-      return;
-    }
-
-    try {
-      const job = await retryJob(currentTaskId);
-      setCurrentTaskId(job.queue_job_id);
-      setCurrentJobStep(job.progress_step);
-      setJobRecoveryMessage(t("editor.jobStatus", { status: formatStatus(language, job.status) }));
-    } catch (error) {
-      setJobRecoveryMessage(
-        error instanceof Error
-          ? t("editor.retryFailedWithMessage", { message: error.message })
-          : t("editor.retryFailed"),
-      );
+      setSubmitError(error instanceof Error ? error.message : "项目重置失败。");
+    } finally {
+      setResetProjectPending(false);
     }
   }
 
@@ -1796,7 +1956,6 @@ export function Editor() {
         human_intervention_required: false,
       });
       const planStages = formatPlanStages(plan.stages);
-      setNextChapterPlan(plan.stages);
       setPendingIntervention(plan.pending_intervention ?? null);
       setIsInterventionModifyOpen(false);
       setInterventionModifyDraft("");
@@ -1805,37 +1964,51 @@ export function Editor() {
           id: "outliner-summary",
           role: "Outliner",
           text: `场景大纲已生成。\n场景数：${plan.stages.length}\n大纲要点：${planStages}`,
-          timestamp: new Intl.DateTimeFormat(language === "zh" ? "zh-CN" : "en-US", {
-            hour: "2-digit",
-            minute: "2-digit",
-            hour12: false,
-          }).format(new Date()),
+          timestamp: new Intl.DateTimeFormat(
+            language === "zh" ? "zh-CN" : "en-US",
+            {
+              hour: "2-digit",
+              minute: "2-digit",
+              hour12: false,
+            },
+          ).format(new Date()),
         };
         return messages.some((existing) => existing.id === message.id)
-          ? messages.map((existing) => (existing.id === message.id ? message : existing))
+          ? messages.map((existing) =>
+              existing.id === message.id ? message : existing,
+            )
           : [...messages, message];
       });
       setActionMessage(
-        plan.pending_intervention
-          ? null
-          : `下一章流程：${planStages}`,
+        plan.pending_intervention ? null : `下一章流程：${planStages}`,
       );
     } catch (error) {
-      setSubmitError(error instanceof Error ? error.message : t("editor.startJobUnavailable"));
+      setSubmitError(
+        error instanceof Error
+          ? error.message
+          : t("editor.startJobUnavailable"),
+      );
     }
   }
 
-  async function handleResolveIntervention(decision: string, decisionNote?: string) {
+  async function handleResolveIntervention(
+    decision: string,
+    decisionNote?: string,
+  ) {
     if (!currentNovelId || !pendingIntervention?.id) {
       setSubmitError(t("editor.selectNovelFirst"));
       return;
     }
 
     try {
-      const result = await resolveIntervention(currentNovelId, pendingIntervention.id, {
-        decision,
-        decision_note: decisionNote,
-      });
+      const result = await resolveIntervention(
+        currentNovelId,
+        pendingIntervention.id,
+        {
+          decision,
+          decision_note: decisionNote,
+        },
+      );
       setPendingIntervention(null);
       setIsInterventionModifyOpen(false);
       setInterventionModifyDraft("");
@@ -1854,7 +2027,11 @@ export function Editor() {
       setPendingInterventionCount((count) => Math.max(0, count - 1));
       setActionMessage(`审批已处理：${result.decision}`);
     } catch (error) {
-      setSubmitError(error instanceof Error ? error.message : t("editor.startJobUnavailable"));
+      setSubmitError(
+        error instanceof Error
+          ? error.message
+          : t("editor.startJobUnavailable"),
+      );
     }
   }
 
@@ -1880,7 +2057,10 @@ export function Editor() {
       return;
     }
 
-    if (action === "revise_chapter" && pendingIntervention?.point === "deviation_review") {
+    if (
+      action === "revise_chapter" &&
+      pendingIntervention?.point === "deviation_review"
+    ) {
       setIsChapterRevisionOpen(true);
       setIsInterventionModifyOpen(false);
       setIsPlanningModifyOpen(false);
@@ -1891,7 +2071,10 @@ export function Editor() {
       return;
     }
 
-    if (action === "update_outline" && pendingIntervention?.point === "deviation_review") {
+    if (
+      action === "update_outline" &&
+      pendingIntervention?.point === "deviation_review"
+    ) {
       setIsOutlineUpdateOpen(true);
       setIsChapterRevisionOpen(false);
       setIsInterventionModifyOpen(false);
@@ -1916,7 +2099,10 @@ export function Editor() {
       return;
     }
 
-    if (action === "restore_snapshot" && pendingIntervention?.point === "outline_rollback") {
+    if (
+      action === "restore_snapshot" &&
+      pendingIntervention?.point === "outline_rollback"
+    ) {
       setIsOutlineRollbackOpen(true);
       setIsChapterRevisionOpen(false);
       setIsOutlineUpdateOpen(false);
@@ -1927,7 +2113,10 @@ export function Editor() {
       return;
     }
 
-    if (action === "switch_branch" && pendingIntervention?.point === "branch_switch") {
+    if (
+      action === "switch_branch" &&
+      pendingIntervention?.point === "branch_switch"
+    ) {
       setIsBranchSwitchOpen(true);
       setIsChapterRevisionOpen(false);
       setIsOutlineUpdateOpen(false);
@@ -1938,14 +2127,22 @@ export function Editor() {
       return;
     }
 
-    if (action === "approve" && pendingIntervention?.point === "character_change") {
-      const conflictResolutions = pendingInterventionConflictGroups.flatMap((group) => {
-        const resolution = characterConflictResolutions[group.category];
-        return resolution ? [{ category: group.category, resolution }] : [];
-      });
-      const fieldConflictResolutions = pendingCharacterChangeDetail.fieldConflicts.flatMap(
-        (conflict) => {
-          const resolution = characterFieldConflictResolutions[characterFieldConflictKey(conflict)];
+    if (
+      action === "approve" &&
+      pendingIntervention?.point === "character_change"
+    ) {
+      const conflictResolutions = pendingInterventionConflictGroups.flatMap(
+        (group) => {
+          const resolution = characterConflictResolutions[group.category];
+          return resolution ? [{ category: group.category, resolution }] : [];
+        },
+      );
+      const fieldConflictResolutions =
+        pendingCharacterChangeDetail.fieldConflicts.flatMap((conflict) => {
+          const resolution =
+            characterFieldConflictResolutions[
+              characterFieldConflictKey(conflict)
+            ];
           return resolution
             ? [
                 {
@@ -1957,8 +2154,7 @@ export function Editor() {
                 },
               ]
             : [];
-        },
-      );
+        });
       const decisionNote: {
         include_traits: boolean;
         include_relationships: boolean;
@@ -2021,7 +2217,10 @@ export function Editor() {
     if (dependencyImpact) {
       decisionNote.dependency_impact = dependencyImpact;
     }
-    void handleResolveIntervention("update_outline", JSON.stringify(decisionNote));
+    void handleResolveIntervention(
+      "update_outline",
+      JSON.stringify(decisionNote),
+    );
   }
 
   function handleSubmitFalsePositive() {
@@ -2049,40 +2248,6 @@ export function Editor() {
         branch_id: branchSwitchBranchId.trim(),
       }),
     );
-  }
-
-  async function handleSaveWordCountTarget() {
-    const target = {
-      min: Number(wordCountTargetDraft.min),
-      max: Number(wordCountTargetDraft.max),
-    };
-
-    if (!isValidWordCountTarget(target)) {
-      setSubmitError("默认字数范围必须为正整数，且最大字数不能小于最小字数。");
-      return;
-    }
-
-    try {
-      const saved = currentNovelId
-        ? await upsertNovelSettings(currentNovelId, {
-            default_length_target_min: target.min,
-            default_length_target_max: target.max,
-          })
-        : null;
-      const savedTarget = saved
-        ? {
-            min: saved.default_length_target_min,
-            max: saved.default_length_target_max,
-          }
-        : target;
-      setDefaultWordCountTarget(savedTarget);
-      saveDefaultWordCountTarget(savedTarget);
-      setSubmitError(null);
-      setActionMessage("默认字数范围已更新。");
-      setIsWordCountSettingsOpen(false);
-    } catch (error) {
-      setSubmitError(error instanceof Error ? error.message : "默认字数范围保存失败。");
-    }
   }
 
   function handleSubmitPlanningModify() {
@@ -2116,7 +2281,10 @@ export function Editor() {
     );
   }
 
-  function toggleSelectedCharacterRelationship(target: string, checked: boolean) {
+  function toggleSelectedCharacterRelationship(
+    target: string,
+    checked: boolean,
+  ) {
     setSelectedCharacterRelationshipTargets((selected) =>
       checked
         ? selected.includes(target)
@@ -2147,11 +2315,14 @@ export function Editor() {
   }
 
   function handleSendAgentMessage(payload: SendAgentMessagePayload) {
-    const timestamp = new Intl.DateTimeFormat(language === "zh" ? "zh-CN" : "en-US", {
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    }).format(new Date());
+    const timestamp = new Intl.DateTimeFormat(
+      language === "zh" ? "zh-CN" : "en-US",
+      {
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      },
+    ).format(new Date());
 
     setAgentMessages((messages) => [
       ...messages,
@@ -2212,8 +2383,232 @@ export function Editor() {
       payload.text.includes("修改传承规则")
     ) {
       void handleRelaxInheritanceRuleForGuidedValidation(timestamp);
-    } else if (guidedCrossValidationQuickReplies && payload.text.includes("后续再处理")) {
+    } else if (
+      guidedCrossValidationQuickReplies &&
+      payload.text.includes("后续再处理")
+    ) {
       void deferGuidedCrossValidationFinding(timestamp);
+    } else if (currentNovelId) {
+      void sendLegacyAgentMessage(currentNovelId, {
+        message: payload.text,
+        setup_mode: "focused",
+        decision_mode: "key_moments",
+        // The reference workbench persists both sides of the conversation so a
+        // refresh restores the complete thread, not only the Director reply.
+        record_user_message: true,
+      })
+        .then((response) => {
+          const nextMessages = response.agent_messages.map((message) => ({
+            id: message.id,
+            role: message.role === "user" ? "User" : "Director",
+            text: message.body,
+            quickReplies: message.quickReplies,
+            questions: message.questions,
+            timestamp: message.timestamp ?? timestamp,
+          }));
+          setAgentMessages((messages) => {
+            const localMessages = messages.filter(
+              (message) =>
+                !response.agent_messages.some(
+                  (item) => item.id === message.id,
+                ) &&
+                !(message.role === "User" && message.text === payload.text),
+            );
+            return [...localMessages, ...nextMessages];
+          });
+        })
+        .catch((error) => {
+          setSubmitError(
+            error instanceof Error ? error.message : "Director 暂时不可用。",
+          );
+        });
+    }
+  }
+
+  async function handleDecisionAction(
+    cardId: string,
+    actionId: string,
+    action: string,
+  ) {
+    if (!currentNovelId) {
+      return;
+    }
+    try {
+      setDecisionPendingActionId(actionId);
+      setSubmitError(null);
+      const response = await submitLegacyDecisionAction(currentNovelId, {
+        card_id: cardId,
+        action_id: actionId,
+        action,
+      });
+      setWorkbenchDecisionCards(
+        response.decision_cards.filter(isAgentDecisionCard),
+      );
+      setAgentMessages(
+        response.agent_messages.map((message) => ({
+          id: message.id,
+          role: message.role === "user" ? "User" : "Director",
+          text: message.body,
+          quickReplies: message.quickReplies,
+          questions: message.questions,
+          timestamp: message.timestamp ?? new Date().toISOString(),
+        })),
+      );
+      setActionMessage("已提交选择，Director 会继续推进下一步。");
+    } catch (error) {
+      setSubmitError(error instanceof Error ? error.message : "决策提交失败。");
+    } finally {
+      setDecisionPendingActionId(null);
+    }
+  }
+
+  async function handleStartChoiceSelect(choice: NovelStartMode) {
+    const timestamp = new Intl.DateTimeFormat(
+      language === "zh" ? "zh-CN" : "en-US",
+      {
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      },
+    ).format(new Date());
+
+    if (choice === "from_scratch") {
+      setSetupChoice(null);
+      setStartChoice(choice);
+      const readiness = currentNovelId
+        ? await getCreationReadiness().catch(() => undefined)
+        : undefined;
+      const infrastructureWarnings = getCreationReadinessMessages(
+        readiness ?? {},
+      );
+      const readinessSummary =
+        infrastructureWarnings.length > 0
+          ? `我检测到创作能力处于降级状态：${infrastructureWarnings.join("；")}。`
+          : "我检测到创作能力处于降级状态：DATABASE_URL is not configured；REDIS_URL is not configured；MINIO_ENDPOINT is not configured。";
+      setAgentMessages((messages) => [
+        ...(messages.some(isReadinessMessage)
+          ? messages
+          : [
+              ...messages,
+              {
+                id: "opening-capability-degraded",
+                role: "Director",
+                text: readinessSummary,
+                timestamp: "",
+              },
+              {
+                id: "opening-capability-degraded-details",
+                role: "Director",
+                text: readinessImpactText(readiness ?? {}),
+                timestamp: "",
+              },
+              {
+                id: "opening-capability-degraded-safe",
+                role: "Director",
+                text: "未列出的创作能力仍可正常使用。",
+                timestamp: "",
+              },
+            ]),
+        {
+          id: "opening-start-choice-user-from_scratch",
+          role: "User",
+          text: "从零开书",
+          timestamp: "",
+        },
+        {
+          id: "opening-start-choice-agent-from_scratch",
+          role: "Director",
+          text: "好，我们先确定沟通节奏。你想先抓重点，还是把设定拆细聊清楚？",
+          timestamp: "",
+        },
+      ]);
+      if (currentNovelId) {
+        try {
+          await updateLegacyWritingFlow(currentNovelId, {
+            workflow_stage: "setup_chat",
+            start_mode: choice,
+          });
+          const flow = await getLegacyAgentFlow(currentNovelId);
+          if (Array.isArray(flow.agent_messages) && flow.agent_messages.length > 0) {
+            setAgentMessages(
+              legacyAgentMessagesForEditor(flow.agent_messages as LegacyAgentMessage[]),
+            );
+          }
+        } catch (error) {
+          setSubmitError(
+            error instanceof Error ? error.message : "开书流程暂时不可用。",
+          );
+        }
+      } else {
+        setStartChoice(choice);
+      }
+      return;
+    }
+
+    setStartChoice(choice);
+    const text =
+      choice === "continue_existing"
+        ? "基于已有内容继续规划和写作。"
+        : "导入设定或章节素材。";
+    handleSendAgentMessage({ text, quote: null, command: null });
+    setAgentMessages((messages) => [
+      ...messages,
+      {
+        id: `start-choice-${choice}`,
+        role: "Director",
+        text:
+          choice === "continue_existing"
+            ? "好的，我会先读取已有正文并继续规划。"
+            : "好的，请先提交需要整理的设定、章节或素材。",
+        timestamp,
+      },
+    ]);
+  }
+
+  async function handleSetupChoiceSelect(choice: SetupMode) {
+    setSetupChoice(choice);
+    setGuidedInterviewDraft({});
+    setGuidedCrossValidationQuickReplies(null);
+    setGuidedCrossValidationFinding(null);
+    setGuidedInterviewStep("premise");
+    const choiceLabel = choice === "detailed" ? "详细沟通" : "重点沟通";
+    const reply =
+      choice === "detailed"
+        ? "我们逐项拆清楚题材、世界规则、主角、人际关系和剧情线。你可以先从任意一项开始。"
+        : "先告诉我题材、主角和核心冲突。你也可以只说一句想法，我会整理成档案。";
+    setAgentMessages((messages) => [
+      ...messages,
+      {
+        id: `opening-setup-choice-user-${choice}`,
+        role: "User",
+        text: choiceLabel,
+        timestamp: "",
+      },
+      {
+        id: `opening-setup-choice-agent-${choice}`,
+        role: "Director",
+        text: reply,
+        timestamp: "",
+      },
+    ]);
+    try {
+      if (currentNovelId) {
+        await updateLegacyWritingFlow(currentNovelId, {
+          workflow_stage: "setup_dossier",
+          start_mode: "from_scratch",
+          setup_mode: choice,
+        });
+        const flow = await getLegacyAgentFlow(currentNovelId);
+        if (Array.isArray(flow.agent_messages) && flow.agent_messages.length > 0) {
+          setAgentMessages(
+            legacyAgentMessagesForEditor(flow.agent_messages as LegacyAgentMessage[]),
+          );
+        }
+      }
+    } catch (error) {
+      setSubmitError(
+        error instanceof Error ? error.message : "沟通方式暂时无法保存。",
+      );
     }
   }
 
@@ -2240,7 +2635,10 @@ export function Editor() {
     appendGuidedInterviewPrompt("arcs", timestamp);
   }
 
-  function appendGuidedInterviewPrompt(step: GuidedInterviewStep, timestamp: string) {
+  function appendGuidedInterviewPrompt(
+    step: GuidedInterviewStep,
+    timestamp: string,
+  ) {
     const promptByStep: Record<GuidedInterviewStep, string> = {
       premise:
         "主题一：前提与结局\n欢迎！让我们先建立故事的核心骨架。这个故事讲的是什么？用一句话描述。也可以先选一个快捷预设，再补充你自己的细节。",
@@ -2248,8 +2646,7 @@ export function Editor() {
         "主题二：主要人物\n现在聊聊人物。主角的性格、弱点和欲望是什么？反派是谁，或者最大的对抗力量来自哪里？还需要导师、伙伴或恋人吗？",
       world:
         "主题三：世界观设定\n你的故事里，力量体系是怎样的？这个世界的地理和政治格局是什么？请先选一个类型预设，或直接描述核心世界规则。",
-      arcs:
-        '主题四：弧结构确认\n我先按你的回答整理三段弧结构：\nArc 1 "深渊觉醒"：废柴现世到传承觉醒\nArc 2 "逆命而行"：传承代价显现到身份暴露\nArc 3 "九霄之巅"：复仇之路到站在巅峰\n这是你的意思吗？需要调整什么？',
+      arcs: '主题四：弧结构确认\n我先按你的回答整理三段弧结构：\nArc 1 "深渊觉醒"：废柴现世到传承觉醒\nArc 2 "逆命而行"：传承代价显现到身份暴露\nArc 3 "九霄之巅"：复仇之路到站在巅峰\n这是你的意思吗？需要调整什么？',
     };
     const id = `guided-interview-${step}`;
     setAgentMessages((messages) => {
@@ -2285,12 +2682,17 @@ export function Editor() {
         },
       });
     } catch (error) {
-      setSubmitError(error instanceof Error ? error.message : "总纲引导草稿保存失败。");
+      setSubmitError(
+        error instanceof Error ? error.message : "总纲引导草稿保存失败。",
+      );
     }
   }
 
   async function handleCompleteGuidedSetup(prompt: string, timestamp: string) {
-    await handleCompleteGuidedSetupRequest(guidedSetupRequestForPrompt(prompt), timestamp);
+    await handleCompleteGuidedSetupRequest(
+      guidedSetupRequestForPrompt(prompt),
+      timestamp,
+    );
   }
 
   async function handleCompleteGuidedSetupRequest(
@@ -2321,9 +2723,12 @@ export function Editor() {
           return messages;
         }
 
-        const arcTitles = response.outline.arcs.map((arc) => arc.title).join("、") || "默认三弧";
+        const arcTitles =
+          response.outline.arcs.map((arc) => arc.title).join("、") ||
+          "默认三弧";
         const characterNames =
-          response.characters.map((character) => character.name).join("、") || "待定人物";
+          response.characters.map((character) => character.name).join("、") ||
+          "待定人物";
         const validationSummary =
           response.initial_cross_validation.finding_count === 0
             ? "初始交叉校验：0 个问题"
@@ -2340,7 +2745,9 @@ export function Editor() {
       });
       setActionMessage("总纲、世界观和人物库已由引导流程创建。");
     } catch (error) {
-      setSubmitError(error instanceof Error ? error.message : "总纲引导暂时不可用。");
+      setSubmitError(
+        error instanceof Error ? error.message : "总纲引导暂时不可用。",
+      );
     }
   }
 
@@ -2378,7 +2785,11 @@ export function Editor() {
         },
       ]);
       setAgentMessages((messages) => {
-        if (messages.some((message) => message.id === "guided-cross-validation-guardian")) {
+        if (
+          messages.some(
+            (message) => message.id === "guided-cross-validation-guardian",
+          )
+        ) {
           return messages;
         }
 
@@ -2394,25 +2805,28 @@ export function Editor() {
       });
       setActionMessage("护法者人物已创建。");
     } catch (error) {
-      setSubmitError(error instanceof Error ? error.message : "护法者人物创建失败。");
+      setSubmitError(
+        error instanceof Error ? error.message : "护法者人物创建失败。",
+      );
     }
   }
 
-  async function handleRelaxInheritanceRuleForGuidedValidation(timestamp: string) {
+  async function handleRelaxInheritanceRuleForGuidedValidation(
+    timestamp: string,
+  ) {
     if (!currentNovelId) {
       setSubmitError("请先创建或选择小说，再修改世界规则。");
       return;
     }
 
-    const sourceWorldBible =
-      guidedSetupWorldBible ?? {
-        settings: [],
-        rules: [],
-        locations: [],
-        timeline: [],
-        novel_id: currentNovelId,
-        version: 1,
-      };
+    const sourceWorldBible = guidedSetupWorldBible ?? {
+      settings: [],
+      rules: [],
+      locations: [],
+      timeline: [],
+      novel_id: currentNovelId,
+      version: 1,
+    };
     const relaxedRule = {
       id: "rule-1",
       description: "传承允许无见证完成，但必须写出额外代价",
@@ -2438,7 +2852,11 @@ export function Editor() {
       setGuidedCrossValidationQuickReplies(null);
       setGuidedCrossValidationFinding(null);
       setAgentMessages((messages) => {
-        if (messages.some((message) => message.id === "guided-cross-validation-rule")) {
+        if (
+          messages.some(
+            (message) => message.id === "guided-cross-validation-rule",
+          )
+        ) {
           return messages;
         }
 
@@ -2454,7 +2872,9 @@ export function Editor() {
       });
       setActionMessage("传承规则已更新。");
     } catch (error) {
-      setSubmitError(error instanceof Error ? error.message : "传承规则修改失败。");
+      setSubmitError(
+        error instanceof Error ? error.message : "传承规则修改失败。",
+      );
     }
   }
 
@@ -2470,11 +2890,18 @@ export function Editor() {
 
     try {
       setSubmitError(null);
-      await deferGuidedSetupCrossValidation(currentNovelId, guidedCrossValidationFinding);
+      await deferGuidedSetupCrossValidation(
+        currentNovelId,
+        guidedCrossValidationFinding,
+      );
       setGuidedCrossValidationQuickReplies(null);
       setGuidedCrossValidationFinding(null);
       setAgentMessages((messages) => {
-        if (messages.some((message) => message.id === "guided-cross-validation-deferred")) {
+        if (
+          messages.some(
+            (message) => message.id === "guided-cross-validation-deferred",
+          )
+        ) {
           return messages;
         }
 
@@ -2490,7 +2917,9 @@ export function Editor() {
       });
       setActionMessage("交叉校验问题已暂缓处理。");
     } catch (error) {
-      setSubmitError(error instanceof Error ? error.message : "交叉校验问题暂缓失败。");
+      setSubmitError(
+        error instanceof Error ? error.message : "交叉校验问题暂缓失败。",
+      );
     }
   }
 
@@ -2531,7 +2960,11 @@ export function Editor() {
       const response = await createRevisionRepairJob(currentTaskId);
       setActionMessage(`返修任务已排队：${response.job.queue_job_id}`);
     } catch (error) {
-      setSubmitError(error instanceof Error ? error.message : t("editor.startJobUnavailable"));
+      setSubmitError(
+        error instanceof Error
+          ? error.message
+          : t("editor.startJobUnavailable"),
+      );
     }
   }
 
@@ -2550,1050 +2983,273 @@ export function Editor() {
     }
 
     try {
-      const response = await applyRevisionHunk(currentNovelId, currentChapterId, {
-        hunk_id: hunk.id,
-        before: hunk.before,
-        after: afterOverride ?? hunk.after,
-        action,
-      });
+      const response = await applyRevisionHunk(
+        currentNovelId,
+        currentChapterId,
+        {
+          hunk_id: hunk.id,
+          before: hunk.before,
+          after: afterOverride ?? hunk.after,
+          action,
+        },
+      );
       setChapterPreviewText(response.content);
-      setActionMessage(action === "accept" ? "已确认返修段落。" : "已回退返修段落。");
+      setActionMessage(
+        action === "accept" ? "已确认返修段落。" : "已回退返修段落。",
+      );
     } catch (error) {
-      setSubmitError(error instanceof Error ? error.message : t("editor.startJobUnavailable"));
+      setSubmitError(
+        error instanceof Error
+          ? error.message
+          : t("editor.startJobUnavailable"),
+      );
     }
   }
 
-  function openWordCountSettings() {
-    setWordCountTargetDraft(defaultWordCountTarget);
-    setIsWordCountSettingsOpen((open) => !open);
-  }
-
   return (
-    <div className="novelforge-editor mx-auto flex w-full max-w-[1180px] flex-col gap-3 px-4 py-5 sm:px-6 lg:px-9 lg:py-9">
-      <section className="workbench-panel overflow-hidden rounded-[18px]" aria-label="小说项目进度">
-        <div className="flex flex-col gap-4 px-4 py-4 sm:px-5 lg:flex-row lg:items-center lg:justify-between">
-          <div className="min-w-0">
-            <h1
-              aria-label={t("editor.title")}
-              className="truncate text-xl font-semibold leading-tight sm:text-2xl"
-            >
-              {currentNovelName || t("editor.title")}
-            </h1>
-            <p className="mt-1 text-sm text-muted-foreground">{currentChapter} · {currentScene}</p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex rounded-full border border-border bg-background p-1 text-xs font-semibold">
-              <span className="rounded-full bg-white/[0.08] px-3 py-2 text-foreground">本章</span>
-              <span className="px-3 py-2 text-muted-foreground">连续</span>
-            </div>
-            <button
-              type="button"
-              aria-label={t("editor.submitChapter")}
-              onClick={handleSubmit}
-              disabled={isSubmitting || !currentNovelId}
-              className="focus-ring inline-flex h-11 items-center justify-center gap-2 rounded-full bg-accent px-5 text-sm font-semibold text-accent-foreground transition hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <SendHorizonal aria-hidden="true" className="h-4 w-4" />
-              {isSubmitting ? t("editor.submitting") : "请求写作"}
-            </button>
-            <button
-              type="button"
-              aria-label="导出章节"
-              onClick={handleGeneratePreview}
-              disabled={isGeneratingPreview || !currentNovelId}
-              className="focus-ring inline-flex h-11 items-center justify-center gap-2 rounded-full border border-border bg-surface px-4 text-sm font-semibold transition hover:bg-surface-raised disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <Download aria-hidden="true" className="h-4 w-4" />
-              导出章节
-            </button>
-            <button
-              type="button"
-              aria-label="更多小说操作"
-              className="focus-ring flex h-11 w-11 items-center justify-center rounded-full border border-border bg-surface text-muted-foreground hover:bg-surface-raised hover:text-foreground"
-            >
-              <MoreHorizontal aria-hidden="true" className="h-4 w-4" />
-            </button>
-          </div>
-        </div>
-        <div className="border-t border-border px-4 py-3 sm:px-5">
-          <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
-            <div className="flex min-w-0 gap-1 overflow-x-auto rounded-full border border-border bg-background p-1 text-xs font-semibold">
-              {["档案确认", "章节计划", "正文写作", "审校返修", "章节定稿"].map((stage, index) => (
-                <span
-                  key={stage}
-                  className={index === 0 ? "shrink-0 rounded-full bg-white/[0.08] px-3 py-2 text-foreground" : "shrink-0 px-3 py-2 text-muted-foreground"}
-                >
-                  {stage}
-                </span>
-              ))}
-            </div>
-            <p className="shrink-0 text-xs text-muted-foreground">
-              {liveGenerationStatus === "completed" ? "最近任务已完成" : "章节进度 0/1"}
-              <span className="mx-2">·</span>
-              {currentTaskId ? "任务进行中" : "预计剩余 1 章"}
+    <>
+      <section
+        data-testid="novel-v2-workbench"
+        data-parity="revision.review_ui"
+        data-layout="novel-agent-chat-split"
+        className="flex h-[calc(100dvh-120px)] w-full max-w-none flex-col overflow-hidden xl:h-[calc(100dvh-136px)]"
+      >
+        {!currentNovelId ? (
+          <section
+            data-testid="novel-empty-editor"
+            className="workbench-panel flex min-h-0 flex-1 flex-col justify-center rounded-[18px] p-6 text-center"
+          >
+            <h1 className="text-xl font-semibold">编辑器</h1>
+            <p className="mt-2 text-sm text-muted-foreground">
+              请先创建或选择一部小说。
             </p>
-          </div>
-          <div className="mt-3 h-1 overflow-hidden rounded-full bg-muted">
-            <div className="h-full w-[20%] rounded-full bg-accent" />
-          </div>
-        </div>
-      </section>
-
-      <TaskStatusBar />
-
-      <section className="flex flex-wrap items-center justify-between gap-2 px-1 py-1">
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          <FilePenLine aria-hidden="true" className="h-4 w-4" />
-          {t("editor.kicker")}
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={openWordCountSettings}
-            aria-label="字数设置"
-            className="focus-ring inline-flex h-9 items-center justify-center gap-2 rounded-full border border-border bg-surface px-3 text-xs font-semibold transition hover:bg-surface-raised"
-          >
-            <Settings2 aria-hidden="true" className="h-4 w-4" />
-            字数设置
-          </button>
-          <button
-            type="button"
-            disabled={!currentNovelId}
-            onClick={() => {
-              markSaved();
-              setActionMessage(t("editor.markSavedFeedback"));
-            }}
-            className="focus-ring inline-flex h-9 items-center justify-center gap-2 rounded-full border border-border bg-surface px-3 text-xs font-semibold transition hover:bg-surface-raised disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            <Save aria-hidden="true" className="h-4 w-4" />
-            {t("editor.markSaved")}
-          </button>
-          <button
-            type="button"
-            onClick={handleGeneratePreview}
-            disabled={isGeneratingPreview || !currentNovelId}
-            aria-label={t("editor.generatePreview")}
-            className="focus-ring inline-flex h-9 items-center justify-center gap-2 rounded-full border border-border bg-surface px-3 text-xs font-semibold transition hover:bg-surface-raised disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            <FilePenLine aria-hidden="true" className="h-4 w-4" />
-            {isGeneratingPreview ? t("editor.generatingPreview") : t("editor.generatePreview")}
-          </button>
-          <button
-            type="button"
-            onClick={handleProduceNextChapterPlan}
-            disabled={!currentNovelId}
-            className="focus-ring inline-flex h-9 items-center justify-center gap-2 rounded-full border border-border bg-surface px-3 text-xs font-semibold transition hover:bg-surface-raised disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            <FilePenLine aria-hidden="true" className="h-4 w-4" />
-            写下一章
-          </button>
-          <button
-            type="button"
-            onClick={() => setCurrentPage("review")}
-            className="focus-ring inline-flex h-9 items-center justify-center gap-2 rounded-full border border-border bg-surface px-3 text-xs font-semibold transition hover:bg-surface-raised"
-          >
-            {t("nav.review")}
-            <ArrowRight aria-hidden="true" className="h-4 w-4" />
-          </button>
-        </div>
-      </section>
-
-      {isWordCountSettingsOpen ? (
-        <section
-          aria-label="默认字数设置"
-          className="workbench-panel grid gap-4 rounded-lg p-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]"
-        >
-          <label className="grid gap-2 text-sm font-semibold">
-            默认最小字数
-            <input
-              aria-label="默认最小字数"
-              type="number"
-              min={1}
-              step={1}
-              value={wordCountTargetDraft.min}
-              onChange={(event) =>
-                setWordCountTargetDraft((target) => ({
-                  ...target,
-                  min: Number(event.target.value),
-                }))
+          </section>
+        ) : (
+          <>
+            <WritingProgressHeader
+              title={currentNovelName}
+              currentChapterTitle={
+                currentChapterId ? `${currentChapter} · ${currentScene}` : null
               }
-              className="focus-ring h-10 rounded-md border border-border bg-background px-3 text-sm"
-            />
-          </label>
-          <label className="grid gap-2 text-sm font-semibold">
-            默认最大字数
-            <input
-              aria-label="默认最大字数"
-              type="number"
-              min={1}
-              step={1}
-              value={wordCountTargetDraft.max}
-              onChange={(event) =>
-                setWordCountTargetDraft((target) => ({
-                  ...target,
-                  max: Number(event.target.value),
-                }))
+              chapterCount={workbenchChapterCount}
+              totalWords={workbenchTotalWords}
+              workflowStage={workbenchWorkflowStage}
+              latestJob={latestWorkbenchJob}
+              writingMode={writingMode}
+              writingChapterCount={writingChapterCount}
+              isWriting={
+                liveGenerationStatus === "streaming" || Boolean(currentTaskId)
               }
-              className="focus-ring h-10 rounded-md border border-border bg-background px-3 text-sm"
+              isAwaitingConfirmation={
+                currentJobStep?.includes("blocked") ?? false
+              }
+              onWritingModeChange={setWritingMode}
+              onWritingChapterCountChange={setWritingChapterCount}
+              onRequestSerialStart={() => void handleRequestSerialStart()}
+              onCancelWriting={() => void handleCancelSerialWriting()}
+              onResetProject={() => setResetProjectOpen(true)}
+              exportControl={
+                <NovelChapterExportControl
+                  chapters={workbenchChapters}
+                  currentChapterId={currentChapterId}
+                  isExporting={isExportingChapters}
+                  onExport={(chapters) => void handleExportChapters(chapters)}
+                />
+              }
             />
-          </label>
-          <div className="flex items-end">
-            <button
-              type="button"
-              onClick={handleSaveWordCountTarget}
-              className="focus-ring inline-flex h-10 w-full items-center justify-center rounded-md bg-accent px-4 text-sm font-semibold text-accent-foreground transition hover:opacity-95 sm:w-auto"
-            >
-              保存默认字数范围
-            </button>
-          </div>
-        </section>
-      ) : null}
-
-      {!currentNovelId ? (
-        <div className="rounded-md border border-border bg-surface-raised p-4 text-sm font-semibold text-muted-foreground">
-          {t("empty.selectNovel")}
-        </div>
-      ) : null}
-
-      {actionMessage ? (
-        <div className="rounded-md border border-pass/30 bg-pass/10 p-4 text-sm font-semibold text-pass">
-          {actionMessage}
-        </div>
-      ) : null}
-
-      {currentNovelId && pendingInterventionCount > 0 ? (
-        <div className="rounded-md border border-important/30 bg-important/10 p-4 text-sm font-semibold text-important">
-          待审批：{pendingInterventionCount}
-        </div>
-      ) : null}
-
-      {pendingIntervention ? (
-        <div className="workbench-panel rounded-lg p-4">
-          <p className="text-sm font-semibold">需要审批：{pendingIntervention.label}</p>
-          {pendingIntervention.id ? (
-            <p className="mt-1 font-mono text-xs text-muted-foreground">
-              审批记录：{pendingIntervention.id.slice(0, 8)}
-            </p>
-          ) : null}
-          <p className="mt-2 text-sm leading-6 text-muted-foreground">{pendingIntervention.description}</p>
-          {pendingIntervention.point === "character_change" ? (
-            <div className="mt-3 flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() =>
-                  openCharacterChangeDetail({
-                    interventionId: pendingIntervention.id ?? null,
-                    description: pendingIntervention.description,
-                  })
-                }
-                className="focus-ring rounded-md border border-border px-2 py-1 text-xs font-semibold"
+            {actionMessage ? (
+              <div
+                role="status"
+                className="rounded-md border border-pass/30 bg-pass/10 p-3 text-sm font-semibold text-pass"
               >
-                打开人物变更详情页
-              </button>
-            </div>
-          ) : null}
-          {pendingInterventionConflicts.length > 0 ? (
-            <div className="mt-3 rounded-md border border-blocker/30 bg-blocker/10 p-3 text-sm">
-              <p className="font-semibold text-blocker">冲突提示</p>
-              <ul className="mt-1 grid gap-1 text-muted-foreground">
-                {pendingInterventionConflicts.map((conflict) => (
-                  <li key={conflict}>{conflict}</li>
-                ))}
-              </ul>
-              {pendingCharacterChangeDetail.fieldConflicts.length > 0 ? (
-                <div className="mt-3 grid gap-2">
-                  {pendingCharacterChangeDetail.fieldConflicts.map((conflict) => {
-                    const conflictKey = characterFieldConflictKey(conflict);
-                    const fieldResolution = characterFieldConflictResolutions[conflictKey];
-                    return (
-                      <div
-                        key={conflictKey}
-                        className="grid gap-2 rounded-md bg-surface px-3 py-2 text-xs"
-                      >
-                        <div className="grid gap-1 sm:grid-cols-3">
-                          <p className="font-semibold">字段：{conflict.field}</p>
-                          <p className="text-muted-foreground">当前值：{conflict.currentValue}</p>
-                          <p className="text-muted-foreground">
-                            候选值：{conflict.candidateValue}
-                          </p>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            aria-label={`${conflict.field} 保留当前字段值`}
-                            onClick={() =>
-                              setCharacterFieldConflictResolution(
-                                conflictKey,
-                                "keep_existing",
-                              )
-                            }
-                            className="focus-ring rounded-md border border-border bg-surface-raised px-2 py-1 text-xs font-semibold"
-                          >
-                            保留当前字段值
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`${conflict.field} 采用候选字段值`}
-                            onClick={() =>
-                              setCharacterFieldConflictResolution(
-                                conflictKey,
-                                "use_candidate",
-                              )
-                            }
-                            className="focus-ring rounded-md border border-border bg-surface-raised px-2 py-1 text-xs font-semibold"
-                          >
-                            采用候选字段值
-                          </button>
-                          {fieldResolution ? (
-                            <span className="rounded-md bg-muted px-2 py-1 text-xs font-semibold">
-                              {fieldResolution === "keep_existing"
-                                ? "字段已选：保留当前值"
-                                : "字段已选：采用候选值"}
-                            </span>
-                          ) : null}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : null}
-              {pendingInterventionConflictGroups.length > 0 ? (
-                <div className="mt-3 rounded-md bg-surface px-3 py-2">
-                  <p className="text-xs font-semibold text-muted-foreground">冲突分组</p>
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    {pendingInterventionConflictGroups.map((group) => (
-                      <div
-                        key={group.category}
-                        className="rounded-md bg-muted px-2 py-2 text-xs font-semibold text-muted-foreground"
-                      >
-                        <div className="flex items-center gap-1">
-                          <span>{group.category}</span>
-                          <span>{group.conflicts.length}</span>
-                        </div>
-                        <div className="mt-2 flex flex-wrap gap-2">
-                          <button
-                            type="button"
-                            aria-label={`${group.category} 保留人物库状态`}
-                            onClick={() =>
-                              setCharacterConflictResolution(group.category, "keep_existing")
-                            }
-                            className="focus-ring rounded-md border border-border bg-surface px-2 py-1 text-xs font-semibold"
-                          >
-                            保留人物库状态
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`${group.category} 采用候选更新`}
-                            onClick={() =>
-                              setCharacterConflictResolution(group.category, "use_candidate")
-                            }
-                            className="focus-ring rounded-md border border-border bg-surface px-2 py-1 text-xs font-semibold"
-                          >
-                            采用候选更新
-                          </button>
-                          {characterConflictResolutions[group.category] ? (
-                            <span className="rounded-md bg-surface px-2 py-1 text-xs font-semibold">
-                              {characterConflictResolutions[group.category] === "keep_existing"
-                                ? "已选：保留人物库状态"
-                                : "已选：采用候选更新"}
-                            </span>
-                          ) : null}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-          {pendingIntervention.point === "character_change" &&
-          (pendingCharacterChangeDetail.hasTraits || pendingCharacterChangeDetail.hasRelationships) ? (
-            <div className="mt-3 rounded-md border border-border bg-surface-raised p-3 text-sm">
-              <div className="mb-3 rounded-md bg-surface px-3 py-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="font-semibold">人物变更详情</p>
-                </div>
-                <div className="mt-2 flex flex-wrap gap-2 text-xs font-semibold text-muted-foreground">
-                  {pendingCharacterChangeDetail.name ? (
-                    <span className="rounded-md bg-muted px-2 py-1">
-                      目标人物：{pendingCharacterChangeDetail.name}
-                    </span>
-                  ) : null}
-                  <span className="rounded-md bg-muted px-2 py-1">
-                    候选性格 {pendingCharacterChangeDetail.traits.length} 条
-                  </span>
-                  <span className="rounded-md bg-muted px-2 py-1">
-                    候选关系 {pendingCharacterChangeDetail.relationships.length} 条
-                  </span>
-                </div>
-                {pendingCharacterChangeDetail.rawJson ? (
-                  <div className="mt-3">
-                    <button
-                      type="button"
-                      onClick={() => setIsCharacterChangeDetailOpen((open) => !open)}
-                      className="focus-ring rounded-md border border-border px-2 py-1 text-xs font-semibold"
-                    >
-                      {isCharacterChangeDetailOpen ? "收起人物变更详情" : "展开人物变更详情"}
-                    </button>
-                    {isCharacterChangeDetailOpen ? (
-                      <div className="mt-2">
-                        <p className="text-xs font-semibold text-muted-foreground">候选详情 JSON</p>
-                        <pre className="mt-1 max-h-56 overflow-auto rounded-md bg-background p-3 text-xs leading-5 text-muted-foreground">
-                          {pendingCharacterChangeDetail.rawJson}
-                        </pre>
-                      </div>
-                    ) : null}
-                  </div>
-                ) : null}
+                {actionMessage}
               </div>
-              <p className="font-semibold">候选差异对比</p>
-              <div className="mt-2 grid gap-2">
-                {pendingCharacterChangeDetail.traits.length > 0 ? (
-                  <div className="rounded-md bg-surface px-3 py-2">
-                    <p className="text-xs font-semibold text-muted-foreground">性格标签</p>
-                    <div className="mt-2 flex flex-wrap gap-2">
-                      {pendingCharacterChangeDetail.traits.map((trait) => (
-                        <label
-                          key={trait}
-                          className="flex items-center gap-2 rounded-full bg-muted px-2 py-1 text-xs font-semibold text-muted-foreground"
-                        >
-                          <input
-                            type="checkbox"
-                            aria-label={`合并性格标签 ${trait}`}
-                            checked={includeCharacterTraits && selectedCharacterTraits.includes(trait)}
-                            disabled={!includeCharacterTraits}
-                            onChange={(event) => toggleSelectedCharacterTrait(trait, event.target.checked)}
-                            className="h-3 w-3"
-                          />
-                          <span className="sr-only">合并性格标签 </span>
-                          {trait}
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
-                {pendingCharacterChangeDetail.relationships.length > 0 ? (
-                  <div className="rounded-md bg-surface px-3 py-2">
-                    <p className="text-xs font-semibold text-muted-foreground">关系更新</p>
-                    <div className="mt-2 grid gap-2">
-                      {pendingCharacterChangeDetail.relationships.map((relationship) => (
-                        <div
-                          key={`${relationship.target}-${relationship.relation}-${relationship.evidence ?? ""}`}
-                          className="text-sm"
-                        >
-                          <label className="flex items-center gap-2 font-semibold">
-                            <input
-                              type="checkbox"
-                              aria-label={`合并关系更新 ${relationship.target || "未知对象"}`}
-                              checked={
-                                includeCharacterRelationships &&
-                                selectedCharacterRelationshipTargets.includes(relationship.target)
-                              }
-                              disabled={!includeCharacterRelationships}
-                              onChange={(event) =>
-                                toggleSelectedCharacterRelationship(
-                                  relationship.target,
-                                  event.target.checked,
-                                )
-                              }
-                              className="h-4 w-4"
-                            />
-                            <span className="sr-only">合并关系更新 </span>
-                            {relationship.target || "未知对象"}：{relationship.relation || "关系待定"}
-                          </label>
-                          {relationship.evidence ? (
-                            <p className="mt-1 text-xs text-muted-foreground">{relationship.evidence}</p>
-                          ) : null}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
-              </div>
-              <p className="mt-3 font-semibold">字段级合并</p>
-              <div className="mt-2 grid gap-2">
-                {pendingCharacterChangeDetail.hasTraits ? (
-                  <label className="flex items-center gap-2 text-muted-foreground">
-                    <input
-                      type="checkbox"
-                      checked={includeCharacterTraits}
-                      onChange={(event) => setIncludeCharacterTraits(event.target.checked)}
-                      className="h-4 w-4"
-                    />
-                    合并性格标签
-                  </label>
-                ) : null}
-                {pendingCharacterChangeDetail.hasRelationships ? (
-                  <label className="flex items-center gap-2 text-muted-foreground">
-                    <input
-                      type="checkbox"
-                      checked={includeCharacterRelationships}
-                      onChange={(event) =>
-                        setIncludeCharacterRelationships(event.target.checked)
-                      }
-                      className="h-4 w-4"
-                    />
-                    合并关系更新
-                  </label>
-                ) : null}
-              </div>
-            </div>
-          ) : null}
-          <div className="mt-3 flex flex-wrap gap-2">
-            {pendingIntervention.actions.map((action) => (
-              <button
-                key={action}
-                type="button"
-                onClick={() => handleInterventionAction(action)}
-                className="focus-ring rounded-md bg-surface-raised px-3 py-1 text-xs font-semibold transition hover:bg-accent hover:text-accent-foreground"
-              >
-                {action}
-              </button>
-            ))}
-          </div>
-          {isPlanningModifyOpen ? (
-            <div className="mt-4 rounded-md border border-border bg-surface-raised p-3">
-              <p className="text-sm font-semibold">规划调整方案</p>
-              <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                <label htmlFor="planning-chapter-range" className="block text-xs font-semibold">
-                  影响章节范围
-                  <input
-                    id="planning-chapter-range"
-                    value={planningChapterRangeDraft}
-                    onChange={(event) => setPlanningChapterRangeDraft(event.target.value)}
-                    className="focus-ring mt-2 h-10 w-full rounded-md border border-border bg-background px-3 text-sm"
-                  />
-                </label>
-                <label htmlFor="planning-pacing-target" className="block text-xs font-semibold">
-                  节奏目标
-                  <input
-                    id="planning-pacing-target"
-                    value={planningPacingTargetDraft}
-                    onChange={(event) => setPlanningPacingTargetDraft(event.target.value)}
-                    className="focus-ring mt-2 h-10 w-full rounded-md border border-border bg-background px-3 text-sm"
-                  />
-                </label>
-              </div>
-              <label
-                htmlFor="planning-plotline-instruction"
-                className="mt-3 block text-xs font-semibold"
-              >
-                主线处理建议
-              </label>
-              <textarea
-                id="planning-plotline-instruction"
-                value={planningPlotlineInstructionDraft}
-                onChange={(event) => setPlanningPlotlineInstructionDraft(event.target.value)}
-                className="focus-ring mt-2 min-h-20 w-full resize-y rounded-md border border-border bg-background p-3 text-sm leading-6"
-              />
-              <label htmlFor="planning-modify-note" className="mt-3 block text-xs font-semibold">
-                调整说明
-              </label>
-              <textarea
-                id="planning-modify-note"
-                value={planningModifyDraft}
-                onChange={(event) => setPlanningModifyDraft(event.target.value)}
-                className="focus-ring mt-2 min-h-24 w-full resize-y rounded-md border border-border bg-background p-3 text-sm leading-6"
-              />
-              <div className="mt-3 flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={handleSubmitPlanningModify}
-                  className="focus-ring rounded-md bg-accent px-3 py-1 text-xs font-semibold text-accent-foreground"
-                >
-                  提交规划调整
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsPlanningModifyOpen(false);
-                    setPlanningModifyDraft("");
-                    setPlanningChapterRangeDraft("");
-                    setPlanningPacingTargetDraft("");
-                    setPlanningPlotlineInstructionDraft("");
-                  }}
-                  className="focus-ring rounded-md bg-surface px-3 py-1 text-xs font-semibold"
-                >
-                  取消
-                </button>
-              </div>
-            </div>
-          ) : null}
-          {isChapterRevisionOpen ? (
-            <div className="mt-4 rounded-md border border-border bg-surface-raised p-3">
-              <p className="text-sm font-semibold">章节返修方案</p>
-              <label htmlFor="chapter-revision-note" className="mt-3 block text-xs font-semibold">
-                章节返修指令
-              </label>
-              <textarea
-                id="chapter-revision-note"
-                value={chapterRevisionDraft}
-                onChange={(event) => setChapterRevisionDraft(event.target.value)}
-                className="focus-ring mt-2 min-h-24 w-full resize-y rounded-md border border-border bg-background p-3 text-sm leading-6"
-              />
-              <div className="mt-3 flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={handleSubmitChapterRevision}
-                  className="focus-ring rounded-md bg-accent px-3 py-1 text-xs font-semibold text-accent-foreground"
-                >
-                  提交章节返修
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsChapterRevisionOpen(false);
-                    setChapterRevisionDraft("");
-                  }}
-                  className="focus-ring rounded-md bg-surface px-3 py-1 text-xs font-semibold"
-                >
-                  取消
-                </button>
-              </div>
-            </div>
-          ) : null}
-          {isOutlineUpdateOpen ? (
-            <div className="mt-4 rounded-md border border-border bg-surface-raised p-3">
-              <p className="text-sm font-semibold">总纲修正方案</p>
-              {outlineUpdateTargetOptions.length > 0 ? (
-                <label htmlFor="outline-update-target-picker" className="mt-3 block text-xs font-semibold">
-                  选择总纲路径
-                  <select
-                    id="outline-update-target-picker"
-                    value={
-                      outlineUpdateTargetOptions.some((option) => option.value === outlineUpdateTargetDraft)
-                        ? outlineUpdateTargetDraft
-                        : ""
-                    }
-                    onChange={(event) => setOutlineUpdateTargetDraft(event.target.value)}
-                    className="focus-ring mt-2 h-10 w-full rounded-md border border-border bg-background px-3 text-sm"
-                  >
-                    <option value="">手动输入目标路径</option>
-                    {outlineUpdateTargetOptions.map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ) : null}
-              <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                <label htmlFor="outline-update-target" className="block text-xs font-semibold">
-                  目标 Arc / Beat
-                  <input
-                    id="outline-update-target"
-                    value={outlineUpdateTargetDraft}
-                    onChange={(event) => setOutlineUpdateTargetDraft(event.target.value)}
-                    className="focus-ring mt-2 h-10 w-full rounded-md border border-border bg-background px-3 text-sm"
-                  />
-                </label>
-                <label htmlFor="outline-update-strategy" className="block text-xs font-semibold">
-                  处理方式
-                  <input
-                    id="outline-update-strategy"
-                    value={outlineUpdateStrategyDraft}
-                    onChange={(event) => setOutlineUpdateStrategyDraft(event.target.value)}
-                    className="focus-ring mt-2 h-10 w-full rounded-md border border-border bg-background px-3 text-sm"
-                  />
-                </label>
-              </div>
-              <label
-                htmlFor="outline-update-dependency"
-                className="mt-3 block text-xs font-semibold"
-              >
-                依赖影响
-              </label>
-              <textarea
-                id="outline-update-dependency"
-                value={outlineUpdateDependencyDraft}
-                onChange={(event) => setOutlineUpdateDependencyDraft(event.target.value)}
-                className="focus-ring mt-2 min-h-20 w-full resize-y rounded-md border border-border bg-background p-3 text-sm leading-6"
-              />
-              <label htmlFor="outline-update-note" className="mt-3 block text-xs font-semibold">
-                总纲修正说明
-              </label>
-              <textarea
-                id="outline-update-note"
-                value={outlineUpdateDraft}
-                onChange={(event) => setOutlineUpdateDraft(event.target.value)}
-                className="focus-ring mt-2 min-h-24 w-full resize-y rounded-md border border-border bg-background p-3 text-sm leading-6"
-              />
-              <div className="mt-3 flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={handleSubmitOutlineUpdate}
-                  className="focus-ring rounded-md bg-accent px-3 py-1 text-xs font-semibold text-accent-foreground"
-                >
-                  提交总纲修正
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsOutlineUpdateOpen(false);
-                    setOutlineUpdateDraft("");
-                    setOutlineUpdateTargetDraft("");
-                    setOutlineUpdateStrategyDraft("");
-                    setOutlineUpdateDependencyDraft("");
-                  }}
-                  className="focus-ring rounded-md bg-surface px-3 py-1 text-xs font-semibold"
-                >
-                  取消
-                </button>
-              </div>
-            </div>
-          ) : null}
-          {isFalsePositiveOpen ? (
-            <div className="mt-4 rounded-md border border-border bg-surface-raised p-3">
-              <p className="text-sm font-semibold">误报覆盖理由</p>
-              <label htmlFor="false-positive-note" className="mt-3 block text-xs font-semibold">
-                误报说明
-              </label>
-              <textarea
-                id="false-positive-note"
-                value={falsePositiveDraft}
-                onChange={(event) => setFalsePositiveDraft(event.target.value)}
-                className="focus-ring mt-2 min-h-24 w-full resize-y rounded-md border border-border bg-background p-3 text-sm leading-6"
-              />
-              <div className="mt-3 flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={handleSubmitFalsePositive}
-                  className="focus-ring rounded-md bg-accent px-3 py-1 text-xs font-semibold text-accent-foreground"
-                >
-                  提交误报覆盖
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsFalsePositiveOpen(false);
-                    setFalsePositiveDraft("");
-                  }}
-                  className="focus-ring rounded-md bg-surface px-3 py-1 text-xs font-semibold"
-                >
-                  取消
-                </button>
-              </div>
-            </div>
-          ) : null}
-          {isOutlineRollbackOpen ? (
-            <div className="mt-4 rounded-md border border-border bg-surface-raised p-3">
-              <p className="text-sm font-semibold">总纲回滚快照</p>
-              <label htmlFor="outline-rollback-snapshot" className="mt-3 block text-xs font-semibold">
-                快照 ID
-              </label>
-              <input
-                id="outline-rollback-snapshot"
-                value={outlineRollbackSnapshotId}
-                onChange={(event) => setOutlineRollbackSnapshotId(event.target.value)}
-                className="focus-ring mt-2 w-full rounded-md border border-border bg-background p-3 text-sm"
-              />
-              <div className="mt-3 flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={handleSubmitOutlineRollback}
-                  className="focus-ring rounded-md bg-accent px-3 py-1 text-xs font-semibold text-accent-foreground"
-                >
-                  恢复总纲快照
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsOutlineRollbackOpen(false);
-                    setOutlineRollbackSnapshotId("");
-                  }}
-                  className="focus-ring rounded-md bg-surface px-3 py-1 text-xs font-semibold"
-                >
-                  取消
-                </button>
-              </div>
-            </div>
-          ) : null}
-          {isBranchSwitchOpen ? (
-            <div className="mt-4 rounded-md border border-border bg-surface-raised p-3">
-              <p className="text-sm font-semibold">叙事分支切换</p>
-              <label htmlFor="branch-switch-id" className="mt-3 block text-xs font-semibold">
-                分支 ID
-              </label>
-              <input
-                id="branch-switch-id"
-                value={branchSwitchBranchId}
-                onChange={(event) => setBranchSwitchBranchId(event.target.value)}
-                className="focus-ring mt-2 w-full rounded-md border border-border bg-background p-3 text-sm"
-              />
-              <div className="mt-3 flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={handleSubmitBranchSwitch}
-                  className="focus-ring rounded-md bg-accent px-3 py-1 text-xs font-semibold text-accent-foreground"
-                >
-                  切换叙事分支
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsBranchSwitchOpen(false);
-                    setBranchSwitchBranchId("");
-                  }}
-                  className="focus-ring rounded-md bg-surface px-3 py-1 text-xs font-semibold"
-                >
-                  取消
-                </button>
-              </div>
-            </div>
-          ) : null}
-          {isInterventionModifyOpen ? (
-            <div className="mt-4 rounded-md border border-border bg-surface-raised p-3">
-              <label htmlFor="intervention-modify-note" className="text-xs font-semibold">
-                修改意见
-              </label>
-              <textarea
-                id="intervention-modify-note"
-                value={interventionModifyDraft}
-                onChange={(event) => setInterventionModifyDraft(event.target.value)}
-                className="focus-ring mt-2 min-h-24 w-full resize-y rounded-md border border-border bg-background p-3 text-sm leading-6"
-              />
-              <div className="mt-3 flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() =>
-                    void handleResolveIntervention("modify", interventionModifyDraft)
-                  }
-                  className="focus-ring rounded-md bg-accent px-3 py-1 text-xs font-semibold text-accent-foreground"
-                >
-                  提交修改意见
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsInterventionModifyOpen(false);
-                    setInterventionModifyDraft("");
-                  }}
-                  className="focus-ring rounded-md bg-surface px-3 py-1 text-xs font-semibold"
-                >
-                  取消
-                </button>
-              </div>
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-
-      {nextChapterPlan.length > 0 ? (
-        <div className="workbench-panel rounded-lg p-4">
-          <p className="text-sm font-semibold">下一章阶段</p>
-          <div className="mt-3 flex flex-wrap gap-2">
-            {nextChapterPlan.map((stage) => (
-              <span key={stage} className="rounded-md bg-surface-raised px-3 py-1 text-xs font-semibold">
-                {stage}
-              </span>
-            ))}
-          </div>
-        </div>
-      ) : null}
-
-      {submitError ? (
-        <div
-          role="alert"
-          className="rounded-md border border-blocker/30 bg-blocker/10 p-4 text-sm font-semibold text-blocker"
-        >
-          <p>{submitError}</p>
-          {submitRecoveryHint ? <p className="mt-3">{submitRecoveryHint}</p> : null}
-        </div>
-      ) : null}
-
-      {draftConflict ? (
-        <div
-          role="alert"
-          className="rounded-md border border-blocker/30 bg-blocker/10 p-4 text-sm font-semibold text-blocker"
-        >
-          <p>{t(draftConflict.key)}</p>
-          {draftRecoveryMessage ? <p className="mt-3">{draftRecoveryMessage}</p> : null}
-        </div>
-      ) : null}
-
-      {currentNovelId ? (
-      <SeriesWorkbench
-        novelTitle={currentNovelName}
-        chapterTitle={`${currentChapter} ${currentScene}`}
-        chapterId={currentChapterId}
-        manuscriptText={liveGeneratedText || chapterPreviewText || draft}
-        annotations={visibleAnnotations}
-        messages={agentMessages}
-        agents={
-          agentStatuses.length > 0
-            ? agentStatuses
-            : [
-                { kind: "Director", status: "idle" },
-                {
-                  kind: "Writer",
-                  status: liveGenerationStatus === "streaming" ? "working" : "idle",
-                },
-                { kind: "Auditor", status: "waiting" },
-                { kind: "Continuity", status: "waiting" },
-              ]
-        }
-        wordCountTarget={chapterWordCountTarget}
-        outlineNodes={workbenchOutlineNodes}
-        hooks={workbenchHooks}
-        characters={workbenchCharacters}
-        relatedWorldRules={relatedWorldRules}
-        interruption={liveGenerationInterruption}
-        isManuscriptLoading={
-          currentNovelId !== null && !liveGeneratedText && chapterPreviewText === null && !draft
-        }
-        isManuscriptStreaming={liveGenerationStatus === "streaming"}
-        revisionDiffHunks={revisionDiffHunks}
-        quickReplies={directorQuickReplies}
-        onOpenSettings={openWordCountSettings}
-        onSendMessage={handleSendAgentMessage}
-        onAcceptRevisionHunk={(hunkId, afterOverride) =>
-          void handleRevisionHunk(hunkId, "accept", afterOverride)
-        }
-        onRevertRevisionHunk={(hunkId) => void handleRevisionHunk(hunkId, "revert")}
-      />
-      ) : null}
-
-      {currentNovelId ? (
-      <section className="workbench-panel rounded-[18px] p-4 sm:p-5" aria-labelledby="recovery-controls-title">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <p className="text-xs font-medium text-muted-foreground">
-              {t("editor.recoveryControls")}
-            </p>
-            <h2 id="recovery-controls-title" className="mt-1 text-lg font-semibold">
-              {t("editor.jobDraftRecovery")}
-            </h2>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={handleCancelJob}
-              className="focus-ring inline-flex h-9 items-center justify-center gap-2 rounded-full border border-border px-3 text-xs font-semibold"
-            >
-              <XCircle aria-hidden="true" className="h-4 w-4" />
-              {t("editor.cancelJob")}
-            </button>
-            <button
-              type="button"
-              onClick={handleRetryJob}
-              className="focus-ring inline-flex h-9 items-center justify-center gap-2 rounded-full border border-border px-3 text-xs font-semibold"
-            >
-              <RotateCcw aria-hidden="true" className="h-4 w-4" />
-              {t("editor.retryJob")}
-            </button>
-            <button
-              type="button"
-              onClick={handleReloadScene}
-              disabled={!currentNovelId}
-              className="focus-ring inline-flex h-9 items-center justify-center gap-2 rounded-full border border-border px-3 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <RotateCcw aria-hidden="true" className="h-4 w-4" />
-              {t("editor.reloadScene")}
-            </button>
-            <button
-              type="button"
-              onClick={handleKeepLocalCopy}
-              className="focus-ring inline-flex h-9 items-center justify-center rounded-full border border-border px-3 text-xs font-semibold"
-            >
-              {t("editor.keepLocalCopy")}
-            </button>
-          </div>
-        </div>
-        {jobRecoveryMessage ? (
-          <p className="mt-3 text-sm font-semibold text-risk">{jobRecoveryMessage}</p>
-        ) : null}
-      </section>
-      ) : null}
-
-      {currentNovelId ? (
-      <section className="grid gap-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(320px,0.75fr)]">
-        <div className="workbench-panel rounded-lg p-5 sm:p-6">
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <p className="text-sm font-medium text-muted-foreground">{currentChapter}</p>
-              <h2 className="mt-2 text-xl font-semibold">{currentScene}</h2>
-            </div>
-            <span className="rounded-full border border-border bg-surface-raised px-3 py-1 text-xs font-semibold text-muted-foreground">
-              {formatSaveState(language, saveState)}
-            </span>
-          </div>
-          <label htmlFor="scene-draft" className="mt-5 block text-sm font-semibold">
-            {t("editor.sceneDraft")}
-          </label>
-          <textarea
-            id="scene-draft"
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            className="focus-ring mt-3 min-h-80 w-full resize-y rounded-md border border-border bg-background p-4 text-base leading-7 text-foreground"
-          />
-          <div className="mt-5 rounded-md border border-border bg-surface-raised p-4">
-            <div className="flex items-center justify-between gap-3">
-              <h3 className="text-sm font-semibold">{t("editor.livePreview")}</h3>
-              <span className="text-xs font-semibold text-muted-foreground">
-                {liveGenerationStatus}
-              </span>
-            </div>
-            <div className="mt-3 max-h-72 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-background p-3 text-sm leading-6">
-              {liveGeneratedText || t("editor.livePreviewEmpty")}
-            </div>
-            {liveGenerationError ? (
-              <p className="mt-3 text-sm font-semibold text-blocker">{liveGenerationError}</p>
             ) : null}
-          </div>
-        </div>
-
-        <div className="flex flex-col gap-4">
-          <ChapterPromisePanel />
-          <div className="workbench-panel rounded-lg p-5">
-            <h2 className="text-lg font-semibold">{t("editor.sceneList")}</h2>
-            <div className="mt-4 grid gap-2">
-              {editorScenes.map((scene) => (
-                <button
-                  key={scene.id}
-                  type="button"
-                  onClick={() => setCurrentScene(scene.id)}
-                  className="focus-ring min-h-11 rounded-md border border-border bg-surface-raised px-3 text-left text-sm font-semibold transition hover:border-accent"
-                >
-                  {t(scene.titleKey)}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
+            {submitError ? (
+              <div
+                role="alert"
+                className="rounded-md border border-blocker/30 bg-blocker/10 p-3 text-sm font-semibold text-blocker"
+              >
+                <p>{submitError}</p>
+              </div>
+            ) : null}
+            {pendingInterventionCount > 0 ? (
+              <div
+                role="status"
+                className="rounded-md border border-important/30 bg-important/10 p-3 text-sm font-semibold text-important"
+              >
+                待审批：{pendingInterventionCount}
+              </div>
+            ) : null}
+            <SeriesWorkbench
+              novelTitle={currentNovelName}
+              chapterTitle={
+                currentChapterId
+                  ? `${currentChapter} ${currentScene}`
+                  : "未命名章节"
+              }
+              chapterId={currentChapterId}
+              manuscriptText={
+                currentChapterId
+                  ? liveGeneratedText || chapterPreviewText || draft
+                  : ""
+              }
+              annotations={visibleAnnotations}
+              messages={agentMessages}
+              agents={
+                agentStatuses.length > 0
+                  ? agentStatuses
+                  : [
+                      { kind: "Director", status: "idle" },
+                      {
+                        kind: "Writer",
+                        status:
+                          liveGenerationStatus === "streaming"
+                            ? "working"
+                            : "idle",
+                      },
+                      { kind: "Auditor", status: "waiting" },
+                      { kind: "Continuity", status: "waiting" },
+                    ]
+              }
+              wordCountTarget={chapterWordCountTarget}
+              chapters={workbenchChapters}
+              onSelectChapter={(chapterId) => {
+                const selected = workbenchChapters.find(
+                  (item) => item.id === chapterId,
+                );
+                setCurrentChapterId(chapterId);
+                setChapterPreviewText(selected?.content ?? "");
+              }}
+              onUpdateWordCountTarget={async (chapterId, target) => {
+                setChapterWordCountOverride(target);
+                if (currentNovelId) {
+                  await updateNovelChapter(currentNovelId, chapterId, {
+                    length_target_min: target.min,
+                    length_target_max: target.max,
+                  });
+                }
+              }}
+              outlineNodes={workbenchOutlineNodes}
+              hooks={workbenchHooks}
+              characters={workbenchCharacters}
+              relatedWorldRules={relatedWorldRules}
+              dossier={workbenchDossier}
+              context={workbenchContext}
+              interruption={liveGenerationInterruption}
+              isManuscriptLoading={
+                currentChapterId !== null &&
+                !liveGeneratedText &&
+                chapterPreviewText === null &&
+                !draft
+              }
+              isManuscriptStreaming={liveGenerationStatus === "streaming"}
+              revisionDiffHunks={revisionDiffHunks}
+              decisionCards={workbenchDecisionCards}
+              decisionMode={
+                typeof workbenchContext.decision_mode === "string"
+                  ? workbenchContext.decision_mode
+                  : null
+              }
+              decisionPending={decisionPendingActionId !== null}
+              pendingDecisionActionId={decisionPendingActionId}
+              workflowStage={workbenchWorkflowStage}
+              chapterPlanStatus={
+                typeof workbenchContext.chapter_plan_status === "string"
+                  ? workbenchContext.chapter_plan_status
+                  : null
+              }
+              revisionPendingCount={
+                revisionDiffHunks.filter((hunk) => !hunk.action).length
+              }
+              activeAgent={
+                agentStatuses.find((agent) => agent.status === "working")
+                  ?.kind ?? null
+              }
+              activeOperation={liveGenerationOperation}
+              jobStatus={
+                latestWorkbenchJob?.status ??
+                (currentTaskId
+                  ? (currentJobStep?.split(":")[
+                      currentJobStep.split(":").length - 1
+                    ] ?? null)
+                  : null)
+              }
+              onDecisionAction={(cardId, actionId, action) =>
+                void handleDecisionAction(cardId, actionId, action)
+              }
+              startChoice={startChoice}
+              setupChoice={setupChoice}
+              setupChoiceSelected={setupChoice !== null}
+              onStartChoiceSelect={handleStartChoiceSelect}
+              onSetupChoiceSelect={handleSetupChoiceSelect}
+              onActiveTabChange={(tab) => {
+                if (tab === "writing") {
+                  setAgentMessages((messages) =>
+                    messages.filter(
+                      (message) =>
+                        message.id !== "director-initial" &&
+                        !isReadinessMessage(message),
+                    ),
+                  );
+                }
+              }}
+              onSendMessage={handleSendAgentMessage}
+              onAcceptRevisionHunk={(hunkId, afterOverride) =>
+                void handleRevisionHunk(hunkId, "accept", afterOverride)
+              }
+              onRevertRevisionHunk={(hunkId) =>
+                void handleRevisionHunk(hunkId, "revert")
+              }
+            />
+          </>
+        )}
       </section>
+      {resetProjectOpen ? (
+        <div
+          className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="reset-project-title"
+        >
+          <section className="w-full max-w-md rounded-[16px] border border-white/[0.1] bg-[#071013] p-5 shadow-[0_28px_100px_rgba(0,0,0,0.48)]">
+            <h2
+              id="reset-project-title"
+              className="text-base font-semibold text-foreground"
+            >
+              清空并重新开始
+            </h2>
+            <p className="mt-2 text-sm leading-6 text-muted-foreground">
+              将清空当前项目的档案、章节、修订和任务，但保留项目本身。此操作不可撤销。
+            </p>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={resetProjectPending}
+                onClick={() => setResetProjectOpen(false)}
+                className="h-9 rounded-full border border-white/[0.1] px-4 text-xs font-semibold text-muted-foreground"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={resetProjectPending}
+                onClick={() => void handleResetProject()}
+                className="h-9 rounded-full bg-[#c45645] px-4 text-xs font-semibold text-white"
+              >
+                {resetProjectPending ? "清理中..." : "确认清空"}
+              </button>
+            </div>
+          </section>
+        </div>
       ) : null}
-
-      {currentNovelId ? (
-        <SceneBoard
-          scenes={editorScenes.map(({ id, titleKey, status, summaryKey }) => ({
-            id,
-            titleKey,
-            status,
-            summaryKey,
-          }))}
-          selectedScene={currentSceneId}
-          onSelectScene={setCurrentScene}
-        />
-      ) : null}
-    </div>
+    </>
   );
 }
 
-function recoveryHintKeyForSubmitError(message: string): TranslationKey {
-  const normalized = message.toLowerCase();
-
-  if (normalized.includes("timeout") || normalized.includes("timed out")) {
-    return "editor.providerTimedOutHint";
-  }
-
-  if (
-    normalized.includes("non-json") ||
-    normalized.includes("non json") ||
-    normalized.includes("malformed") ||
-    normalized.includes("json")
-  ) {
-    return "editor.nonJsonHint";
-  }
-
-  return "editor.submitRecoveryHint";
+function readinessImpactText(readiness: Parameters<typeof getCreationReadinessImpactMessages>[0]) {
+  const impacts = getCreationReadinessImpactMessages(readiness);
+  return impacts.length > 0
+    ? `${impacts.join("；")}。`
+    : "核心创作能力仍可使用，具体影响以上方检查结果为准。";
 }

@@ -82,7 +82,7 @@ pub async fn list_novels(pool: &SqlitePool) -> Result<Vec<NovelSummary>> {
         r#"
         SELECT novel_id, title, genre, status
         FROM novels
-        ORDER BY updated_at DESC
+        ORDER BY updated_at DESC, rowid DESC
         "#,
     )
     .fetch_all(pool)

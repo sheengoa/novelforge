@@ -1,13 +1,24 @@
 :root {
-  color-scheme: dark;
-  --background: 190 42% 2%;
-  --foreground: 195 24% 93%;
+  color-scheme: normal;
+  --sg-bg: #020608;
+  --sg-bg-2: #050c10;
+  --sg-bg-3: #081116;
+  --sg-panel: rgba(232, 239, 243, 0.035);
+  --sg-panel-2: rgba(232, 239, 243, 0.055);
+  --sg-line: rgba(232, 239, 243, 0.08);
+  --sg-line-strong: rgba(232, 239, 243, 0.16);
+  --sg-text: #f1f5f6;
+  --sg-muted: #9aa7ad;
+  --sg-faint: #56646a;
+  --sg-accent: #dce8ed;
+  --background: 192 45% 2.16%;
+  --foreground: 197 26% 94.7%;
   --surface: 190 31% 4%;
   --surface-raised: 190 23% 7%;
   --border: 190 16% 15%;
   --muted: 190 17% 10%;
-  --muted-foreground: 194 10% 58%;
-  --accent: 198 30% 90%;
+  --muted-foreground: 198.75 7.34% 42.745%;
+  --accent: 196 27% 89.2%;
   --accent-foreground: 190 42% 4%;
   --risk: 43 78% 55%;
   --risk-foreground: 43 78% 68%;
@@ -17,15 +28,15 @@
 }
 
 [data-theme="dark"] {
-  color-scheme: dark;
-  --background: 190 42% 2%;
-  --foreground: 195 24% 93%;
+  color-scheme: normal;
+  --background: 192 45% 2.16%;
+  --foreground: 197 26% 94.7%;
   --surface: 190 31% 4%;
   --surface-raised: 190 23% 7%;
   --border: 190 16% 15%;
   --muted: 190 17% 10%;
-  --muted-foreground: 194 10% 58%;
-  --accent: 198 30% 90%;
+  --muted-foreground: 198.75 7.34% 42.745%;
+  --accent: 196 27% 89.2%;
   --accent-foreground: 190 42% 4%;
   --risk: 43 78% 55%;
   --risk-foreground: 43 78% 68%;

@@ -47,11 +47,10 @@ describe("AgentChatPanel", () => {
     expect(screen.getByText("Director")).toBeTruthy();
     expect(screen.getByText("12:00")).toBeTruthy();
     expect(screen.getByText("我会先锁定本章意图。")).toBeTruthy();
-    expect(screen.getByText("引用段落")).toBeTruthy();
     expect(screen.getByText("修道之路，从来不是你争我夺。")).toBeTruthy();
   });
 
-  it("renders message bubbles with a bottom slide-in animation", () => {
+  it("renders message bubbles in service order", () => {
     render(
       <AgentChatPanel
         messages={messages}
@@ -62,12 +61,13 @@ describe("AgentChatPanel", () => {
       />,
     );
 
-    expect(screen.getByTestId("agent-message-msg-director").className).toContain(
-      "animate-[message-slide-in_180ms_ease-out]",
-    );
+    expect(screen.getAllByRole("article").map((node) => node.textContent)).toEqual([
+      expect.stringContaining("我会先锁定本章意图。"),
+      expect.stringContaining("把这段改得更燃一些"),
+    ]);
   });
 
-  it("renders chat messages in timestamp order", () => {
+  it("renders chat messages in service event order even when display timestamps differ", () => {
     render(
       <AgentChatPanel
         messages={[
@@ -91,10 +91,10 @@ describe("AgentChatPanel", () => {
       />,
     );
 
-    const renderedMessages = screen.getAllByTestId(/^agent-message-/);
+    const renderedMessages = screen.getAllByRole("article");
     expect(renderedMessages.map((message) => message.textContent)).toEqual([
-      expect.stringContaining("先到消息"),
       expect.stringContaining("后到消息"),
+      expect.stringContaining("先到消息"),
     ]);
   });
 
@@ -109,10 +109,10 @@ describe("AgentChatPanel", () => {
       />,
     );
 
-    expect(container.firstElementChild?.classList.contains("font-sans")).toBe(true);
+    expect(container.firstElementChild?.classList.contains("font-sans")).toBe(false);
   });
 
-  it("sends text with the pending quote and clears input", () => {
+  it("disables text input while agents are thinking", () => {
     const onSendMessage = vi.fn();
 
     render(
@@ -131,22 +131,9 @@ describe("AgentChatPanel", () => {
     );
 
     expect(screen.getByText("思考中")).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("群聊输入"), {
-      target: { value: "改成更强的压迫感" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "发送" }));
-
-    expect(onSendMessage).toHaveBeenCalledWith({
-      text: "改成更强的压迫感",
-      quote: {
-        text: "夜色如墨，林越盘膝坐于山巅。",
-        chapter_id: "chapter-1",
-        start_char: 0,
-        end_char: 14,
-      },
-      command: null,
-    });
-    expect(screen.getByLabelText("群聊输入")).toHaveProperty("value", "");
+    expect(screen.getByRole("textbox")).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "发送" })).toHaveProperty("disabled", true);
+    expect(onSendMessage).not.toHaveBeenCalled();
   });
 
   it("parses slash commands before sending messages", () => {
@@ -162,7 +149,7 @@ describe("AgentChatPanel", () => {
       />,
     );
 
-    fireEvent.change(screen.getByLabelText("群聊输入"), {
+    fireEvent.change(screen.getByRole("textbox"), {
       target: { value: "/revise 把这段改得更克制" },
     });
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
@@ -196,7 +183,7 @@ describe("AgentChatPanel", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "展开下一章大纲" }));
 
-    expect(screen.getByLabelText("群聊输入")).toHaveProperty(
+    expect(screen.getByRole("textbox")).toHaveProperty(
       "value",
       "/outline 展开下一章场景大纲",
     );
@@ -272,16 +259,14 @@ describe("AgentChatPanel", () => {
       />,
     );
 
-    expect(screen.getByText("返修 Diff")).toBeTruthy();
-    expect(
-      screen.getByText((_, element) => element?.textContent === "+ 林越已经没有退路。"),
-    ).toBeTruthy();
+    expect(screen.getByText("修订审查")).toBeTruthy();
+    expect(screen.getByText("Before")).toBeTruthy();
+    expect(screen.getByText("After")).toBeTruthy();
+    expect(screen.getByText("林越还有退路。")).toBeTruthy();
+    expect(screen.getByText("林越已经没有退路。")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "确认此段" }));
-    fireEvent.click(screen.getByRole("button", { name: "回退此段" }));
-
+    fireEvent.click(screen.getByRole("button", { name: "应用到正文" }));
     expect(onAcceptRevisionHunk).toHaveBeenCalledWith("hunk-chat-1");
-    expect(onRevertRevisionHunk).toHaveBeenCalledWith("hunk-chat-1");
   });
 
   it("shows message skeletons while chat history is loading", () => {
@@ -312,8 +297,9 @@ describe("AgentChatPanel", () => {
       />,
     );
 
-    expect(screen.getByText("欢迎进入 Agent 群聊")).toBeTruthy();
-    expect(screen.getByText("可以直接描述本章意图，或用 /outline 展开大纲、/revise 发起返修。")).toBeTruthy();
+    expect(screen.queryByText("欢迎进入 Agent 群聊")).toBeNull();
+    expect(screen.queryByText("可以直接描述本章意图，或用 /outline 展开大纲、/revise 发起返修。")).toBeNull();
+    expect(screen.getByRole("textbox")).toBeTruthy();
     expect(screen.queryByTestId("message-skeleton-bubble")).toBeNull();
   });
 });

@@ -291,6 +291,49 @@ pub async fn load_job(pool: &SqlitePool, queue_job_id: &str) -> Result<Option<Qu
     .transpose()
 }
 
+/// Loads every queued job for a novel in creation order. The legacy workbench
+/// exposes the full activity list, while the modern snapshot intentionally
+/// keeps only the current job for the compact editor header.
+pub async fn list_jobs_for_novel(pool: &SqlitePool, novel_id: NovelId) -> Result<Vec<QueueJob>> {
+    let rows = sqlx::query_as::<_, (String, Option<String>, String, String, String, i64, String)>(
+        r#"
+        SELECT queue_job_id, novel_id, job_kind, status, progress_step, progress_percent, payload_json
+        FROM job_queue
+        WHERE novel_id = ?
+        ORDER BY created_at ASC, queue_job_id ASC
+        "#,
+    )
+    .bind(novel_id.0.to_string())
+    .fetch_all(pool)
+    .await?;
+
+    rows.into_iter()
+        .map(
+            |(
+                queue_job_id,
+                novel_id,
+                job_kind,
+                status,
+                progress_step,
+                progress_percent,
+                payload_json,
+            )| {
+                Ok(QueueJob {
+                    queue_job_id,
+                    novel_id: novel_id
+                        .map(|value| value.parse().map(NovelId))
+                        .transpose()?,
+                    job_kind,
+                    status,
+                    progress_step,
+                    progress_percent: progress_percent as u8,
+                    payload_json: serde_json::from_str(&payload_json)?,
+                })
+            },
+        )
+        .collect()
+}
+
 pub async fn record_attempt(
     pool: &SqlitePool,
     queue_job_id: &str,

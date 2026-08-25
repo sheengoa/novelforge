@@ -4,26 +4,135 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Match the frozen Tailwind v4 outline-none utility used by Sheengo. */
+.outline-none {
+  outline: none;
+  outline-offset: 0;
+}
+
+*,
+::before,
+::after {
+  --tw-border-style: solid;
+}
+
+.border {
+  border-style: var(--tw-border-style);
+}
+
+.border-dashed {
+  --tw-border-style: dashed;
+  border-style: dashed;
+}
+
+.transition {
+  --novel-transition-property:
+    color,
+    background-color,
+    border-color,
+    outline-color,
+    text-decoration-color,
+    fill,
+    stroke,
+    --tw-gradient-from,
+    --tw-gradient-via,
+    --tw-gradient-to,
+    opacity,
+    box-shadow,
+    transform,
+    translate,
+    scale,
+    rotate,
+    filter,
+    -webkit-backdrop-filter,
+    backdrop-filter,
+    display,
+    content-visibility,
+    overlay,
+    pointer-events;
+  transition-property: var(--novel-transition-property);
+}
+
+/* Match Tailwind v4's individual transform properties used by the frozen opening flow. */
+.-translate-y-1 {
+  --tw-translate-y: -0.25rem;
+  translate: var(--tw-translate-x, 0) var(--tw-translate-y);
+  transform: none;
+}
+
+.translate-y-0 {
+  --tw-translate-y: 0px;
+  translate: var(--tw-translate-x, 0) var(--tw-translate-y);
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    scroll-behavior: auto !important;
+    transition-duration: 1ms !important;
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
+
+section[class*="shadow-[0_32px_110px_rgba(0,0,0,0.28)"] {
+  box-shadow:
+    0 0 #0000,
+    0 0 #0000,
+    0 0 #0000,
+    0 0 #0000,
+    0 32px 110px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
 @layer base {
-  * {
-    box-sizing: border-box;
+* {
+  box-sizing: border-box;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.08) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.08);
+  border-radius: 2px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.15);
+}
+
+  /* Tailwind v4's preflight uses currentColor for the implicit border color. */
+  *,
+  ::before,
+  ::after {
+    border-color: currentColor;
   }
 
   html {
-    min-width: 320px;
-    background: hsl(var(--background));
-    font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background: #020304;
     letter-spacing: 0;
   }
 
   body {
-    min-width: 320px;
     min-height: 100dvh;
     margin: 0;
     overflow-x: hidden;
-    background: hsl(var(--background));
+    background:
+      radial-gradient(circle at 50% -12%, rgba(217, 232, 237, 0.12), transparent 32%),
+      radial-gradient(circle at 68% 46%, rgba(145, 168, 178, 0.055), transparent 28%),
+      linear-gradient(180deg, #050707 0%, #020303 52%, #010202 100%);
     color: hsl(var(--foreground));
-    text-rendering: optimizeLegibility;
+    text-rendering: geometricPrecision;
     -webkit-font-smoothing: antialiased;
   }
 
@@ -59,6 +168,47 @@
       0 24px 72px hsl(var(--shadow) / 0.2);
   }
 
+  .btn-primary {
+    position: relative;
+    overflow: hidden;
+    min-height: 42px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 9px;
+    border: 1px solid rgba(255, 255, 255, 0.72);
+    border-radius: 999px;
+    padding: 0 18px;
+    background: var(--sg-accent);
+    color: var(--sg-bg);
+    font-size: 12px;
+    font-weight: 760;
+    transition: transform 180ms ease, box-shadow 180ms ease, background 180ms ease;
+  }
+
+  .btn-primary::after {
+    position: absolute;
+    inset: 0;
+    content: "";
+    opacity: 0;
+    background: linear-gradient(rgba(255, 255, 255, 0.35), rgba(255, 255, 255, 0));
+    transition: opacity 220ms ease;
+  }
+
+  .btn-primary:hover::after {
+    opacity: 1;
+  }
+
+  .btn-primary:hover:not(:disabled) {
+    background: #ffffff;
+    box-shadow: 0 18px 44px rgba(220, 232, 237, 0.12);
+    transform: translateY(-1px);
+  }
+
+  .btn-primary:not(:disabled) {
+    box-shadow: 0 18px 44px rgba(255, 255, 255, 0.08);
+  }
+
   .focus-ring {
     @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-background;
   }
@@ -66,10 +216,299 @@
   .nav-label::after {
     content: attr(data-label);
   }
+
+  .sg-page {
+    position: relative;
+    min-height: 100dvh;
+    isolation: isolate;
+    background:
+      radial-gradient(circle at 50% 12%, rgba(222, 237, 242, 0.075), transparent 31%),
+      radial-gradient(circle at 72% 42%, rgba(134, 183, 198, 0.032), transparent 28%),
+      radial-gradient(circle at 18% 72%, rgba(211, 194, 143, 0.025), transparent 24%),
+      linear-gradient(180deg, #04090c 0%, #020608 42%, #010304 100%);
+    color: #f1f5f6;
+  }
+
+  .sg-page::before {
+    position: fixed;
+    inset: 0;
+    z-index: -3;
+    pointer-events: none;
+    content: "";
+    background-image:
+      linear-gradient(rgba(255, 255, 255, 0.012) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 255, 255, 0.01) 1px, transparent 1px);
+    background-size: 86px 86px;
+    mask-image: radial-gradient(circle at 50% 12%, black, transparent 62%);
+  }
+
+  .sg-page::after {
+    position: fixed;
+    inset: 0;
+    z-index: -2;
+    pointer-events: none;
+    content: "";
+    background:
+      linear-gradient(90deg, rgba(0, 2, 3, 0.96), transparent 21%, transparent 79%, rgba(0, 2, 3, 0.96)),
+      radial-gradient(ellipse at 50% 36%, rgba(232, 239, 243, 0.024), transparent 48%);
+  }
+
+  .sg-label {
+    color: #56646a;
+    font-size: 11px;
+    line-height: 1.5;
+    letter-spacing: 0.02em;
+  }
+
+  .sg-button-quiet {
+    min-height: 42px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 9px;
+    border: 1px solid rgba(232, 239, 243, 0.08);
+    border-radius: 999px;
+    padding: 0 18px;
+    color: #f1f5f6;
+    background: rgba(255, 255, 255, 0.018);
+    font-size: 12px;
+    font-weight: 720;
+    transition: transform 180ms ease, border-color 180ms ease, background 180ms ease;
+  }
+
+  .sg-pill {
+    display: inline-flex;
+    align-items: center;
+    min-height: 24px;
+    border: 1px solid rgba(232, 239, 243, 0.08);
+    border-radius: 999px;
+    padding: 0 9px;
+    color: #9aa7ad;
+    background: rgba(255, 255, 255, 0.018);
+    font-size: 11px;
+  }
+
+  .sg-progress {
+    height: 3px;
+    overflow: visible;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+  }
+
+  .sg-progress > span {
+    position: relative;
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: linear-gradient(90deg, rgba(154, 174, 183, 0.4), #dce8ed);
+    box-shadow: 0 0 18px rgba(220, 232, 237, 0.18);
+  }
+
+  .sg-effect-field {
+    position: fixed;
+    inset: 0;
+    z-index: 2;
+    overflow: hidden;
+    pointer-events: none;
+    opacity: 0.1;
+    contain: layout paint;
+    transform: translateZ(0);
+  }
+
+  .sg-effect-canvas {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    opacity: 0.95;
+    transform: translateZ(0);
+  }
+
+  .cookie-minibar {
+    position: fixed;
+    left: 50%;
+    bottom: 18px;
+    z-index: 10000;
+    display: flex;
+    width: min(calc(100vw - 32px), 680px);
+    transform: translateX(-50%);
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    border: 1px solid rgba(226, 237, 243, 0.09);
+    border-radius: 999px;
+    background: rgba(5, 8, 10, 0.9);
+    padding: 8px 8px 8px 18px;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.035), 0 24px 70px rgba(0,0,0,0.34);
+  }
+
+  .cookie-minibar button,
+  .cookie-minibar a { white-space: nowrap; }
+
+  [data-testid="novel-split-layout"] {
+    height: 100%;
+    min-height: 0;
+  }
+
 }
 
 @media (max-width: 1023px) {
-  [data-testid="series-workbench-layout"] {
+  [data-testid="novel-split-layout"] {
     grid-template-columns: minmax(0, 1fr) !important;
   }
 }
+
+@media (max-width: 760px) {
+  .cookie-minibar { bottom: 12px; padding: 8px 8px 8px 14px; }
+  .cookie-minibar p { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 1; font-size: 11px; line-height: 18px; }
+  .cookie-minibar button { padding: 7px 13px; font-size: 11px; }
+}
+
+/* Keep the shared Sheengo button contract ahead of Tailwind utility padding. */
+.btn-primary {
+  min-height: 42px;
+  border-radius: 999px;
+  padding: 0 18px;
+  color: var(--sg-bg);
+  background: var(--sg-accent);
+  font-size: 12px;
+  font-weight: 760;
+}
+
+/* The frozen shell keeps the html canvas visible beneath the body image. */
+body {
+  background-color: transparent;
+}
+
+body.bg-bg-cosmos {
+  background-color: transparent !important;
+}
+
+.sg-page {
+  color: #f1f5f6;
+}
+
+/* Tailwind v4 preserves alpha arbitrary values that v3 cannot emit. */
+[class~="bg-white/[0.012]"] { background-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.012); }
+[class~="bg-white/[0.014]"] { background-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.014); }
+[class~="bg-white/[0.016]"] { background-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.016); }
+[class~="bg-white/[0.022]"] { background-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.022); }
+[class~="bg-white/[0.045]"] { background-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.045); }
+[class~="border-white/[0.06]"] { border-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.06); }
+[class~="bg-black/10"] { background-color: oklab(0 0 0 / 0.1); }
+[class~="bg-black/15"] { background-color: oklab(0 0 0 / 0.15); }
+[class~="bg-black/20"] { background-color: oklab(0 0 0 / 0.2); }
+[class~="bg-black/[0.12]"] { background-color: oklab(0 0 0 / 0.12); }
+[class~="bg-[#020506]/82"] { background-color: lab(1.20449 -0.710726 -0.672057 / 0.82); }
+[class~="bg-[#010405]/92"] { background-color: lab(0.930313 -0.710726 -0.672057 / 0.92); }
+[class~="bg-[#061014]/80"] { background-color: lab(4.10441 -2.38577 -3.34975 / 0.8); }
+[class~="bg-[#04090b]/95"] { background-color: lab(2.19623 -1.14734 -1.25662 / 0.95); }
+[class~="bg-[#05090b]/80"] { background-color: lab(2.25723 -0.875853 -1.15942 / 0.8); }
+[class~="bg-[#060a0c]/78"] { background-color: lab(2.53285 -0.86683 -1.19256 / 0.78); }
+[class~="bg-amber-300/[0.05]"] { background-color: oklab(0.879003 -0.00473928 0.168942 / 0.05); }
+[class~="border-amber-300/20"] { border-color: oklab(0.879003 -0.00473928 0.168942 / 0.2); }
+[class~="text-amber-100"] { color: lab(95.916 -1.21653 23.111); }
+[class~="text-amber-50/80"] { color: oklab(0.986998 -0.0020324 0.0219285 / 0.8); }
+[class~="bg-[#c45645]/10"] { background-color: lab(51.0525 44.0622 32.4932 / 0.1); }
+[class~="border-[#c45645]/60"] { border-color: lab(51.0525 44.0622 32.4932 / 0.6); }
+
+/* Explicit leading utilities must win over the base text-size line-height. */
+.leading-5 { line-height: 1.25rem !important; }
+.leading-6 { line-height: 1.5rem !important; }
+.leading-7 { line-height: 1.75rem !important; }
+.btn-primary:disabled { opacity: 0.4 !important; }
+
+/* Match Tailwind v4 arbitrary white-alpha colors used by the frozen shell. */
+[class~="bg-white/[0.018]"] { background-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.018); }
+[class~="bg-white/[0.025]"] { background-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.025); }
+[class~="bg-white/[0.035]"] { background-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.035); }
+[class~="bg-white/[0.04]"] { background-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.04); }
+[class~="bg-white/[0.055]"] { background-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.055); }
+[class~="bg-white/[0.07]"] { background-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.07); }
+[class~="bg-white/[0.08]"] { background-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.08); }
+[class~="bg-white/[0.09]"] { background-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.09); }
+[class~="bg-white/[0.1]"] { background-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.1); }
+[class~="bg-white/[0.12]"] { background-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.12); }
+[class~="bg-white/[0.14]"] { background-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.14); }
+[class~="bg-white/[0.16]"] { background-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.16); }
+[class~="bg-white/[0.18]"] { background-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.18); }
+[class~="bg-white/[0.2]"] { background-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.2); }
+[class~="border-white/[0.07]"] { border-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.07); }
+[class~="border-white/[0.075]"] { border-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.075); }
+[class~="border-white/[0.08]"] { border-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.08); }
+[class~="border-white/[0.09]"] { border-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.09); }
+[class~="border-white/[0.1]"] { border-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.1); }
+[class~="border-white/[0.12]"] { border-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.12); }
+[class~="border-white/[0.14]"] { border-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.14); }
+[class~="border-white/[0.16]"] { border-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.16); }
+[class~="border-white/[0.18]"] { border-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.18); }
+
+/* Tailwind v4 keeps these text line-heights unitless so nested sizes inherit correctly. */
+.text-xs:not([class*="leading-"]) { line-height: 1.3333333; }
+.text-sm:not([class*="leading-"]) { line-height: 1.4285714; }
+
+/* The explicit selector outranks Tailwind's generated class while retaining hover utilities. */
+body .sg-page [class~="bg-white/[0.012]"] { background-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.012); }
+body .sg-page [class~="bg-white/[0.014]"] { background-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.014); }
+body .sg-page [class~="bg-white/[0.016]"] { background-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.016); }
+body .sg-page [class~="bg-white/[0.022]"] { background-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.022); }
+body .sg-page [class~="bg-white/[0.045]"] { background-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.045); }
+body .sg-page [class~="border-white/[0.06]"] { border-color: oklab(0.999994 0.0000455678 0.0000200868 / 0.06); }
+body .sg-page [class~="bg-black/10"] { background-color: oklab(0 0 0 / 0.1); }
+body .sg-page [class~="bg-black/15"] { background-color: oklab(0 0 0 / 0.15); }
+body .sg-page [class~="bg-black/20"] { background-color: oklab(0 0 0 / 0.2); }
+body .sg-page [class~="bg-black/[0.12]"] { background-color: oklab(0 0 0 / 0.12); }
+body .sg-page [class~="bg-[#020506]/82"] { background-color: lab(1.20449 -0.710726 -0.672057 / 0.82); }
+body .sg-page [class~="bg-[#010405]/92"] { background-color: lab(0.930313 -0.710726 -0.672057 / 0.92); }
+body .sg-page [class~="bg-[#061014]/80"] { background-color: lab(4.10441 -2.38577 -3.34975 / 0.8); }
+body .sg-page [class~="bg-[#061017]"] { background-color: #061017; }
+body .sg-page [class~="bg-[#04090b]/95"] { background-color: lab(2.19623 -1.14734 -1.25662 / 0.95); }
+body .sg-page [class~="bg-[#05090b]/80"] { background-color: lab(2.25723 -0.875853 -1.15942 / 0.8); }
+body .sg-page [class~="bg-[#060a0c]/78"] { background-color: lab(2.53285 -0.86683 -1.19256 / 0.78); }
+body .sg-page [class~="bg-amber-300/[0.05]"] { background-color: oklab(0.879003 -0.00473928 0.168942 / 0.05); }
+body .sg-page [class~="border-amber-300/20"] { border-color: oklab(0.879003 -0.00473928 0.168942 / 0.2); }
+body .sg-page [class~="text-amber-100"] { color: lab(95.916 -1.21653 23.111); }
+body .sg-page [class~="text-amber-50/80"] { color: oklab(0.986998 -0.0020324 0.0219285 / 0.8); }
+body .sg-page [class~="bg-[#c45645]/10"] { background-color: lab(51.0525 44.0622 32.4932 / 0.1); }
+body .sg-page [class~="border-[#c45645]/60"] { border-color: lab(51.0525 44.0622 32.4932 / 0.6); }
+
+/* Match the frozen Tailwind color-mix fallback used by the reference build. */
+body .sg-page [class~="bg-white/[0.012]"] { background-color: color-mix(in oklab, white 1.2%, transparent); }
+body .sg-page [class~="bg-white/[0.014]"] { background-color: color-mix(in oklab, white 1.4%, transparent); }
+body .sg-page [class~="bg-white/[0.016]"] { background-color: color-mix(in oklab, white 1.6%, transparent); }
+body .sg-page [class~="bg-white/[0.018]"] { background-color: color-mix(in oklab, white 1.8%, transparent); }
+body .sg-page [class~="bg-white/[0.022]"] { background-color: color-mix(in oklab, white 2.2%, transparent); }
+body .sg-page [class~="bg-white/[0.025]"] { background-color: color-mix(in oklab, white 2.5%, transparent); }
+body .sg-page [class~="bg-white/[0.035]"] { background-color: color-mix(in oklab, white 3.5%, transparent); }
+body .sg-page [class~="bg-white/[0.04]"] { background-color: color-mix(in oklab, white 4%, transparent); }
+body .sg-page [class~="bg-white/[0.045]"] { background-color: color-mix(in oklab, white 4.5%, transparent); }
+body .sg-page [class~="bg-white/[0.055]"] { background-color: color-mix(in oklab, white 5.5%, transparent); }
+body .sg-page [class~="bg-white/[0.07]"] { background-color: color-mix(in oklab, white 7%, transparent); }
+body .sg-page [class~="bg-white/[0.08]"] { background-color: color-mix(in oklab, white 8%, transparent); }
+body .sg-page [class~="bg-white/[0.09]"] { background-color: color-mix(in oklab, white 9%, transparent); }
+body .sg-page [class~="bg-white/[0.1]"] { background-color: color-mix(in oklab, white 10%, transparent); }
+body .sg-page [class~="bg-white/[0.12]"] { background-color: color-mix(in oklab, white 12%, transparent); }
+body .sg-page [class~="bg-white/[0.14]"] { background-color: color-mix(in oklab, white 14%, transparent); }
+body .sg-page [class~="bg-white/[0.16]"] { background-color: color-mix(in oklab, white 16%, transparent); }
+body .sg-page [class~="bg-white/[0.18]"] { background-color: color-mix(in oklab, white 18%, transparent); }
+body .sg-page [class~="bg-white/[0.2]"] { background-color: color-mix(in oklab, white 20%, transparent); }
+body .sg-page [class~="border-white/[0.06]"] { border-color: color-mix(in oklab, white 6%, transparent); }
+body .sg-page [class~="border-white/[0.07]"] { border-color: color-mix(in oklab, white 7%, transparent); }
+body .sg-page [class~="border-white/[0.075]"] { border-color: color-mix(in oklab, white 7.5%, transparent); }
+body .sg-page [class~="border-white/[0.08]"] { border-color: color-mix(in oklab, white 8%, transparent); }
+body .sg-page [class~="border-white/[0.09]"] { border-color: color-mix(in oklab, white 9%, transparent); }
+body .sg-page [class~="border-white/[0.1]"] { border-color: color-mix(in oklab, white 10%, transparent); }
+body .sg-page [class~="border-white/[0.12]"] { border-color: color-mix(in oklab, white 12%, transparent); }
+body .sg-page [class~="border-white/[0.14]"] { border-color: color-mix(in oklab, white 14%, transparent); }
+body .sg-page [class~="border-white/[0.16]"] { border-color: color-mix(in oklab, white 16%, transparent); }
+body .sg-page [class~="border-white/[0.18]"] { border-color: color-mix(in oklab, white 18%, transparent); }
+
+body .sg-page .rounded-sm { border-radius: 4px; }
+body .sg-page .rounded-md { border-radius: 8px; }
+body .sg-page .rounded-lg { border-radius: 12px; }
+body .sg-page .rounded-xl { border-radius: 16px; }
+body .sg-page .rounded-2xl { border-radius: 24px; }
+body .sg-page .rounded-r-2xl { border-top-right-radius: 24px; border-bottom-right-radius: 24px; }
+body .sg-page .sg-button-quiet { padding-left: 18px; padding-right: 18px; }
+body .sg-page input::placeholder { color: oklab(0.731301 -0.009184 -0.00875741 / 0.5); }

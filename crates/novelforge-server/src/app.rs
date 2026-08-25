@@ -3,7 +3,7 @@ use axum::{
     http::StatusCode,
     middleware::{self, Next},
     response::Response,
-    routing::{get, get_service, post, put},
+    routing::{get, get_service, patch, post, put},
     Router,
 };
 use novelforge_core::ids::JobId;
@@ -245,7 +245,9 @@ fn app_with_pool_token_and_static(
         )
         .route(
             "/api/novels/:novel_id/chapters/:chapter_id",
-            get(routes::get_chapter).put(routes::update_chapter),
+            get(routes::get_chapter)
+                .put(routes::update_chapter)
+                .patch(routes::update_chapter),
         )
         .route(
             "/api/novels/:novel_id/chapters/:chapter_id/publish",
@@ -310,6 +312,186 @@ fn app_with_pool_token_and_static(
         .route(
             "/api/novels/:novel_id/guided-setup/defer-cross-validation",
             post(routes::defer_guided_setup_cross_validation),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/agent-chat",
+            post(routes::legacy_agent_chat),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/agent-runs",
+            get(routes::legacy_agent_runs),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/director/commands",
+            post(routes::legacy_director_command),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/writing-flow",
+            patch(routes::legacy_writing_flow),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/writing-flow/import",
+            post(routes::legacy_import_material),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/writing-flow/import/confirm",
+            post(routes::legacy_confirm_import),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/writing-flow/decision-action-results",
+            post(routes::legacy_decision_action),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/setup",
+            post(routes::legacy_guided_setup),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/chapters/plan-next",
+            post(routes::legacy_plan_next_chapter),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/agent-flow",
+            get(routes::legacy_agent_flow),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/workbench",
+            get(routes::legacy_workbench_snapshot),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/context-overview",
+            get(routes::legacy_context_overview),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/context-details",
+            get(routes::legacy_context_details),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/runtime-activity",
+            get(routes::legacy_runtime_activity),
+        )
+        .route(
+            "/api/v1/novel/v2/:novel_id/workbench",
+            get(routes::novel_workbench_snapshot),
+        )
+        .route(
+            "/api/v1/novel/v2/:novel_id/context-overview",
+            get(routes::legacy_context_overview),
+        )
+        .route(
+            "/api/v1/novel/v2/:novel_id/context-details",
+            get(routes::legacy_context_details),
+        )
+        .route(
+            "/api/v1/novel/v2/:novel_id/agent-flow",
+            get(routes::legacy_agent_flow),
+        )
+        .route(
+            "/api/v1/novel/v2/:novel_id/characters",
+            get(routes::legacy_list_characters),
+        )
+        .route(
+            "/api/v1/novel/v2/:novel_id/plotlines",
+            get(routes::legacy_list_plotlines),
+        )
+        .route(
+            "/api/v1/novel/v2/:novel_id/chapters",
+            get(routes::legacy_list_chapters),
+        )
+        .route(
+            "/api/v1/novel/v2/:novel_id/runtime-activity",
+            get(routes::legacy_runtime_activity),
+        )
+        .route(
+            "/api/v1/novel/v2/:novel_id/writing-flow",
+            patch(routes::legacy_writing_flow),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/chapters",
+            get(routes::legacy_list_chapters).post(routes::legacy_create_chapter),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/chapters/:chapter_id/annotations",
+            get(routes::legacy_chapter_annotations),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/chapters/:chapter_id",
+            patch(routes::update_chapter),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/chapters/write",
+            post(routes::legacy_write_chapter),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/chapters/write-series",
+            post(routes::legacy_write_series),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/chapters/write-series/jobs",
+            post(routes::legacy_submit_series_job),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/chapters/:chapter_id/revisions/quote",
+            post(routes::legacy_quote_revision),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/revision-hunks",
+            get(routes::legacy_list_revision_hunks),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/revision-hunks/:hunk_id/decision",
+            post(routes::legacy_revision_hunk_decision),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/revision-hunks/decisions",
+            post(routes::legacy_revision_hunk_batch),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/revision-hunks/batch-decision",
+            post(routes::legacy_revision_hunk_batch),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/export",
+            post(routes::legacy_export),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/reset",
+            post(routes::legacy_reset_project),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/jobs/:job_id",
+            get(routes::legacy_get_job),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/jobs/:job_id/cancel",
+            post(routes::legacy_cancel_job),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/outline",
+            get(routes::legacy_get_outline).put(routes::legacy_upsert_outline),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/world-bible",
+            get(routes::legacy_get_world_bible).put(routes::legacy_upsert_world_bible),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/world",
+            get(routes::legacy_get_world_bible),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/characters",
+            get(routes::legacy_list_characters).post(routes::legacy_create_character),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/plotlines",
+            get(routes::legacy_list_plotlines).post(routes::legacy_create_plotline),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/interventions",
+            get(routes::legacy_list_interventions),
+        )
+        .route(
+            "/api/novel/v2/:novel_id/interventions/:intervention_id/resolve",
+            post(routes::legacy_resolve_intervention),
         )
         .route(
             "/api/novels/:novel_id/chapters/next-plan",
@@ -406,11 +588,15 @@ fn app_with_pool_token_and_static(
 
     let router = Router::new()
         .route("/api/health", get(routes::health))
+        .route("/api/ready", get(routes::readiness))
+        .route("/api/v1/events/token", post(routes::legacy_events_token))
+        .route("/api/v1/events", get(routes::legacy_events_stream))
         .route(
             "/api/ws/jobs/:job_id",
             get(ws::job_ws).with_state(state.clone()),
         )
         .merge(protected)
+        .with_state(state)
         .layer(ConcurrencyLimitLayer::new(DEFAULT_MAX_CONCURRENT_REQUESTS))
         .layer(TraceLayer::new_for_http());
 
@@ -543,6 +729,61 @@ mod tests {
         let json: Value = serde_json::from_slice(&body).expect("body should be JSON");
 
         assert_eq!(json, serde_json::json!({ "status": "ok" }));
+    }
+
+    #[tokio::test]
+    async fn readiness_reports_the_default_mock_provider_as_ready() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+
+        let response = super::app_with_pool(pool)
+            .oneshot(
+                Request::builder()
+                    .uri("/api/ready")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("readiness request should succeed");
+
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let json: Value = serde_json::from_slice(&body).unwrap();
+
+        assert_eq!(json["checks"]["provider"]["ready"], true);
+        assert_eq!(json["checks"]["provider"]["status"], "mock");
+    }
+
+    #[tokio::test]
+    async fn readiness_reports_a_non_mock_provider_as_unavailable() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        novelforge_store::settings::save_provider_settings(
+            &pool,
+            &novelforge_core::api::ProviderSettingsRequest {
+                provider_kind: "openai_compatible".to_owned(),
+                base_url: Some("https://api.example.com/v1".to_owned()),
+                model: "provider-model".to_owned(),
+                api_key_env: Some("NOVELFORGE_MISSING_TEST_KEY".to_owned()),
+                allow_local_base_url: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        let response = super::app_with_pool(pool)
+            .oneshot(
+                Request::builder()
+                    .uri("/api/ready")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("readiness request should succeed");
+
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let json: Value = serde_json::from_slice(&body).unwrap();
+
+        assert_eq!(json["checks"]["provider"]["ready"], false);
+        assert_eq!(json["checks"]["provider"]["status"], "not_configured");
     }
 
     #[tokio::test]

@@ -6,6 +6,8 @@ export type AgentMessage = {
   status: string;
   content: string;
   created_at: string;
+  questions?: string[];
+  quick_replies?: string[];
 };
 
 export type DecisionAction = {
@@ -93,7 +95,11 @@ function isAgentMessage(value: unknown): value is AgentMessage {
     isString(value.status) &&
     isString(value.content) &&
     isString(value.created_at) &&
-    !Number.isNaN(Date.parse(value.created_at))
+    !Number.isNaN(Date.parse(value.created_at)) &&
+    (value.questions === undefined ||
+      (Array.isArray(value.questions) && value.questions.every(isString))) &&
+    (value.quick_replies === undefined ||
+      (Array.isArray(value.quick_replies) && value.quick_replies.every(isString)))
   );
 }
 

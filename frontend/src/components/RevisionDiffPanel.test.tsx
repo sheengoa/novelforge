@@ -1,254 +1,117 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { RevisionDiffPanel, type RevisionDiffHunk } from "./RevisionDiffPanel";
 
 const hunks: RevisionDiffHunk[] = [
   {
     id: "hunk-1",
+    instruction: "修正连续性",
     before: "林越低声说，自己还有退路。",
     after: "林越低声说，自己已经没有退路。",
   },
   {
     id: "hunk-2",
+    instruction: "增强现场感",
     before: "山风吹过。",
     after: "山风卷着血腥气吹过。",
   },
 ];
 
 describe("RevisionDiffPanel", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
+  it("renders the frozen Before/After review surface", () => {
+    render(<RevisionDiffPanel hunks={hunks} />);
 
-  it("renders VSCode-style removed and added segments", () => {
-    render(<RevisionDiffPanel hunks={hunks} onAccept={() => undefined} onRevert={() => undefined} />);
-
-    expect(screen.getByText("返修 Diff")).toBeTruthy();
-    expect(screen.getByText((_, element) => element?.textContent === "- 林越低声说，自己还有退路。").className).toContain("bg-red-500/15");
-    expect(screen.getByText((_, element) => element?.textContent === "+ 林越低声说，自己已经没有退路。").className).toContain(
-      "bg-green-500/15",
-    );
-  });
-
-  it("marks inline character-level removals and additions inside a hunk", () => {
-    render(<RevisionDiffPanel hunks={hunks} onAccept={() => undefined} onRevert={() => undefined} />);
-
-    expect(screen.getByText("还有").className).toContain("line-through");
-    expect(screen.getByText("已经没有").className).toContain("bg-green-500/25");
-  });
-
-  it("lets users accept or revert each hunk", () => {
-    const onAccept = vi.fn();
-    const onRevert = vi.fn();
-
-    render(<RevisionDiffPanel hunks={hunks} onAccept={onAccept} onRevert={onRevert} />);
-
-    fireEvent.click(screen.getAllByRole("button", { name: "确认此段" })[0]);
-    fireEvent.click(screen.getAllByRole("button", { name: "回退此段" })[1]);
-
-    expect(onAccept).toHaveBeenCalledWith("hunk-1");
-    expect(onRevert).toHaveBeenCalledWith("hunk-2");
-  });
-
-  it("lets users edit a candidate hunk before accepting it", () => {
-    const onAccept = vi.fn();
-
-    render(<RevisionDiffPanel hunks={hunks} onAccept={onAccept} onRevert={() => undefined} />);
-
-    fireEvent.change(screen.getByLabelText("编辑 hunk-1 候选文本"), {
-      target: { value: "林越低声说，自己真的已经没有退路。" },
-    });
-    fireEvent.click(screen.getAllByRole("button", { name: "确认此段" })[0]);
-
-    expect(onAccept).toHaveBeenCalledWith("hunk-1", "林越低声说，自己真的已经没有退路。");
-  });
-
-  it("lets users keep both original and rewritten text for a hunk", () => {
-    const onAccept = vi.fn();
-
-    render(<RevisionDiffPanel hunks={hunks} onAccept={onAccept} onRevert={() => undefined} />);
-
-    fireEvent.change(screen.getByLabelText("编辑 hunk-1 候选文本"), {
-      target: { value: "林越低声说，自己绝无退路。" },
-    });
-    fireEvent.click(screen.getAllByRole("button", { name: "保留两者" })[0]);
-
-    expect(onAccept).toHaveBeenCalledWith(
-      "hunk-1",
-      "林越低声说，自己还有退路。\n林越低声说，自己绝无退路。",
-    );
-    expect(screen.getByLabelText("合并结果预览").textContent).toContain(
-      "林越低声说，自己还有退路。\n林越低声说，自己绝无退路。",
-    );
-  });
-
-  it("tracks hunk decisions and supports batch accept or revert", () => {
-    const onAccept = vi.fn();
-    const onRevert = vi.fn();
-
-    render(<RevisionDiffPanel hunks={hunks} onAccept={onAccept} onRevert={onRevert} />);
-
-    fireEvent.click(screen.getAllByRole("button", { name: "确认此段" })[0]);
-    expect(screen.getByText("已确认")).toBeTruthy();
-    expect(screen.getAllByRole("button", { name: "确认此段" })[0].hasAttribute("disabled")).toBe(
-      true,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "全部回退" }));
-    expect(onRevert).toHaveBeenCalledWith("hunk-2");
-    expect(screen.getByText("已回退")).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: "全部确认" }));
-    expect(onAccept).toHaveBeenCalledWith("hunk-1");
-    expect(onAccept).toHaveBeenCalledWith("hunk-2");
-  });
-
-  it("filters hunks by merge decision status", () => {
-    const onAccept = vi.fn();
-
-    render(<RevisionDiffPanel hunks={hunks} onAccept={onAccept} onRevert={() => undefined} />);
-
-    fireEvent.click(screen.getAllByRole("button", { name: "确认此段" })[0]);
-    fireEvent.click(screen.getByRole("button", { name: "仅待处理" }));
-
-    expect(screen.queryByTestId("revision-hunk-hunk-1")).toBeNull();
-    expect(screen.getByTestId("revision-hunk-hunk-2")).toBeTruthy();
-    expect(screen.getByText("1 / 1")).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: "仅已确认" }));
-
-    expect(screen.getByTestId("revision-hunk-hunk-1")).toBeTruthy();
-    expect(screen.queryByTestId("revision-hunk-hunk-2")).toBeNull();
-  });
-
-  it("keeps the active hunk in range when realtime hunks shrink", () => {
-    const onAccept = vi.fn();
-    const onRevert = vi.fn();
-
-    const { rerender } = render(
-      <RevisionDiffPanel hunks={hunks} onAccept={onAccept} onRevert={onRevert} />,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "下一处" }));
-    rerender(<RevisionDiffPanel hunks={[hunks[0]]} onAccept={onAccept} onRevert={onRevert} />);
-
-    expect(screen.getByText("1 / 1")).toBeTruthy();
-    expect(screen.getByTestId("revision-hunk-hunk-1").getAttribute("aria-current")).toBe("true");
-
-    fireEvent.keyDown(screen.getByLabelText("返修 Diff 面板"), { ctrlKey: true, key: "Backspace" });
-
-    expect(onRevert).toHaveBeenCalledWith("hunk-1");
-  });
-
-  it("navigates between revision hunks", () => {
-    render(<RevisionDiffPanel hunks={hunks} onAccept={() => undefined} onRevert={() => undefined} />);
-
-    expect(screen.getByText("1 / 2")).toBeTruthy();
-    expect(screen.getByTestId("revision-hunk-hunk-1").getAttribute("aria-current")).toBe("true");
-
-    fireEvent.click(screen.getByRole("button", { name: "下一处" }));
-    expect(screen.getByText("2 / 2")).toBeTruthy();
-    expect(screen.getByTestId("revision-hunk-hunk-2").getAttribute("aria-current")).toBe("true");
-
-    fireEvent.click(screen.getByRole("button", { name: "上一处" }));
-    expect(screen.getByTestId("revision-hunk-hunk-1").getAttribute("aria-current")).toBe("true");
-  });
-
-  it("scrolls the active hunk into view while navigating", () => {
-    const scrollIntoView = vi.fn();
-    Element.prototype.scrollIntoView = scrollIntoView;
-
-    render(<RevisionDiffPanel hunks={hunks} onAccept={() => undefined} onRevert={() => undefined} />);
-
-    scrollIntoView.mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "下一处" }));
-
-    expect(scrollIntoView).toHaveBeenLastCalledWith({
-      block: "nearest",
-      behavior: "smooth",
-    });
-  });
-
-
-  it("navigates revision hunks with Alt arrow shortcuts", () => {
-    render(<RevisionDiffPanel hunks={hunks} onAccept={() => undefined} onRevert={() => undefined} />);
-
-    const panel = screen.getByLabelText("返修 Diff 面板");
-    fireEvent.keyDown(panel, { altKey: true, key: "ArrowDown" });
-
-    expect(screen.getByText("2 / 2")).toBeTruthy();
-    expect(screen.getByTestId("revision-hunk-hunk-2").getAttribute("aria-current")).toBe("true");
-
-    fireEvent.keyDown(panel, { altKey: true, key: "ArrowUp" });
-
-    expect(screen.getByText("1 / 2")).toBeTruthy();
-    expect(screen.getByTestId("revision-hunk-hunk-1").getAttribute("aria-current")).toBe("true");
-  });
-
-  it("accepts or reverts the active hunk with merge-editor keyboard actions", () => {
-    const onAccept = vi.fn();
-    const onRevert = vi.fn();
-
-    render(<RevisionDiffPanel hunks={hunks} onAccept={onAccept} onRevert={onRevert} />);
-
-    const panel = screen.getByLabelText("返修 Diff 面板");
-    fireEvent.keyDown(panel, { ctrlKey: true, key: "Enter" });
-    expect(onAccept).toHaveBeenCalledWith("hunk-1");
-
-    fireEvent.click(screen.getByRole("button", { name: "下一处" }));
-    fireEvent.keyDown(panel, { ctrlKey: true, key: "Backspace" });
-    expect(onRevert).toHaveBeenCalledWith("hunk-2");
-  });
-
-  it("does not apply merge-editor keyboard actions while editing candidate text", () => {
-    const onAccept = vi.fn();
-    const onRevert = vi.fn();
-
-    render(<RevisionDiffPanel hunks={hunks} onAccept={onAccept} onRevert={onRevert} />);
-
-    const editor = screen.getByLabelText("编辑 hunk-1 候选文本");
-    fireEvent.keyDown(editor, { ctrlKey: true, key: "Enter" });
-    fireEvent.keyDown(editor, { ctrlKey: true, key: "Backspace" });
-
-    expect(onAccept).not.toHaveBeenCalled();
-    expect(onRevert).not.toHaveBeenCalled();
-  });
-
-  it("switches to a side-by-side merge view", () => {
-    render(<RevisionDiffPanel hunks={hunks} onAccept={() => undefined} onRevert={() => undefined} />);
-
-    fireEvent.click(screen.getByRole("button", { name: "并排视图" }));
-
-    expect(screen.getAllByText("原文").length).toBe(2);
-    expect(screen.getAllByText("改写").length).toBe(2);
+    expect(screen.getByTestId("revision-diff-panel")).toBeTruthy();
+    expect(screen.getByText("修订审查")).toBeTruthy();
+    expect(screen.getAllByText("Before")).toHaveLength(2);
+    expect(screen.getAllByText("After")).toHaveLength(2);
     expect(screen.getByText("林越低声说，自己还有退路。")).toBeTruthy();
-    expect(screen.getAllByText("林越低声说，自己已经没有退路。").length).toBeGreaterThan(0);
+    expect(screen.getByText("林越低声说，自己已经没有退路。")).toBeTruthy();
+    expect(screen.getByText("已加载 2/2 · 2 pending")).toBeTruthy();
   });
 
-  it("shows a merged preview that follows hunk decisions", () => {
-    render(<RevisionDiffPanel hunks={hunks} onAccept={() => undefined} onRevert={() => undefined} />);
+  it("routes apply and reject actions to the corresponding callbacks", () => {
+    const onAccept = vi.fn();
+    const onRevert = vi.fn();
 
-    expect(screen.getByLabelText("合并结果预览").textContent).toContain("林越低声说，自己还有退路。");
-    expect(screen.getByLabelText("合并结果预览").textContent).toContain("山风吹过。");
+    render(<RevisionDiffPanel hunks={hunks} onAccept={onAccept} onRevert={onRevert} />);
 
-    fireEvent.change(screen.getByLabelText("编辑 hunk-1 候选文本"), {
-      target: { value: "林越低声说，自己绝无退路。" },
-    });
-    fireEvent.click(screen.getAllByRole("button", { name: "确认此段" })[0]);
+    fireEvent.click(screen.getAllByRole("button", { name: "应用到正文" })[0]);
 
-    expect(screen.getByLabelText("合并结果预览").textContent).toContain("林越低声说，自己绝无退路。");
-    expect(screen.getByLabelText("合并结果预览").textContent).not.toContain("林越低声说，自己还有退路。");
+    expect(onAccept).toHaveBeenCalledWith("hunk-1");
+    expect(screen.getByText("已应用")).toBeTruthy();
 
-    fireEvent.click(screen.getAllByRole("button", { name: "回退此段" })[1]);
-
-    expect(screen.getByLabelText("合并结果预览").textContent).toContain("山风吹过。");
-    expect(screen.getByLabelText("合并结果预览").textContent).not.toContain("山风卷着血腥气吹过。");
+    const secondRender = render(<RevisionDiffPanel hunks={hunks} onRevert={onRevert} />);
+    const rejectButtons = secondRender.getAllByRole("button", { name: "拒绝" });
+    fireEvent.click(rejectButtons[rejectButtons.length - 1]);
+    expect(onRevert).toHaveBeenCalledWith("hunk-2");
+    expect(screen.getByText("已拒绝")).toBeTruthy();
   });
 
-  it("shows an empty state when there are no revision changes", () => {
-    render(<RevisionDiffPanel hunks={[]} onAccept={() => undefined} onRevert={() => undefined} />);
+  it("supports the baseline async decision callback", () => {
+    const onDecision = vi.fn().mockResolvedValue(undefined);
 
-    expect(screen.getByText("暂无返修差异")).toBeTruthy();
+    render(<RevisionDiffPanel hunks={[hunks[0]]} onDecision={onDecision} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "应用到正文" }));
+
+    expect(onDecision).toHaveBeenCalledWith("hunk-1", "apply");
+    expect(screen.getByText("已应用")).toBeTruthy();
+  });
+
+  it("shows a pending action and disables all hunk actions while a request is in flight", () => {
+    render(<RevisionDiffPanel hunks={hunks} pendingHunkId="hunk-1" />);
+
+    expect(screen.getByRole("button", { name: "正在应用..." })).toHaveProperty("disabled", true);
+    expect(screen.getAllByRole("button", { name: "拒绝" })[0]).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "应用到正文" })).toHaveProperty("disabled", true);
+  });
+
+  it("keeps server action state and pending counts in sync with loaded totals", () => {
+    render(
+      <RevisionDiffPanel
+        hunks={[
+          { ...hunks[0], action: "accepted" },
+          { ...hunks[1], action: "reverted" },
+        ]}
+        loaded={2}
+        total={4}
+        onLoadMore={() => undefined}
+      />,
+    );
+
+    expect(screen.getByText("已加载 2/4 · 0 pending")).toBeTruthy();
+    expect(screen.getByText("已应用")).toBeTruthy();
+    expect(screen.getByText("已拒绝")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "加载更多修订" })).toBeTruthy();
+  });
+
+  it("loads more revision hunks and disables the control while loading", () => {
+    const onLoadMore = vi.fn();
+    const { rerender } = render(
+      <RevisionDiffPanel hunks={[hunks[0]]} loaded={1} total={2} onLoadMore={onLoadMore} />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "加载更多修订" }));
+    expect(onLoadMore).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <RevisionDiffPanel
+        hunks={[hunks[0]]}
+        loaded={1}
+        total={2}
+        isLoading
+        onLoadMore={onLoadMore}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "加载中" })).toHaveProperty("disabled", true);
+  });
+
+  it("renders the frozen empty state", () => {
+    render(<RevisionDiffPanel hunks={[]} />);
+
+    expect(screen.getByText("选中正文片段后，可在这里审查返修差异。")).toBeTruthy();
+    expect(screen.queryByText("暂无返修差异")).toBeNull();
   });
 });

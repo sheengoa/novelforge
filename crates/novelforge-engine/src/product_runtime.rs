@@ -14,6 +14,7 @@ use novelforge_core::{
     },
 };
 use novelforge_store::{
+    novel_settings::{upsert_novel_settings, NovelSettingsRow},
     novels::{insert_novel, NewNovel},
     projections::{
         load_current_read_model, projection_is_current, record_projection_status,
@@ -51,6 +52,17 @@ pub async fn create_novel(
             genre: genre.clone(),
             target_reader: request.target_reader.clone(),
             long_term_promise: request.long_term_promise.clone(),
+        },
+    )
+    .await?;
+
+    upsert_novel_settings(
+        pool,
+        &NovelSettingsRow {
+            novel_id: novel_id.0.to_string(),
+            default_length_target_min: 1_800,
+            default_length_target_max: 2_400,
+            updated_at: now.format(&time::format_description::well_known::Rfc3339)?,
         },
     )
     .await?;
@@ -311,7 +323,7 @@ fn build_initial_read_model(
         latest_risk: None,
     };
 
-    hydrate_chapter_outputs(read_model, 7_000)
+    hydrate_chapter_outputs(read_model, 2_400)
 }
 
 pub async fn load_read_model(
@@ -750,7 +762,7 @@ pub fn render_novel_export_md(export: &NovelExportResponse) -> String {
 fn hydrate_read_model(mut read_model: CurrentReadModel) -> CurrentReadModel {
     read_model.chapter_draft =
         build_chapter_draft(read_model.chapter_promise.chapter_id, &read_model.scenes);
-    hydrate_chapter_outputs(read_model, 7_000)
+    hydrate_chapter_outputs(read_model, 2_400)
 }
 
 async fn record_export_manifest(
@@ -869,7 +881,7 @@ mod tests {
         }));
         assert!(read_model.chapter_draft.chapter_text.is_empty());
         assert_eq!(read_model.chapter_draft.sections.len(), 3);
-        assert_eq!(read_model.chapter_length.target_chars, 7_000);
+        assert_eq!(read_model.chapter_length.target_chars, 2_400);
         assert!(read_model.chapter_length.needs_continuation);
         assert!(read_model.latest_verdict.is_none());
     }

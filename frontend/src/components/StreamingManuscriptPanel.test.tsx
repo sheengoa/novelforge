@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -73,6 +73,25 @@ describe("StreamingManuscriptPanel", () => {
     );
   });
 
+  it("uses the frozen empty manuscript state without legacy preview controls", () => {
+    render(
+      <StreamingManuscriptPanel
+        chapterTitle="未命名章节"
+        text=""
+        annotations={[]}
+        wordCountTarget={{ min: 1800, max: 2400 }}
+        onQuoteSelection={() => undefined}
+      />,
+    );
+
+    expect(screen.getByTestId("streaming-manuscript")).toBeTruthy();
+    expect(screen.getByText((_, element) => element?.textContent === "Manuscript · chapter-draft")).toBeTruthy();
+    expect(screen.getByText("等待生成章节")).toBeTruthy();
+    expect(screen.getByText("还没有章节正文，先生成一章。")).toBeTruthy();
+    expect(screen.queryByText("正文预览")).toBeNull();
+    expect(screen.queryByText("未命名章节")).toBeNull();
+  });
+
   it("animates annotation highlights with 300ms opacity and background transitions", () => {
     render(
       <StreamingManuscriptPanel
@@ -124,11 +143,11 @@ describe("StreamingManuscriptPanel", () => {
     const manuscript = screen.getByTestId("manuscript-text");
     expect(manuscript.textContent).toBe("");
 
-    await vi.advanceTimersByTimeAsync(24);
+    await act(() => vi.advanceTimersByTimeAsync(24));
     expect(manuscript.textContent).toBe("夜");
     expect(screen.queryByText("夜色如墨")).toBeNull();
 
-    await vi.advanceTimersByTimeAsync(72);
+    await act(() => vi.advanceTimersByTimeAsync(72));
     expect(manuscript.textContent).toBe("夜色如墨");
   });
 

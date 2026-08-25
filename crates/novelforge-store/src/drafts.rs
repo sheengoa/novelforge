@@ -57,9 +57,10 @@ pub async fn save_scene_draft(
         r#"
         SELECT MAX(revision)
         FROM scene_draft_revisions
-        WHERE scene_id = ?
+        WHERE novel_id = ? AND scene_id = ?
         "#,
     )
+    .bind(novel_id.0.to_string())
     .bind(scene_id.0.to_string())
     .fetch_one(&mut *tx)
     .await?;
@@ -129,7 +130,7 @@ async fn record_scene_draft_revision_saved_event(
     draft_text: &str,
 ) -> Result<()> {
     let event_store = crate::EventStore::new(pool.clone());
-    let aggregate_id = AggregateId(scene_id.0);
+    let aggregate_id = AggregateId(scene_draft_aggregate_id(novel_id, scene_id));
     let expected_version = event_store.aggregate_version(aggregate_id).await?;
     let next_version = expected_version + 1;
     let event = EventEnvelope {
@@ -153,6 +154,13 @@ async fn record_scene_draft_revision_saved_event(
         created_at: OffsetDateTime::now_utc(),
     };
     event_store.append(&event, expected_version).await
+}
+
+fn scene_draft_aggregate_id(novel_id: NovelId, scene_id: SceneId) -> uuid::Uuid {
+    uuid::Uuid::new_v5(
+        &uuid::Uuid::NAMESPACE_URL,
+        format!("novelforge:scene-draft:{}:{}", novel_id.0, scene_id.0).as_bytes(),
+    )
 }
 
 #[cfg(test)]
@@ -268,10 +276,73 @@ mod tests {
             .find(|event| event.event_type == DomainEventType::SceneDraftRevisionSaved)
             .expect("scene draft save should record a domain event");
 
-        assert_eq!(event.aggregate_id.0, scene_id.0);
+        assert_eq!(
+            event.aggregate_id.0,
+            scene_draft_aggregate_id(novel_id, scene_id)
+        );
         assert_eq!(event.aggregate_version, saved.revision);
         assert_eq!(event.payload_json["scene_id"], scene_id.0.to_string());
         assert_eq!(event.payload_json["revision"], saved.revision);
         assert_eq!(event.payload_json["draft_text"], saved.draft_text);
+    }
+
+    #[tokio::test]
+    async fn same_scene_id_is_isolated_between_novels() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let first_novel_id = NovelId::new();
+        let second_novel_id = NovelId::new();
+        for novel_id in [first_novel_id, second_novel_id] {
+            crate::novels::insert_novel(
+                &pool,
+                crate::novels::NewNovel {
+                    novel_id,
+                    title: "Shared scene test".to_owned(),
+                    genre: GenreId("xuanhuan".to_owned()),
+                    target_reader: "Readers".to_owned(),
+                    long_term_promise: "A promise".to_owned(),
+                },
+            )
+            .await
+            .unwrap();
+        }
+
+        let shared_scene_id = SceneId::new();
+        let first = save_scene_draft(
+            &pool,
+            first_novel_id,
+            shared_scene_id,
+            None,
+            "first novel".to_owned(),
+        )
+        .await
+        .unwrap();
+        let second = save_scene_draft(
+            &pool,
+            second_novel_id,
+            shared_scene_id,
+            None,
+            "second novel".to_owned(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(first.revision, 1);
+        assert_eq!(second.revision, 1);
+        assert_eq!(
+            latest_scene_draft(&pool, first_novel_id, shared_scene_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .draft_text,
+            "first novel"
+        );
+        assert_eq!(
+            latest_scene_draft(&pool, second_novel_id, shared_scene_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .draft_text,
+            "second novel"
+        );
     }
 }

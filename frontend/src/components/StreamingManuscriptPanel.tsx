@@ -363,21 +363,41 @@ export function StreamingManuscriptPanel({
     });
   }
 
+  if (!isLoading && !isStreaming && text.trim().length === 0) {
+    return (
+      <section data-testid="streaming-manuscript" className="flex h-full min-h-0 flex-col overflow-hidden rounded-[18px] border border-white/[0.08] bg-[#060a0c]/78 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
+        <header className="shrink-0 border-b border-white/[0.08] px-6 py-5">
+          <p className="text-[11px] uppercase tracking-[0.18em] text-muted-foreground">
+            Manuscript · {"chapter-draft"}
+          </p>
+          <h2 className="mt-2 text-xl font-semibold text-foreground">等待生成章节</h2>
+        </header>
+        <div data-testid="manuscript-canvas" className="relative min-h-0 flex-1 overflow-auto px-5 py-6 lg:px-8" data-lenis-prevent>
+          <div className="mx-auto max-w-[820px] space-y-6">
+            <p className="rounded-[14px] border border-dashed border-white/[0.08] px-4 py-5 text-sm text-muted-foreground">
+              还没有章节正文，先生成一章。
+            </p>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
   return (
-    <section className="flex min-h-[560px] flex-col bg-background">
-      <header className="border-b border-border bg-surface px-4 py-4 sm:px-6">
+    <section className="flex min-h-[520px] flex-col overflow-hidden rounded-[14px] border border-white/[0.075] bg-[#090d11]">
+      <header className="border-b border-white/[0.08] bg-white/[0.018] px-4 py-4 sm:px-6">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0">
-            <p className="text-sm font-medium text-muted-foreground">正文预览</p>
-            <h1 className="mt-1 text-xl font-semibold">{chapterTitle}</h1>
+            <p className="text-xs font-medium text-muted-foreground">正文预览</p>
+            <h1 className="mt-1 text-lg font-semibold">{chapterTitle}</h1>
           </div>
           <div className="min-w-44">
             <p className="text-right text-sm font-semibold">
               {wordCount} / {wordCountTarget.min}-{wordCountTarget.max}
             </p>
-            <div className="mt-2 h-2 overflow-hidden rounded-full bg-muted">
+            <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/[0.055]">
               <div
-                className="h-full rounded-full bg-accent"
+                className="h-full rounded-full bg-[#dce7eb]"
                 style={{
                   width: `${Math.min(100, (wordCount / Math.max(wordCountTarget.min, 1)) * 100)}%`,
                 }}
@@ -387,7 +407,7 @@ export function StreamingManuscriptPanel({
         </div>
       </header>
 
-      <div className="border-b border-border bg-surface px-4 py-3 sm:px-6">
+      <div className="border-b border-white/[0.08] bg-white/[0.012] px-4 py-3 sm:px-6">
         <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
           <div className="flex flex-wrap gap-2 text-xs font-semibold text-muted-foreground">
             <span className="rounded-md bg-red-500/20 px-2 py-1">致命矛盾</span>
@@ -401,7 +421,7 @@ export function StreamingManuscriptPanel({
               role="tab"
               aria-selected={activeContentTab === "manuscript"}
               onClick={() => setActiveContentTab("manuscript")}
-              className="focus-ring rounded-md border border-border px-3 py-1 text-xs font-semibold aria-selected:bg-accent aria-selected:text-accent-foreground"
+              className="focus-ring rounded-full border border-white/[0.075] px-3 py-1.5 text-[11px] font-semibold aria-selected:border-white/[0.18] aria-selected:bg-white/[0.09] aria-selected:text-foreground"
             >
               正文
             </button>
@@ -410,7 +430,7 @@ export function StreamingManuscriptPanel({
               role="tab"
               aria-selected={activeContentTab === "world-rules"}
               onClick={() => setActiveContentTab("world-rules")}
-              className="focus-ring rounded-md border border-border px-3 py-1 text-xs font-semibold aria-selected:bg-accent aria-selected:text-accent-foreground"
+              className="focus-ring rounded-full border border-white/[0.075] px-3 py-1.5 text-[11px] font-semibold aria-selected:border-white/[0.18] aria-selected:bg-white/[0.09] aria-selected:text-foreground"
             >
               世界规则
             </button>
@@ -460,7 +480,7 @@ export function StreamingManuscriptPanel({
               aria-label="正文"
               data-testid="manuscript-text"
               onMouseUp={captureSelection}
-              className="mx-auto max-w-3xl whitespace-pre-wrap font-serif text-lg leading-9 text-foreground"
+              className="mx-auto max-w-3xl whitespace-pre-wrap font-serif text-[17px] leading-9 text-foreground"
             >
               {annotatedText}
             </div>

@@ -14,7 +14,9 @@ pub const JOB_PAYLOAD_MAX_BYTES: usize = 64 * 1024;
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CreateNovelRequest {
     pub title: String,
+    #[serde(default)]
     pub target_reader: String,
+    #[serde(default)]
     pub long_term_promise: String,
 }
 
@@ -725,16 +727,20 @@ pub struct GeneratePreviewResponse {
 impl CreateNovelRequest {
     pub fn validate(&self) -> Result<(), ValidationError> {
         validate_trimmed_chars(&self.title, NOVEL_TITLE_MAX_CHARS, "invalid_novel_title")?;
-        validate_trimmed_chars(
-            &self.target_reader,
-            TARGET_READER_MAX_CHARS,
-            "invalid_target_reader",
-        )?;
-        validate_trimmed_chars(
-            &self.long_term_promise,
-            LONG_TERM_PROMISE_MAX_CHARS,
-            "invalid_long_term_promise",
-        )?;
+        if !self.target_reader.trim().is_empty() {
+            validate_trimmed_chars(
+                &self.target_reader,
+                TARGET_READER_MAX_CHARS,
+                "invalid_target_reader",
+            )?;
+        }
+        if !self.long_term_promise.trim().is_empty() {
+            validate_trimmed_chars(
+                &self.long_term_promise,
+                LONG_TERM_PROMISE_MAX_CHARS,
+                "invalid_long_term_promise",
+            )?;
+        }
 
         Ok(())
     }
@@ -1025,6 +1031,18 @@ mod tests {
 
         let round_trip: CreateNovelResponse = serde_json::from_value(json).unwrap();
         assert_eq!(round_trip.title, "Ash Crown");
+    }
+
+    #[test]
+    fn create_novel_request_accepts_title_only_for_guided_setup() {
+        let request: CreateNovelRequest = serde_json::from_value(serde_json::json!({
+            "title": "归城"
+        }))
+        .expect("title-only creation should deserialize");
+
+        assert_eq!(request.target_reader, "");
+        assert_eq!(request.long_term_promise, "");
+        assert!(request.validate().is_ok());
     }
 
     #[test]

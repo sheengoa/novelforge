@@ -77,13 +77,13 @@ describe("language toggle", () => {
     expect(screen.getByLabelText("长期承诺")).toBeTruthy();
     expectNoRepresentativeOldEnglishCopy();
 
-    fireEvent.click(screen.getAllByRole("button", { name: "编辑器" })[0]);
+    fireEvent.click(screen.getAllByRole("link", { name: "小说" })[0]);
     expect(screen.getByRole("heading", { name: "编辑器" })).toBeTruthy();
     expect(screen.getByText("请先创建或选择一部小说。")).toBeTruthy();
     expect(screen.queryByText("第七章：债炉")).toBeNull();
     expectNoRepresentativeOldEnglishCopy();
 
-    fireEvent.click(screen.getAllByRole("button", { name: "设置" })[0]);
+    fireEvent.click(screen.getAllByRole("link", { name: "设置" })[0]);
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "设置" })).toBeTruthy();
     });
