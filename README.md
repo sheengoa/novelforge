@@ -30,6 +30,15 @@ Auditor Agent 自动审查章节，检测知识泄漏、设定矛盾等问题，
 ### V2 连载工作台
 编辑器提供 Agent 群聊 + 流式正文预览的分屏工作区，支持章节 CRUD、发布快照、总纲、世界观、人物库、主线进度板、偏差记录，以及「写下一章」闭环计划。
 
+### 界面预览
+
+下面是当前 Vite 工作台的桌面端和移动端截图。截图使用本地 Mock provider 和演示项目，仅用于展示布局与交互入口。
+
+<p align="center">
+  <img src="docs/screenshots/workbench-desktop.png" alt="NovelForge 工作台桌面端" width="720" />
+  <img src="docs/screenshots/workbench-mobile.png" alt="NovelForge 工作台移动端" width="260" />
+</p>
+
 ### 本地优先
 - 数据存本地 SQLite，不依赖任何云服务
 - API Key 只存环境变量，不落库、不入备份
@@ -224,6 +233,15 @@ Track main arcs, subplots, and hidden plotlines with forget-risk indicators to e
 
 ### V2 Series Workbench
 The editor includes a split Agent chat + streaming manuscript workbench, chapter CRUD, publish snapshots, master outline, world bible, character bible, plotline board, deviation log, and a one-click next-chapter closed-loop plan.
+
+### Interface Preview
+
+The screenshots below come from the current Vite workbench with the local Mock provider and demo data. They are for layout and interaction reference only.
+
+<p align="center">
+  <img src="docs/screenshots/workbench-desktop.png" alt="NovelForge desktop workbench" width="720" />
+  <img src="docs/screenshots/workbench-mobile.png" alt="NovelForge mobile workbench" width="260" />
+</p>
 
 ### Local-First
 - All data in local SQLite — no cloud dependency

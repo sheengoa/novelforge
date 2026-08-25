@@ -6,7 +6,11 @@
 /frontend/playwright-report
 /frontend/test-results
 /.env
-/docs/
+!/docs/
+/docs/*
+!/docs/screenshots/
+!/docs/screenshots/workbench-desktop.png
+!/docs/screenshots/workbench-mobile.png
 /*.sqlite
 /*.sqlite-shm
 /*.sqlite-wal
