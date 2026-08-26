@@ -26,6 +26,7 @@ async fn handle_command(command: Option<&str>, database_url: &str) -> anyhow::Re
 
     match command.unwrap_or("doctor") {
         "doctor" => Ok(run_doctor(database_url).await.render()),
+        "version" => Ok(render_version()),
         "demo-seed" => {
             let pool = novelforge_store::db::connect(database_url).await?;
             let result = novelforge_engine::demo_runtime::seed_demo(&pool).await?;
@@ -73,12 +74,17 @@ async fn run_restore(database_url: &str, backup_path: &str) -> anyhow::Result<St
     if !database_path.exists() {
         anyhow::bail!("restore requires database.sqlite");
     }
+    ensure_target_database_is_idle(&target_path).await?;
     let preflight = run_restore_preflight(&manifest_path, &database_path).await?;
 
     if let Some(parent) = target_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     std::fs::copy(database_path, &target_path)?;
+    // 覆盖后清理可能残留的 WAL/SHM，避免旧日志被应用到恢复出的数据库。
+    for suffix in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(PathBuf::from(format!("{}{suffix}", target_path.display())));
+    }
 
     let pool = novelforge_store::db::connect(database_url).await?;
     let rebuilt_projection_count = rebuild_restored_read_model_projections(&pool).await?;
@@ -90,6 +96,58 @@ async fn run_restore(database_url: &str, backup_path: &str) -> anyhow::Result<St
         preflight.render(),
         rebuilt_projection_count
     ))
+}
+
+/// 恢复前确认目标数据库当前没有活跃写入方：
+/// 无法取得写锁时拒绝执行，防止覆盖正在被服务使用的数据库。
+///
+/// 残留的 WAL/SHM 边车文件（如上次进程崩溃遗留）只输出警告——
+/// 它们会在覆盖完成后被强制删除，避免旧日志被应用到恢复出的数据库。
+async fn ensure_target_database_is_idle(target_path: &Path) -> anyhow::Result<()> {
+    use sqlx::Connection as _;
+    use std::str::FromStr;
+
+    if !target_path.exists() {
+        return Ok(());
+    }
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = PathBuf::from(format!("{}{suffix}", target_path.display()));
+        if sidecar.exists() {
+            eprintln!(
+                "warning: target database has a {suffix} sidecar file; \
+                 if a server is still running, stop it before restoring. \
+                 The stale sidecar will be removed after the restore."
+            );
+        }
+    }
+
+    let options = sqlx::sqlite::SqliteConnectOptions::from_str(&format!(
+        "sqlite://{}",
+        target_path.display()
+    ))?
+    .busy_timeout(std::time::Duration::from_millis(500));
+    let mut connection = sqlx::sqlite::SqliteConnection::connect_with(&options).await?;
+    if let Err(error) = sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut connection)
+        .await
+    {
+        anyhow::bail!(
+            "target database is locked by another process ({error}); \
+             stop the running server before restoring"
+        );
+    }
+    let _ = sqlx::query("ROLLBACK").execute(&mut connection).await;
+    connection.close().await?;
+
+    Ok(())
+}
+
+fn render_version() -> String {
+    format!(
+        "novelforge-cli {}\nsupported backup schema_version: {}",
+        env!("CARGO_PKG_VERSION"),
+        SUPPORTED_BACKUP_SCHEMA_VERSION
+    )
 }
 
 async fn rebuild_restored_read_model_projections(pool: &sqlx::SqlitePool) -> anyhow::Result<usize> {
@@ -232,6 +290,7 @@ fn write_manifest(output_dir: &Path, database_url: &str) -> anyhow::Result<()> {
     let manifest = serde_json::json!({
         "schema_version": 1,
         "created_at": created_at,
+        "cli_version": env!("CARGO_PKG_VERSION"),
         "database_url_redacted": redact_database_url(database_url),
     });
 
@@ -1072,5 +1131,127 @@ mod tests {
             .unwrap_err();
 
         assert_eq!(err.to_string(), "unknown command: wat");
+    }
+
+    #[tokio::test]
+    async fn version_command_reports_cli_version_and_backup_schema() {
+        let output = handle_command(Some("version"), "sqlite::memory:")
+            .await
+            .unwrap();
+
+        assert!(output.contains(env!("CARGO_PKG_VERSION")));
+        assert!(output.contains(&SUPPORTED_BACKUP_SCHEMA_VERSION.to_string()));
+    }
+
+    #[tokio::test]
+    async fn backup_manifest_records_cli_version() {
+        let database_url = test_database_url("manifest-version-source");
+        handle_command(Some("demo-seed"), &database_url)
+            .await
+            .unwrap();
+        let output_dir = std::env::temp_dir().join(format!(
+            "novelforge-manifest-version-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&output_dir);
+
+        handle_command(
+            Some(&format!("backup:{}", output_dir.display())),
+            &database_url,
+        )
+        .await
+        .unwrap();
+
+        let manifest: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(output_dir.join("manifest.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(manifest["cli_version"], env!("CARGO_PKG_VERSION"));
+    }
+
+    #[tokio::test]
+    async fn restore_cleans_stale_wal_sidecar_and_succeeds() {
+        let database_url = test_database_url("restore-wal-source");
+        handle_command(Some("demo-seed"), &database_url)
+            .await
+            .unwrap();
+        let output_dir = std::env::temp_dir().join(format!(
+            "novelforge-restore-wal-backup-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&output_dir);
+        handle_command(
+            Some(&format!("backup:{}", output_dir.display())),
+            &database_url,
+        )
+        .await
+        .unwrap();
+
+        let target_path = sqlite_file_path(&test_database_url("restore-wal-target")).unwrap();
+        std::fs::create_dir_all(target_path.parent().unwrap()).unwrap();
+        std::fs::write(target_path.with_extension("sqlite-wal"), b"stale wal").unwrap();
+
+        handle_command(
+            Some(&format!("restore:{}", output_dir.display())),
+            &format!("sqlite://{}", target_path.display()),
+        )
+        .await
+        .expect("stale sidecar should only warn, not block restore");
+
+        assert!(
+            !target_path.with_extension("sqlite-wal").exists(),
+            "stale WAL sidecar must be removed after restore"
+        );
+    }
+
+    #[tokio::test]
+    async fn restore_rejects_locked_target_database() {
+        use sqlx::Connection as _;
+        use std::str::FromStr;
+
+        let source_url = test_database_url("restore-lock-source");
+        handle_command(Some("demo-seed"), &source_url)
+            .await
+            .unwrap();
+        let output_dir = std::env::temp_dir().join(format!(
+            "novelforge-restore-lock-backup-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&output_dir);
+        handle_command(
+            Some(&format!("backup:{}", output_dir.display())),
+            &source_url,
+        )
+        .await
+        .unwrap();
+
+        // 目标库存在且被外部连接以写事务锁住，模拟正在运行的服务。
+        let target_url = test_database_url("restore-lock-target");
+        handle_command(Some("demo-seed"), &target_url)
+            .await
+            .unwrap();
+        let options = sqlx::sqlite::SqliteConnectOptions::from_str(&format!(
+            "sqlite://{}",
+            sqlite_file_path(&target_url).unwrap().display()
+        ))
+        .unwrap()
+        .busy_timeout(std::time::Duration::from_millis(100));
+        let mut holder = sqlx::sqlite::SqliteConnection::connect_with(&options)
+            .await
+            .unwrap();
+        sqlx::query("BEGIN IMMEDIATE")
+            .execute(&mut holder)
+            .await
+            .unwrap();
+
+        let error = handle_command(
+            Some(&format!("restore:{}", output_dir.display())),
+            &target_url,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("locked by another process"));
+
+        holder.close().await.unwrap();
     }
 }

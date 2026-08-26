@@ -21,8 +21,60 @@ pub async fn connect_with_max_connections(
         .connect_with(options)
         .await?;
     configure_sqlite_runtime(&pool, sqlite_file_path(database_url).is_some()).await?;
+    snapshot_before_migration(database_url, &pool).await;
     sqlx::migrate!("./migrations").run(&pool).await?;
     Ok(pool)
+}
+
+/// 文件库存在待应用的新迁移时，先落一个迁移前快照，保证升级可回退。
+///
+/// 快照失败只记录告警，不阻塞启动；内存库跳过。
+async fn snapshot_before_migration(database_url: &str, pool: &SqlitePool) {
+    let Some(db_path) = sqlite_file_path(database_url) else {
+        return;
+    };
+    let Ok(pending) = pending_migration_count(pool).await else {
+        return;
+    };
+    if pending == 0 {
+        return;
+    }
+
+    let backup_dir = db_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(|parent| parent.join("backups"))
+        .unwrap_or_else(|| PathBuf::from("backups"));
+    if let Err(error) = std::fs::create_dir_all(&backup_dir) {
+        tracing::warn!(error = %error, "pre-migration snapshot directory creation failed");
+        return;
+    }
+    let created_at = time::OffsetDateTime::now_utc().unix_timestamp_nanos();
+    let target = backup_dir.join(format!("pre-migrate-{created_at}.sqlite"));
+    let escaped = target.to_string_lossy().replace('\'', "''");
+    match sqlx::query(&format!("VACUUM main INTO '{escaped}'"))
+        .execute(pool)
+        .await
+    {
+        Ok(_) => tracing::info!(
+            path = %target.display(),
+            pending_migrations = pending,
+            "pre-migration snapshot created"
+        ),
+        Err(error) => {
+            tracing::warn!(error = %error, "pre-migration snapshot failed; continuing migration")
+        }
+    }
+}
+
+async fn pending_migration_count(pool: &SqlitePool) -> Result<u64> {
+    let applied: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations")
+        .fetch_optional(pool)
+        .await?
+        .unwrap_or(0);
+    let total = sqlx::migrate!("./migrations").iter().count() as i64;
+
+    Ok((total - applied).max(0) as u64)
 }
 
 pub async fn connect_memory() -> Result<SqlitePool> {
