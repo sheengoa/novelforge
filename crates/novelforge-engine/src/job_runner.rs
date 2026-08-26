@@ -1,5 +1,6 @@
 use anyhow::{bail, Result};
 use novelforge_core::ids::{ChapterId, NovelId};
+use novelforge_llm::config::ProviderConfig;
 use novelforge_llm::provider::{LlmProvider, LlmRequest};
 use novelforge_store::job_queue::{self, QueueJob};
 use serde::Deserialize;
@@ -7,6 +8,9 @@ use serde_json::Value;
 use sqlx::SqlitePool;
 
 const MAX_REVISION_REPAIR_ATTEMPTS: usize = 3;
+
+/// 队列 worker 消费的任务类型白名单；其余类型仍由请求线程自行 spawn。
+pub const WORKER_JOB_KINDS: [&str; 2] = ["revision_repair", "write_series"];
 
 pub async fn enqueue_background_job(
     pool: &SqlitePool,
@@ -23,6 +27,187 @@ pub async fn cancel_background_job(pool: &SqlitePool, queue_job_id: &str) -> Res
 
 pub async fn retry_background_job(pool: &SqlitePool, queue_job_id: &str) -> Result<u64> {
     job_queue::retry_job(pool, queue_job_id).await
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct WriteSeriesPayload {
+    start_chapter_index: u32,
+    chapter_count: u32,
+    #[serde(default)]
+    title_prefix: String,
+    goal: String,
+}
+
+/// 执行 write_series 任务：为目标范围内的空白章节逐章生成正文。
+///
+/// 已有正文的章节直接跳过，保证任务重试或中断恢复后不会重复生成。
+pub async fn run_write_series_job(
+    pool: &SqlitePool,
+    queue_job_id: &str,
+    provider: Option<&dyn LlmProvider>,
+) -> Result<u32> {
+    let Some(job) = job_queue::load_job(pool, queue_job_id).await? else {
+        bail!("write series job not found: {queue_job_id}");
+    };
+    if job.job_kind != "write_series" {
+        bail!("unsupported job kind for write series: {}", job.job_kind);
+    }
+    let Some(novel_id) = job.novel_id else {
+        bail!("write series job missing novel id: {queue_job_id}");
+    };
+    let payload: WriteSeriesPayload = serde_json::from_value(job.payload_json.clone())
+        .map_err(|error| anyhow::anyhow!("write series payload invalid: {error}"))?;
+    let writer = provider.unwrap_or(&novelforge_llm::mock::MockProvider);
+
+    job_queue::update_job_progress(pool, queue_job_id, "running", "write_series_started", 5)
+        .await?;
+
+    let mut chapters = crate::series::persistence::list_chapters(pool, novel_id).await?;
+    chapters.retain(|chapter| {
+        chapter.index >= payload.start_chapter_index
+            && chapter.index < payload.start_chapter_index + payload.chapter_count
+    });
+    chapters.sort_by_key(|chapter| chapter.index);
+
+    let total = chapters.len().max(1);
+    let mut written = 0u32;
+    for (done, chapter) in chapters.iter().enumerate() {
+        if chapter
+            .content
+            .as_deref()
+            .is_some_and(|text| !text.trim().is_empty())
+        {
+            continue;
+        }
+
+        let prompt = write_series_prompt(&chapter.title, goal_text(&payload));
+        let response = writer
+            .complete(LlmRequest::new("write_series", prompt))
+            .await?;
+        let content = response.text.trim().to_owned();
+        if content.is_empty() {
+            bail!(
+                "write series produced empty content for chapter {}",
+                chapter.index
+            );
+        }
+
+        let mut updated = chapter.clone();
+        updated.content = Some(content);
+        updated.word_count = updated
+            .content
+            .as_deref()
+            .map(|text| text.chars().count() as u32)
+            .unwrap_or(0);
+        crate::series::persistence::save_chapter_with_event(pool, &updated).await?;
+        written += 1;
+
+        let percent = (5.0 + ((done + 1) as f64 / total as f64) * 90.0) as u8;
+        job_queue::update_job_progress(
+            pool,
+            queue_job_id,
+            "running",
+            &format!("writing_chapter_{}", chapter.index),
+            percent.min(95),
+        )
+        .await?;
+    }
+
+    job_queue::update_job_progress(
+        pool,
+        queue_job_id,
+        "succeeded",
+        "write_series_completed",
+        100,
+    )
+    .await?;
+
+    Ok(written)
+}
+
+fn goal_text(payload: &WriteSeriesPayload) -> &str {
+    payload.goal.trim()
+}
+
+fn write_series_prompt(title: &str, goal: &str) -> String {
+    format!(
+        "你是连载小说写手。请围绕总目标为《{title}》写出完整一章正文，\
+保持人物动机、世界规则与剧情线连续，正文使用中文叙述，不要输出解释。\n\n总目标：{goal}"
+    )
+}
+
+/// 领取并执行一个待处理任务；返回本轮是否执行了任务。
+///
+/// 失败时记录 attempt 并转回 retry_queued；达到最大重试次数后停留在 failed，
+/// 由用户决定是否手动重试。供 server 启动的队列 worker 循环调用。
+pub async fn run_one_pending_job(pool: &SqlitePool) -> Result<bool> {
+    let Some(job) = job_queue::claim_next_job(pool, &WORKER_JOB_KINDS).await? else {
+        return Ok(false);
+    };
+
+    let result = execute_claimed_job(pool, &job).await;
+    if let Err(error) = result {
+        tracing::error!(
+            error = %error,
+            queue_job_id = %job.queue_job_id,
+            "background job execution failed"
+        );
+        mark_failed_with_retry(pool, &job.queue_job_id, &failure_step(&error)).await;
+    }
+
+    Ok(true)
+}
+
+async fn execute_claimed_job(pool: &SqlitePool, job: &QueueJob) -> Result<()> {
+    match job.job_kind.as_str() {
+        "write_series" => {
+            let provider = worker_provider(pool).await?;
+            run_write_series_job(pool, &job.queue_job_id, provider.as_deref())
+                .await
+                .map(|_| ())
+        }
+        "revision_repair" => run_revision_repair_job(pool, &job.queue_job_id)
+            .await
+            .map(|_| ()),
+        other => bail!("worker does not support job kind: {other}"),
+    }
+}
+
+/// 按数据库配置构造真实 Provider；未配置或 mock 时返回 None（执行器走本地兜底）。
+async fn worker_provider(pool: &SqlitePool) -> Result<Option<Box<dyn LlmProvider>>> {
+    let settings = novelforge_store::settings::load_provider_settings(pool)
+        .await?
+        .filter(|settings| settings.provider_kind != "mock");
+    let Some(settings) = settings else {
+        return Ok(None);
+    };
+    novelforge_llm::factory::build_provider(ProviderConfig {
+        provider_kind: settings.provider_kind,
+        base_url: settings.base_url,
+        model: settings.model,
+        api_key_env: settings.api_key_env,
+        allow_local_base_url: settings.allow_local_base_url,
+    })
+    .map(Some)
+}
+
+async fn mark_failed_with_retry(pool: &SqlitePool, queue_job_id: &str, step: &str) {
+    if let Err(error) = job_queue::update_job_progress(pool, queue_job_id, "failed", step, 0).await
+    {
+        tracing::warn!(error = %error, "failed to mark background job failed");
+        return;
+    }
+    let _ = job_queue::record_attempt(pool, queue_job_id, "failed", Some(step)).await;
+    // 达到最大重试次数时 retry_job 内部报错，任务保持在 failed 终态。
+    if let Err(error) = job_queue::retry_job(pool, queue_job_id).await {
+        tracing::info!(error = %error, "background job left in failed state");
+    }
+}
+
+fn failure_step(error: &anyhow::Error) -> String {
+    let message = error.to_string();
+    let shortened: String = message.chars().take(80).collect();
+    format!("failed: {shortened}")
 }
 
 pub async fn run_revision_repair_job(pool: &SqlitePool, queue_job_id: &str) -> Result<String> {
@@ -427,6 +612,165 @@ mod tests {
             .unwrap();
         assert_eq!(retry_attempt, 1);
         assert_eq!(retried.status, "retry_queued");
+    }
+
+    async fn seed_series_chapter(
+        pool: &SqlitePool,
+        novel_id: NovelId,
+        index: u32,
+        content: Option<String>,
+    ) -> Chapter {
+        let chapter = Chapter {
+            id: ChapterId::new(),
+            novel_id,
+            index,
+            title: format!("第{index}章"),
+            status: crate::series::chapter::ChapterStatus::Draft,
+            draft: None,
+            content: content.clone(),
+            annotations: vec![],
+            word_count: content
+                .as_deref()
+                .map(|t| t.chars().count() as u32)
+                .unwrap_or(0),
+            length_target_min: None,
+            length_target_max: None,
+            body: None,
+            final_verdict: None,
+            published_at: None,
+        };
+        crate::series::persistence::save_chapter(pool, &chapter)
+            .await
+            .unwrap();
+        chapter
+    }
+
+    fn write_series_payload() -> Value {
+        serde_json::json!({
+            "start_chapter_index": 1,
+            "chapter_count": 2,
+            "title_prefix": "第",
+            "goal": "主角在绝境中完成第一次突破",
+        })
+    }
+
+    #[tokio::test]
+    async fn write_series_job_generates_blank_chapters_and_skips_existing_content() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let novel_id = NovelId::new();
+        seed_series_chapter(&pool, novel_id, 1, None).await;
+        seed_series_chapter(
+            &pool,
+            novel_id,
+            2,
+            Some("已有正文，不应被覆盖。".to_owned()),
+        )
+        .await;
+
+        let job = enqueue_background_job(
+            &pool,
+            Some(novel_id),
+            "write_series",
+            write_series_payload(),
+        )
+        .await
+        .unwrap();
+
+        let written = run_write_series_job(&pool, &job.queue_job_id, None)
+            .await
+            .unwrap();
+
+        assert_eq!(written, 1);
+        let chapters = crate::series::persistence::list_chapters(&pool, novel_id)
+            .await
+            .unwrap();
+        let first = chapters.iter().find(|c| c.index == 1).unwrap();
+        let second = chapters.iter().find(|c| c.index == 2).unwrap();
+        assert!(
+            first
+                .content
+                .as_deref()
+                .is_some_and(|t| !t.trim().is_empty()),
+            "blank chapter should be generated"
+        );
+        assert_eq!(second.content.as_deref(), Some("已有正文，不应被覆盖。"));
+
+        let completed = job_queue::load_job(&pool, &job.queue_job_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(completed.status, "succeeded");
+        assert_eq!(completed.progress_percent, 100);
+    }
+
+    #[tokio::test]
+    async fn run_one_pending_job_completes_write_series_end_to_end() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let novel_id = NovelId::new();
+        seed_series_chapter(&pool, novel_id, 1, None).await;
+        seed_series_chapter(&pool, novel_id, 2, None).await;
+
+        let job = enqueue_background_job(
+            &pool,
+            Some(novel_id),
+            "write_series",
+            write_series_payload(),
+        )
+        .await
+        .unwrap();
+
+        // 模拟进程重启后的滞留任务：worker 应能直接领取 queued 任务并推进到完成。
+        let executed = run_one_pending_job(&pool).await.unwrap();
+        assert!(executed);
+
+        let completed = job_queue::load_job(&pool, &job.queue_job_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(completed.status, "succeeded");
+        let chapters = crate::series::persistence::list_chapters(&pool, novel_id)
+            .await
+            .unwrap();
+        assert!(chapters
+            .iter()
+            .all(|c| c.content.as_deref().is_some_and(|t| !t.trim().is_empty())));
+
+        let next = run_one_pending_job(&pool).await.unwrap();
+        assert!(!next, "idle queue should report no work");
+    }
+
+    #[tokio::test]
+    async fn run_one_pending_job_requeues_failed_write_series_with_invalid_payload() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let novel_id = NovelId::new();
+
+        let job = enqueue_background_job(
+            &pool,
+            Some(novel_id),
+            "write_series",
+            serde_json::json!({ "goal": "缺少章节范围字段" }),
+        )
+        .await
+        .unwrap();
+
+        run_one_pending_job(&pool).await.unwrap();
+
+        let retried = job_queue::load_job(&pool, &job.queue_job_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            retried.status, "retry_queued",
+            "first failure should requeue"
+        );
+        let attempts: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM job_attempts WHERE queue_job_id = ?")
+                .bind(&job.queue_job_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        // 一次 failed attempt + retry_job 记录的一次 retry_queued attempt。
+        assert_eq!(attempts, 2);
     }
 
     #[tokio::test]

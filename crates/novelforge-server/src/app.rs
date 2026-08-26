@@ -32,6 +32,7 @@ const DEFAULT_MAX_CONCURRENT_REQUESTS: usize = 50;
 const DEFAULT_INTERRUPTED_JOB_THRESHOLD_SECS: i128 = 5 * 60;
 const JOB_WATCHDOG_INTERVAL_SECS: u64 = 60;
 const WAL_CHECKPOINT_INTERVAL_SECS: u64 = 300;
+const JOB_WORKER_POLL_INTERVAL_SECS: u64 = 1;
 
 /// 加载 `.env`，不覆盖进程环境中已经提供的值。
 ///
@@ -218,6 +219,23 @@ pub async fn app_with_config(config: &ServerConfig) -> anyhow::Result<Router> {
                 .await
             {
                 tracing::warn!(error = %err, "WAL checkpoint failed");
+            }
+        }
+    });
+
+    // Background: job queue worker. 领取 queued/retry_queued 任务并执行，
+    // 进程重启后滞留任务会在此被自动恢复，无需人工干预。
+    let worker_pool = pool.clone();
+    tokio::spawn(async move {
+        let idle = std::time::Duration::from_secs(JOB_WORKER_POLL_INTERVAL_SECS);
+        loop {
+            match novelforge_engine::job_runner::run_one_pending_job(&worker_pool).await {
+                Ok(true) => continue,
+                Ok(false) => tokio::time::sleep(idle).await,
+                Err(error) => {
+                    tracing::warn!(error = %error, "job worker iteration failed");
+                    tokio::time::sleep(idle).await;
+                }
             }
         }
     });

@@ -65,6 +65,7 @@ impl JobStatus {
                 | (Self::Queued, Self::CancelRequested)
                 | (Self::RetryQueued, Self::Running)
                 | (Self::RetryQueued, Self::CancelRequested)
+                | (Self::Running, Self::Running)
                 | (Self::Running, Self::Succeeded)
                 | (Self::Running, Self::Failed)
                 | (Self::Running, Self::CancelRequested)
@@ -376,6 +377,55 @@ pub async fn list_jobs_for_novel(pool: &SqlitePool, novel_id: NovelId) -> Result
             },
         )
         .collect()
+}
+
+/// 按创建顺序原子领取一个指定类型的待处理任务（queued/retry_queued → running）。
+///
+/// 条件 UPDATE 保证并发领取不会重复消费；未命中（已被其他执行方抢走）返回 None。
+/// 领取成功后记录 JobProgressUpdated 域事件，保持事件流与行数据一致。
+pub async fn claim_next_job(pool: &SqlitePool, job_kinds: &[&str]) -> Result<Option<QueueJob>> {
+    if job_kinds.is_empty() {
+        return Ok(None);
+    }
+    let placeholders = job_kinds.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
+    let select_sql = format!(
+        r#"
+        SELECT queue_job_id
+        FROM job_queue
+        WHERE status IN ('queued', 'retry_queued') AND job_kind IN ({placeholders})
+        ORDER BY created_at ASC, queue_job_id ASC
+        LIMIT 1
+        "#
+    );
+    let mut select = sqlx::query_scalar::<_, String>(&select_sql);
+    for kind in job_kinds {
+        select = select.bind(kind);
+    }
+    let Some(queue_job_id) = select.fetch_optional(pool).await? else {
+        return Ok(None);
+    };
+
+    let claim_sql = r#"
+        UPDATE job_queue
+        SET status = 'running', progress_step = 'claimed', progress_percent = 0, updated_at = ?
+        WHERE queue_job_id = ? AND status IN ('queued', 'retry_queued')
+        "#
+    .to_string();
+    let result = sqlx::query(&claim_sql)
+        .bind(now_nanos())
+        .bind(&queue_job_id)
+        .execute(pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Ok(None);
+    }
+
+    let job = load_job(pool, &queue_job_id).await?;
+    if let Some(job) = &job {
+        record_job_progress_updated_event(pool, job).await?;
+    }
+
+    Ok(job)
 }
 
 pub async fn record_attempt(
@@ -852,5 +902,85 @@ mod tests {
         assert_eq!(interrupted, 1);
         assert_eq!(failed.status, "failed");
         assert_eq!(failed.progress_step, "interrupted");
+    }
+
+    #[tokio::test]
+    async fn claim_next_job_claims_oldest_supported_kind_atomically() {
+        let novel_id = NovelId(Uuid::now_v7());
+        let pool = crate::db::connect_memory().await.unwrap();
+        let older = enqueue_job(&pool, Some(novel_id), "write_series", serde_json::json!({}))
+            .await
+            .unwrap();
+        sqlx::query("UPDATE job_queue SET created_at = '1' WHERE queue_job_id = ?")
+            .bind(&older.queue_job_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let newer = enqueue_job(
+            &pool,
+            Some(novel_id),
+            "revision_repair",
+            serde_json::json!({}),
+        )
+        .await
+        .unwrap();
+        // 白名单之外的类型不应被领取。
+        let unsupported = enqueue_job(
+            &pool,
+            Some(novel_id),
+            "generate_preview",
+            serde_json::json!({}),
+        )
+        .await
+        .unwrap();
+
+        let claimed = claim_next_job(&pool, &["revision_repair", "write_series"])
+            .await
+            .unwrap()
+            .expect("oldest supported job should be claimed");
+        assert_eq!(claimed.queue_job_id, older.queue_job_id);
+        assert_eq!(claimed.status, "running");
+
+        let second = claim_next_job(&pool, &["revision_repair", "write_series"])
+            .await
+            .unwrap()
+            .expect("second supported job should be claimed");
+        assert_eq!(second.queue_job_id, newer.queue_job_id);
+
+        let none = claim_next_job(&pool, &["revision_repair", "write_series"])
+            .await
+            .unwrap();
+        assert!(none.is_none(), "unsupported kinds must stay queued");
+        let untouched = load_job(&pool, &unsupported.queue_job_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(untouched.status, "queued");
+    }
+
+    #[tokio::test]
+    async fn claim_records_progress_event_for_event_stream_consistency() {
+        let novel_id = NovelId(Uuid::now_v7());
+        let pool = crate::db::connect_memory().await.unwrap();
+        let job = enqueue_job(&pool, Some(novel_id), "write_series", serde_json::json!({}))
+            .await
+            .unwrap();
+
+        claim_next_job(&pool, &["write_series"]).await.unwrap();
+
+        let events = crate::EventStore::new(pool)
+            .load_all(novel_id)
+            .await
+            .unwrap();
+        let progress_events: Vec<_> = events
+            .iter()
+            .filter(|event| event.event_type == DomainEventType::JobProgressUpdated)
+            .collect();
+        assert_eq!(progress_events.len(), 1);
+        assert_eq!(
+            progress_events[0].payload_json["status"],
+            serde_json::json!("running")
+        );
+        assert_eq!(job.job_kind, "write_series");
     }
 }
