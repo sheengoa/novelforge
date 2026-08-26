@@ -1,0 +1,1692 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NovelForge V2 — 烬皇 · 多 Agent 群聊协作工作台</title>
+<style>
+  /* ══════════════════════════════════════════════════════════════
+     Design Tokens
+     ══════════════════════════════════════════════════════════════ */
+  :root {
+    --bg:             #faf8f3;
+    --surface:        #ffffff;
+    --border:         #e8e2d9;
+    --text-primary:   #1a1815;
+    --text-secondary: #6b6560;
+    --text-muted:     #9a948c;
+    --accent:         #c44233;
+    --accent-dim:     #f2e8e6;
+
+    --agent-director:    #c44233;
+    --agent-outliner:    #3a6a9e;
+    --agent-writer:      #5b7a4c;
+    --agent-auditor:     #d97706;
+    --agent-continuity:  #7c3aed;
+    --agent-polisher:    #8b6d4a;
+
+    --chat-bubble-agent: #f4f0ea;
+    --chat-bubble-user:  #ede8f2;
+
+    --radius-sm: 6px;
+    --radius-md: 10px;
+
+    --font-display: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "SimSun", "KaiTi", serif;
+    --font-body:    "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+
+    --topbar-h:  52px;
+
+    --split-pct: 40%;
+  }
+
+  /* ══════════════════════════════════════════════════════════════
+     Reset
+     ══════════════════════════════════════════════════════════════ */
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  html { font-size: 15px; }
+  body {
+    font-family: var(--font-body);
+    background: var(--bg);
+    color: var(--text-primary);
+    line-height: 1.6;
+    overflow: hidden;
+  }
+
+  /* ══════════════════════════════════════════════════════════════
+     App Shell — full-width column
+     ══════════════════════════════════════════════════════════════ */
+  .app { display: flex; flex-direction: column; height: 100dvh; }
+
+  /* ── Top Bar ── */
+  .topbar {
+    height: var(--topbar-h);
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 20px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .topbar-left { display: flex; align-items: center; gap: 14px; }
+  .topbar-brand {
+    font-family: var(--font-display);
+    font-size: 1.05rem; font-weight: 700;
+    color: var(--accent); letter-spacing: 0.02em;
+  }
+  .topbar-novel {
+    display: flex; align-items: center; gap: 8px;
+    padding: 4px 12px; background: var(--bg);
+    border-radius: var(--radius-sm);
+    font-size: 0.9rem; font-weight: 600;
+  }
+  .topbar-novel-arrow { color: var(--text-muted); font-size: 0.8rem; }
+  .topbar-actions { display: flex; align-items: center; gap: 10px; }
+  .topbar-btn {
+    padding: 6px 16px;
+    border: 1px solid var(--border); border-radius: var(--radius-sm);
+    background: var(--surface);
+    font-size: 0.85rem; font-family: var(--font-body);
+    color: var(--text-secondary); cursor: default;
+  }
+  .topbar-btn.primary {
+    background: var(--accent); color: #fff;
+    border-color: var(--accent); font-weight: 600;
+  }
+  .topbar-btn.cancel-write {
+    display: none; background: var(--surface); color: var(--accent);
+    border-color: var(--accent); font-weight: 600; cursor: default;
+  }
+  .topbar-btn.cancel-write.visible { display: inline-block; }
+
+  /* ══════════════════════════════════════════════════════════════
+     Writing Progress Indicator
+     ══════════════════════════════════════════════════════════════ */
+  .progress-bar {
+    display: flex; align-items: center; gap: 14px;
+    padding: 0 20px; height: 32px; flex-shrink: 0;
+    background: var(--surface); border-bottom: 1px solid var(--border);
+    font-size: 0.78rem; color: var(--text-secondary);
+  }
+  .progress-label { font-weight: 600; color: var(--text-primary); white-space: nowrap; }
+  .progress-track { flex: 1; height: 3px; background: var(--bg); border-radius: 2px; overflow: hidden; min-width: 40px; }
+  .progress-fill { display: block; height: 100%; background: var(--accent); border-radius: 2px; transition: width 0.5s; }
+  .progress-words { color: var(--text-muted); white-space: nowrap; }
+
+  /* ══════════════════════════════════════════════════════════════
+     Workbench Body
+     ══════════════════════════════════════════════════════════════ */
+  .workbench {
+    flex: 1; display: flex; flex-direction: column;
+    min-height: 0;
+  }
+
+  .export-btn {
+    padding: 5px 14px;
+    border: 1px solid var(--border); border-radius: var(--radius-sm);
+    background: var(--surface);
+    font-size: 0.8rem; font-family: var(--font-body);
+    color: var(--text-secondary); cursor: default;
+    display: flex; align-items: center; gap: 6px;
+  }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+
+  /* ══════════════════════════════════════════════════════════════
+     Main Split: Chat | Divider | Right Panel
+     ══════════════════════════════════════════════════════════════ */
+  .split {
+    flex: 1; display: grid;
+    grid-template-columns: var(--split-pct) 8px 1fr;
+    min-height: 0;
+  }
+
+  /* ── Chat Panel (Left) ── */
+  .chat-panel {
+    display: flex; flex-direction: column;
+    background: var(--surface); min-width: 0;
+  }
+  .chat-header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 12px 18px; border-bottom: 1px solid var(--border);
+  }
+  .chat-header h2 {
+    font-size: 0.95rem; font-weight: 600;
+    display: flex; align-items: center; gap: 8px;
+  }
+  .chat-header h2 .live-dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: #4ade80; animation: pulse 2s ease-in-out infinite;
+  }
+  .chat-agent-count {
+    font-size: 0.78rem; color: var(--text-muted);
+    background: var(--bg); padding: 3px 10px; border-radius: 20px;
+    cursor: pointer; position: relative; user-select: none;
+    transition: all 0.15s;
+  }
+  .chat-agent-count:hover { background: var(--border); color: var(--text-secondary); }
+
+  /* Agent popup */
+  .agent-popup {
+    position: fixed; z-index: 60;
+    width: 260px;
+    background: var(--surface);
+    border: 1px solid var(--border); border-radius: var(--radius-md);
+    box-shadow: 0 4px 20px rgba(0,0,0,0.1);
+    padding: 14px;
+    display: none;
+  }
+  .agent-popup.visible { display: block; animation: popIn 0.15s ease-out; }
+  @keyframes popIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: translateY(0); } }
+  .agent-popup-title {
+    font-size: 0.8rem; font-weight: 600; color: var(--text-primary);
+    margin-bottom: 10px; padding-bottom: 8px;
+    border-bottom: 1px solid var(--border);
+  }
+  .agent-popup-list { display: flex; flex-direction: column; gap: 8px; }
+  .agent-popup-item {
+    display: flex; align-items: center; gap: 10px;
+    padding: 6px 8px; border-radius: var(--radius-sm);
+    font-size: 0.8rem;
+  }
+  .agent-popup-dot {
+    width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0;
+  }
+  .agent-popup-dot.online  { background: #4ade80; }
+  .agent-popup-dot.offline { background: var(--text-muted); }
+  .agent-popup-name { font-weight: 600; flex: 1; }
+  .agent-popup-role { font-size: 0.72rem; color: var(--text-muted); }
+  .agent-popup-status {
+    font-size: 0.72rem; padding: 1px 8px; border-radius: 10px;
+    background: #f0fdf4; color: #166534;
+  }
+  .agent-popup-status.idle {
+    background: var(--bg); color: var(--text-muted);
+  }
+
+  /* Messages */
+  .chat-messages {
+    flex: 1; overflow-y: auto;
+    padding: 14px 18px;
+    display: flex; flex-direction: column; gap: 12px;
+  }
+  .msg { display: flex; gap: 10px; max-width: 92%; animation: fadeUp 0.35s ease-out both; }
+  @keyframes fadeUp { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+  .msg:nth-child(1) { animation-delay: 0.05s; }
+  .msg:nth-child(2) { animation-delay: 0.15s; }
+  .msg:nth-child(3) { animation-delay: 0.25s; }
+  .msg:nth-child(4) { animation-delay: 0.35s; }
+  .msg:nth-child(5) { animation-delay: 0.45s; }
+  .msg.user { align-self: flex-end; flex-direction: row-reverse; }
+
+  .msg-avatar {
+    width: 32px; height: 32px; border-radius: 50%; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 0.75rem; font-weight: 700; color: #fff;
+  }
+  .msg-avatar.director   { background: var(--agent-director);   }
+  .msg-avatar.outliner   { background: var(--agent-outliner);   }
+  .msg-avatar.writer     { background: var(--agent-writer);     }
+  .msg-avatar.auditor    { background: var(--agent-auditor);    }
+  .msg-avatar.continuity { background: var(--agent-continuity); }
+  .msg-avatar.polisher   { background: var(--agent-polisher);   }
+  .msg-avatar.user-av    { background: #7c6ba0; }
+
+  .msg-body { display: flex; flex-direction: column; gap: 3px; }
+  .msg-author { font-size: 0.76rem; font-weight: 600; color: var(--text-secondary); }
+  .msg-time { font-size: 0.7rem; color: var(--text-muted); margin-left: 6px; }
+  .msg.user .msg-author { text-align: right; }
+
+  .msg-bubble { padding: 10px 14px; border-radius: var(--radius-md); font-size: 0.86rem; line-height: 1.65; }
+  .msg:not(.user) .msg-bubble { background: var(--chat-bubble-agent); border-top-left-radius: 2px; }
+  .msg.user .msg-bubble        { background: var(--chat-bubble-user);  border-top-right-radius: 2px; }
+  .msg-bubble p + p { margin-top: 6px; }
+
+  /* Quote chip inside a message bubble */
+  .quote-chip {
+    display: block; margin-bottom: 6px; padding: 6px 10px;
+    background: var(--surface); border-left: 3px solid var(--text-muted);
+    border-radius: 4px; font-size: 0.8rem; color: var(--text-muted);
+    font-style: italic; max-height: 4.5em; overflow: hidden;
+  }
+
+  /* Quick Replies */
+  .chat-quick-replies {
+    display: flex; flex-wrap: wrap; gap: 6px;
+    padding: 8px 18px; border-top: 1px solid var(--border);
+  }
+  .quick-reply {
+    padding: 4px 12px; border: 1px solid var(--border);
+    border-radius: var(--radius-sm); background: var(--surface);
+    font-size: 0.78rem; font-family: var(--font-body);
+    color: var(--text-secondary); cursor: pointer;
+    white-space: nowrap; transition: all 0.15s;
+  }
+  .quick-reply:hover { border-color: var(--accent); color: var(--accent); }
+
+  /* Intervention card (pipeline pause for human decision) */
+  .intervention-card {
+    margin: 8px 0; padding: 12px 14px;
+    border-left: 3px solid #d97706;
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+    background: linear-gradient(90deg, #fefce8 0%, transparent 100%);
+    font-family: var(--font-body); font-size: 0.85rem;
+  }
+  .intervention-header {
+    display: flex; align-items: center; gap: 8px; margin-bottom: 6px;
+  }
+  .intervention-badge {
+    font-size: 0.72rem; font-weight: 700; color: #d97706;
+    background: #fef3c7; padding: 2px 8px; border-radius: 10px;
+  }
+  .intervention-point {
+    font-size: 0.72rem; color: var(--text-muted);
+  }
+  .intervention-desc {
+    font-size: 0.82rem; color: var(--text-secondary); line-height: 1.55; margin-bottom: 10px;
+  }
+  .intervention-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .intervention-btn {
+    padding: 4px 14px; border-radius: var(--radius-sm); font-size: 0.78rem;
+    font-family: var(--font-body); cursor: pointer; border: 1px solid var(--border);
+    background: var(--surface); color: var(--text-primary);
+    transition: all 0.15s;
+  }
+  .intervention-btn:hover { border-color: #d97706; color: #d97706; }
+  .intervention-btn.primary { background: #d97706; color: #fff; border-color: #d97706; }
+  .intervention-btn.primary:hover { background: #b45309; }
+  .intervention-resolved {
+    font-size: 0.78rem; color: var(--text-muted); font-style: italic;
+  }
+
+  /* Chat Input */
+  .chat-input-area {
+    display: flex; flex-direction: column; gap: 6px;
+    padding: 10px 18px; border-top: 1px solid var(--border);
+  }
+  /* Quoted text preview above input */
+  .quote-preview {
+    display: none;
+    padding: 6px 10px; background: var(--accent-dim);
+    border-left: 3px solid var(--accent); border-radius: 4px;
+    font-size: 0.78rem; color: var(--text-secondary);
+    position: relative;
+  }
+  .quote-preview.visible { display: flex; align-items: flex-start; gap: 8px; }
+  .quote-preview-text { flex: 1; font-style: italic; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .quote-preview-remove {
+    flex-shrink: 0; width: 18px; height: 18px; border: none; background: none;
+    color: var(--text-muted); cursor: pointer; font-size: 1rem; line-height: 1;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .quote-preview-remove:hover { color: var(--accent); }
+  .chat-input-row { display: flex; gap: 10px; }
+  .chat-input-row input {
+    flex: 1; padding: 10px 14px;
+    border: 1px solid var(--border); border-radius: var(--radius-md);
+    font-size: 0.86rem; font-family: var(--font-body);
+    background: var(--bg); color: var(--text-primary); outline: none;
+    transition: border-color 0.15s;
+  }
+  .chat-input-row input:focus { border-color: var(--accent); }
+  .chat-input-row input::placeholder { color: var(--text-muted); }
+  .chat-send {
+    padding: 10px 18px; background: var(--accent); color: #fff;
+    border: none; border-radius: var(--radius-md);
+    font-size: 0.86rem; font-family: var(--font-body);
+    font-weight: 600; cursor: pointer;
+  }
+
+  /* ── Split Divider ── */
+  .split-divider {
+    cursor: col-resize; background: var(--border);
+    transition: background 0.15s;
+  }
+  .split-divider:hover { background: var(--accent); }
+
+  /* ══════════════════════════════════════════════════════════════
+     Right Panel
+     ══════════════════════════════════════════════════════════════ */
+  .right-panel {
+    display: flex; flex-direction: column;
+    background: linear-gradient(180deg, #fdfcfa 0%, #faf7f0 100%);
+    min-width: 0;
+  }
+
+  /* ── Right Panel Tabs ── */
+  .right-tabs {
+    display: flex; align-items: center; gap: 4px;
+    padding: 10px 20px; border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .right-tab {
+    padding: 5px 14px; border: 1px solid var(--border);
+    border-radius: var(--radius-sm); background: var(--surface);
+    font-size: 0.8rem; font-family: var(--font-body);
+    color: var(--text-secondary); cursor: pointer;
+    transition: all 0.15s;
+  }
+  .right-tab.active {
+    background: var(--accent); color: #fff; border-color: var(--accent);
+  }
+  .right-tab:hover:not(.active) { border-color: var(--accent); color: var(--accent); }
+  .right-header-right {
+    margin-left: auto; display: flex; align-items: center; gap: 16px;
+  }
+  .right-wordcount {
+    font-size: 0.8rem; color: var(--text-muted); cursor: pointer;
+    padding: 2px 8px; border-radius: var(--radius-sm);
+    transition: background 0.15s; position: relative; user-select: none;
+  }
+  .right-wordcount:hover { background: var(--bg); }
+  .right-wordcount strong { color: var(--text-secondary); }
+  .right-wordcount .edit-hint { font-size: 0.65rem; opacity: 0; margin-left: 2px; transition: opacity 0.15s; }
+  .right-wordcount:hover .edit-hint { opacity: 0.5; }
+  .right-meta {
+    font-size: 0.8rem; color: var(--text-muted);
+  }
+
+  /* Word count target popover */
+  .wc-popover {
+    display: none; position: absolute; top: calc(100% + 6px); right: 0;
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius-md); padding: 16px; min-width: 240px;
+    box-shadow: 0 4px 16px rgba(0,0,0,0.1); z-index: 60;
+    flex-direction: column; gap: 10px;
+  }
+  .wc-popover.visible { display: flex; }
+  .wc-popover label { font-size: 0.78rem; font-weight: 600; color: var(--text-primary); margin-bottom: -6px; }
+  .wc-popover input {
+    width: 100%; padding: 6px 10px; border: 1px solid var(--border);
+    border-radius: var(--radius-sm); font-size: 0.85rem; font-family: var(--font-body);
+    background: var(--bg); color: var(--text-primary); outline: none;
+  }
+  .wc-popover input:focus { border-color: var(--accent); }
+  .wc-popover-hint { font-size: 0.72rem; color: var(--text-muted); line-height: 1.4; }
+  .wc-popover-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 2px; }
+  .wc-popover-btn {
+    padding: 4px 12px; border-radius: var(--radius-sm); font-size: 0.78rem;
+    font-family: var(--font-body); cursor: pointer; border: 1px solid var(--border);
+    background: var(--surface); color: var(--text-secondary);
+  }
+  .wc-popover-btn.save { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; }
+
+  /* ── Right Panel Content (tab-switched) ── */
+  .right-content {
+    flex: 1; overflow-y: auto; min-height: 0; position: relative;
+  }
+  .tab-pane { display: none; }
+  .tab-pane.active { display: block; }
+
+  /* Tab: 正文 (manuscript) */
+  .tab-manuscript {
+    padding: 32px 40px;
+    font-family: var(--font-display);
+    font-size: 1.05rem; line-height: 2;
+    color: var(--text-primary);
+    user-select: text; cursor: text;
+  }
+  .tab-manuscript .chapter-title {
+    font-size: 1.5rem; font-weight: 700; text-align: center;
+    margin-bottom: 6px; letter-spacing: 0.08em;
+  }
+  .tab-manuscript .chapter-number {
+    text-align: center; font-size: 0.85rem;
+    color: var(--text-muted); margin-bottom: 28px;
+    font-family: var(--font-body);
+  }
+  .tab-manuscript p { text-indent: 2em; margin-bottom: 14px; }
+
+  /* Annotations */
+  .annotation {
+    margin: 18px 0; padding: 10px 14px;
+    border-left: 3px solid var(--agent-director);
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+    font-family: var(--font-body); font-size: 0.82rem;
+    color: var(--text-secondary); user-select: none;
+    background: linear-gradient(90deg, var(--accent-dim) 0%, transparent 100%);
+  }
+  .annotation.director   { border-left-color: var(--agent-director);   background: linear-gradient(90deg, var(--accent-dim) 0%, transparent 100%); }
+  .annotation.outliner   { border-left-color: var(--agent-outliner);   background: linear-gradient(90deg, #e8edf5 0%, transparent 100%); }
+  .annotation.writer     { border-left-color: var(--agent-writer);     background: linear-gradient(90deg, #edf2ea 0%, transparent 100%); }
+  .annotation.auditor    { border-left-color: var(--agent-auditor);    background: linear-gradient(90deg, #fefce8 0%, transparent 100%); }
+  .annotation.continuity { border-left-color: var(--agent-continuity); background: linear-gradient(90deg, #f5f0ff 0%, transparent 100%); }
+  .annotation.polisher   { border-left-color: var(--agent-polisher);   background: linear-gradient(90deg, #f3efe8 0%, transparent 100%); }
+  .anno-author { font-weight: 600; font-size: 0.78rem; margin-bottom: 2px; }
+
+  /* Streaming cursor */
+  @keyframes cursor-blink { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
+  .streaming-cursor {
+    display: inline-block; width: 2px; height: 1.05rem;
+    background: var(--accent); margin-left: 1px;
+    animation: cursor-blink 0.8s ease-in-out infinite;
+    vertical-align: text-bottom;
+  }
+
+  /* Tab: 大纲节点 */
+  .tab-outline { padding: 0; flex-direction: column; height: 100%; }
+  .tab-outline.active { display: flex; }
+  .outline-toolbar {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 12px 24px; border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .outline-toolbar-left { display: flex; align-items: center; gap: 10px; }
+  .outline-chapter-select {
+    padding: 4px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+    font-size: 0.82rem; font-family: var(--font-body);
+    background: var(--surface); color: var(--text-primary); cursor: pointer;
+  }
+  .outline-toggle {
+    padding: 4px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+    font-size: 0.78rem; font-family: var(--font-body);
+    background: var(--surface); color: var(--accent); cursor: pointer;
+    transition: all 0.15s;
+  }
+  .outline-toggle:hover { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .outline-scroll { flex: 1; overflow-y: auto; padding: 16px 24px; }
+
+  /* Arc section */
+  .outline-arc { margin-bottom: 20px; }
+  .outline-arc-header {
+    display: flex; align-items: center; gap: 10px; margin-bottom: 10px;
+    padding-bottom: 8px; border-bottom: 1px dashed var(--border);
+  }
+  .outline-arc-index {
+    width: 28px; height: 28px; border-radius: 50%;
+    background: var(--accent); color: #fff;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 0.78rem; font-weight: 700; flex-shrink: 0;
+  }
+  .outline-arc-title { font-weight: 700; font-size: 0.9rem; }
+  .outline-arc-range {
+    font-size: 0.75rem; color: var(--text-muted);
+    margin-left: auto;
+  }
+  .outline-arc-summary {
+    font-size: 0.8rem; color: var(--text-secondary);
+    margin-top: 2px; margin-left: 38px;
+  }
+
+  /* Beat tree */
+  .outline-beats { margin-left: 38px; display: flex; flex-direction: column; gap: 6px; }
+  .outline-beat {
+    display: flex; align-items: flex-start; gap: 10px;
+    padding: 8px 12px;
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius-sm); font-size: 0.82rem;
+    position: relative;
+  }
+  .outline-beat.anchored { border-left: 3px solid var(--accent); }
+  .outline-beat.floating  { border-left: 3px dashed var(--text-muted); border-style: dashed; border-left-style: dashed; }
+  .outline-beat.chapter-match { background: #fef9f7; }
+  .outline-beat-dot {
+    width: 20px; height: 20px; border-radius: 50%; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 0.65rem; font-weight: 700;
+  }
+  .outline-beat.anchored .outline-beat-dot { background: var(--accent-dim); color: var(--accent); }
+  .outline-beat.floating .outline-beat-dot  { background: var(--bg); color: var(--text-muted); }
+  .outline-beat-info { flex: 1; min-width: 0; }
+  .outline-beat-title { font-weight: 600; }
+  .outline-beat-meta {
+    font-size: 0.72rem; color: var(--text-muted); margin-top: 2px;
+    display: flex; gap: 10px; flex-wrap: wrap;
+  }
+  .outline-beat-tag {
+    font-size: 0.68rem; padding: 1px 6px; border-radius: 8px;
+    background: var(--bg); color: var(--text-muted);
+  }
+  .outline-beat-tag.chapter-tag {
+    background: var(--accent-dim); color: var(--accent); font-weight: 600;
+  }
+
+  /* Full outline (总纲) view */
+  .outline-full-header {
+    padding: 14px 24px; background: var(--accent-dim);
+    border-bottom: 1px solid var(--border);
+  }
+  .outline-full-header h3 { font-size: 0.95rem; font-weight: 700; }
+  .outline-full-header .premise {
+    font-size: 0.82rem; color: var(--text-secondary); margin-top: 4px;
+  }
+  .outline-full-meta { font-size: 0.75rem; color: var(--text-muted); margin-top: 6px; }
+
+  /* Tab: 钩子/伏笔 */
+  .tab-hooks { padding: 20px 24px; }
+  .hook-list { display: flex; flex-direction: column; gap: 10px; }
+  .hook-item {
+    padding: 10px 14px; background: var(--surface);
+    border: 1px solid var(--border); border-radius: var(--radius-sm);
+    font-size: 0.85rem; display: flex; align-items: center; gap: 10px;
+  }
+  .hook-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--agent-continuity); flex-shrink: 0; }
+  .hook-tag {
+    font-size: 0.72rem; padding: 2px 8px; border-radius: 10px; margin-left: auto; flex-shrink: 0;
+    background: var(--bg); color: var(--text-muted); font-weight: 500;
+  }
+  .hook-tag.current { background: var(--accent-dim); color: var(--accent); }
+  .hook-tag.recovered { background: #f0fdf4; color: #166534; }
+
+  /* Tab: 人物速览 */
+  .tab-characters { padding: 20px 24px; }
+  .char-list { display: flex; flex-direction: column; gap: 10px; }
+  .char-item {
+    padding: 10px 14px; background: var(--surface);
+    border: 1px solid var(--border); border-radius: var(--radius-sm);
+    font-size: 0.85rem;
+  }
+  .char-header { display: flex; align-items: center; gap: 8px; }
+  .char-name { font-weight: 600; }
+  .char-status {
+    font-size: 0.7rem; padding: 1px 7px; border-radius: 10px; font-weight: 500;
+  }
+  .char-status.active { background: #f0fdf4; color: #166534; }
+  .char-status.retired { background: #fef2f2; color: #991b1b; }
+  .char-status.offstage { background: var(--bg); color: var(--text-muted); }
+  .char-detail { font-size: 0.78rem; color: var(--text-muted); margin-top: 4px; }
+  .char-rel { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .char-rel-label { font-size: 0.7rem; color: var(--text-muted); }
+  .char-rel-chip {
+    font-size: 0.75rem; padding: 2px 8px; border-radius: 10px;
+    background: var(--bg); color: var(--text-secondary);
+    border: 1px solid var(--border);
+  }
+
+  /* Tab: 返修 Diff */
+  .tab-diff { padding: 20px 24px; }
+  .diff-item {
+    margin-bottom: 14px; border: 1px solid var(--border);
+    border-radius: var(--radius-sm); overflow: hidden;
+  }
+  .diff-before { padding: 10px 14px; background: #fef2f2; font-size: 0.85rem; color: #991b1b; }
+  .diff-after  { padding: 10px 14px; background: #f0fdf4; font-size: 0.85rem; color: #166534; }
+  .diff-label { font-size: 0.72rem; font-weight: 600; margin-bottom: 2px; opacity: 0.7; }
+  .diff-actions { display: flex; gap: 8px; margin-top: 8px; justify-content: flex-end; }
+  .diff-btn {
+    padding: 4px 12px; border-radius: var(--radius-sm); font-size: 0.78rem;
+    font-family: var(--font-body); cursor: pointer; border: 1px solid var(--border);
+    background: var(--surface); color: var(--text-secondary);
+  }
+  .diff-btn.accept { border-color: #166534; color: #166534; }
+  .diff-btn.accept:hover { background: #f0fdf4; }
+  .diff-btn.revert { border-color: #991b1b; color: #991b1b; }
+  .diff-btn.revert:hover { background: #fef2f2; }
+
+  /* ── Worldview tab ── */
+  .tab-section-title { font-size: 1rem; font-weight: 600; color: var(--text-primary); margin-bottom: 16px; }
+  .worldview-section { display: flex; flex-direction: column; gap: 4px; }
+  .worldview-details { border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; }
+  .worldview-summary {
+    display: flex; align-items: center; gap: 8px;
+    padding: 10px 14px; font-size: 0.85rem; font-weight: 600;
+    color: var(--text-primary); background: var(--bg);
+    cursor: pointer; list-style: none;
+  }
+  .worldview-summary::-webkit-details-marker { display: none; }
+  .wv-count { font-size: 0.75rem; color: var(--text-muted); font-weight: 400; margin-left: auto; }
+  .wv-list { display: flex; flex-direction: column; }
+  .wv-item {
+    display: flex; gap: 12px; padding: 8px 14px; border-top: 1px solid var(--border);
+    font-size: 0.85rem; line-height: 1.55;
+  }
+  .wv-item:first-child { border-top: none; }
+  .wv-name { font-weight: 600; color: var(--text-primary); white-space: nowrap; min-width: 72px; }
+  .wv-desc { color: var(--text-secondary); }
+  .wv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; padding: 10px 14px; }
+  .wv-card {
+    padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+    display: flex; flex-direction: column; gap: 2px;
+  }
+  .wv-card-name { font-size: 0.82rem; font-weight: 600; color: var(--text-primary); }
+  .wv-card-desc { font-size: 0.78rem; color: var(--text-secondary); line-height: 1.45; }
+  .wv-timeline { display: flex; flex-direction: column; padding: 10px 14px; }
+  .wv-tl-item {
+    display: flex; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--border);
+    font-size: 0.82rem; align-items: baseline;
+  }
+  .wv-tl-item:last-child { border-bottom: none; }
+  .wv-tl-era { font-weight: 600; color: var(--accent); white-space: nowrap; min-width: 72px; font-size: 0.78rem; }
+  .wv-tl-event { color: var(--text-secondary); }
+
+  /* ── Plot Lines tab ── */
+  .plotlines-list { display: flex; flex-direction: column; gap: 12px; }
+  .pl-arc {
+    border: 1px solid var(--border); border-radius: var(--radius-sm);
+    padding: 14px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .pl-arc-header { display: flex; align-items: center; gap: 8px; }
+  .pl-arc-label {
+    font-size: 0.72rem; font-weight: 700; color: #fff; background: var(--accent);
+    padding: 2px 8px; border-radius: 10px;
+  }
+  .pl-arc-title { font-size: 0.9rem; font-weight: 600; color: var(--text-primary); }
+  .pl-arc-range { font-size: 0.75rem; color: var(--text-muted); margin-left: auto; }
+  .pl-arc-summary { font-size: 0.82rem; color: var(--text-secondary); line-height: 1.55; margin: 0; }
+  .pl-arc-meta { display: flex; gap: 16px; font-size: 0.75rem; color: var(--text-muted); align-items: center; }
+  .pl-status { font-weight: 600; margin-left: auto; padding: 2px 8px; border-radius: 10px; }
+  .pl-status.done { background: #f0fdf4; color: #166534; }
+  .pl-status.writing { background: #fef3c7; color: #92400e; }
+  .pl-status.queued { background: var(--bg); color: var(--text-muted); }
+
+  /* ── Floating quote button ── */
+  .float-quote-btn {
+    position: fixed; z-index: 50;
+    padding: 6px 14px;
+    background: var(--accent); color: #fff;
+    border: none; border-radius: var(--radius-md);
+    font-size: 0.8rem; font-family: var(--font-body);
+    font-weight: 600; cursor: pointer;
+    box-shadow: 0 2px 12px rgba(0,0,0,0.15);
+    display: none;
+    transform: translate(-50%, -120%);
+    white-space: nowrap;
+    animation: popIn 0.15s ease-out;
+  }
+  .float-quote-btn.visible { display: block; }
+  .float-quote-btn::after {
+    content: ""; position: absolute; bottom: -6px; left: 50%; transform: translateX(-50%);
+    width: 0; height: 0;
+    border-left: 6px solid transparent;
+    border-right: 6px solid transparent;
+    border-top: 6px solid var(--accent);
+  }
+  @keyframes popIn { from { opacity: 0; transform: translate(-50%, -100%) scale(0.9); } to { opacity: 1; transform: translate(-50%, -120%) scale(1); } }
+
+
+  /* ══════════════════════════════════════════════════════════════
+     Responsive
+     ══════════════════════════════════════════════════════════════ */
+  @media (max-width: 768px) {
+    .split { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; }
+    .split-divider { display: none; }
+    .chat-panel { border-bottom: 1px solid var(--border); }
+    .tab-manuscript { padding: 20px 22px; font-size: 0.95rem; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .msg { animation: none; }
+    .chat-header h2 .live-dot { animation: none; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <!-- ═══════════════════════════════════════════════════
+       Top Bar
+       ═══════════════════════════════════════════════════ -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <span class="topbar-brand">NovelForge</span>
+      <div class="topbar-novel">
+        <span>📖</span> <span>烬皇</span>
+        <span class="topbar-novel-arrow">▾</span>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <button class="topbar-btn primary" id="serialBtn" onclick="startSerialProduction()">开始连载</button>
+      <button class="topbar-btn cancel-write" id="cancelBtn" onclick="cancelWriting()">取消写作</button>
+      <button class="export-btn">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        导出本章
+      </button>
+    </div>
+  </header>
+
+  <!-- ═══════════════════════════════════════════════════
+       Writing Progress Indicator
+       ═══════════════════════════════════════════════════ -->
+  <div class="progress-bar" id="progressBar">
+    <span class="progress-label" id="progressLabel">已写 7 章</span>
+    <span class="progress-track"><span class="progress-fill" id="progressFill" style="width:35%"></span></span>
+    <span class="progress-words" id="progressWords">31,252 字</span>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════
+       Workbench Body
+       ═══════════════════════════════════════════════════ -->
+  <div class="workbench">
+
+    <!-- Main Split: Chat | Divider | Right Panel -->
+    <div class="split">
+
+      <!-- ══════════ Left: Agent Group Chat ══════════ -->
+      <section class="chat-panel">
+        <div class="chat-header">
+          <h2><span class="live-dot"></span>群聊协作</h2>
+          <span class="chat-agent-count" id="agentBadge" onclick="toggleAgentPopup(event)">
+            6 位 Agent 在线
+            <div class="agent-popup" id="agentPopup">
+              <div class="agent-popup-title">Agent 运行状态</div>
+              <div class="agent-popup-list">
+                <div class="agent-popup-item">
+                  <span class="agent-popup-dot online"></span>
+                  <span class="agent-popup-name">主编</span>
+                  <span class="agent-popup-role">Director</span>
+                  <span class="agent-popup-status">工作中</span>
+                </div>
+                <div class="agent-popup-item">
+                  <span class="agent-popup-dot online"></span>
+                  <span class="agent-popup-name">大纲规划</span>
+                  <span class="agent-popup-role">Outliner</span>
+                  <span class="agent-popup-status">工作中</span>
+                </div>
+                <div class="agent-popup-item">
+                  <span class="agent-popup-dot online"></span>
+                  <span class="agent-popup-name">写手</span>
+                  <span class="agent-popup-role">Writer</span>
+                  <span class="agent-popup-status">工作中</span>
+                </div>
+                <div class="agent-popup-item">
+                  <span class="agent-popup-dot online"></span>
+                  <span class="agent-popup-name">审稿</span>
+                  <span class="agent-popup-role">Auditor</span>
+                  <span class="agent-popup-status">工作中</span>
+                </div>
+                <div class="agent-popup-item">
+                  <span class="agent-popup-dot online"></span>
+                  <span class="agent-popup-name">连续性检查</span>
+                  <span class="agent-popup-role">Continuity</span>
+                  <span class="agent-popup-status">工作中</span>
+                </div>
+                <div class="agent-popup-item">
+                  <span class="agent-popup-dot offline"></span>
+                  <span class="agent-popup-name">润色</span>
+                  <span class="agent-popup-role">Polisher</span>
+                  <span class="agent-popup-status idle">空闲</span>
+                </div>
+              </div>
+            </div>
+          </span>
+        </div>
+
+        <div class="chat-messages" id="chatMessages">
+          <div class="msg">
+            <div class="msg-avatar outliner">纲</div>
+            <div class="msg-body">
+              <span class="msg-author">大纲规划</span><span class="msg-time">09:02</span>
+              <div class="msg-bubble">
+                <p>第八章大纲已生成：烬出债炉 → 山道岔路 → 黎明遇见。锚定 2 个 Beat 到第 8 章，1 个 floating Beat 待确认。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="msg">
+            <div class="msg-avatar writer">写</div>
+            <div class="msg-body">
+              <span class="msg-author">写手</span><span class="msg-time">09:04</span>
+              <div class="msg-bubble">
+                <p>大纲收到。建议开篇用债炉余温作为过渡——林烬走出炉后身体还残留灼热感，与外界晨雾的凉意形成触觉对比。第 3 段拟用短句节奏配合烬的心跳恢复。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="msg">
+            <div class="msg-avatar director">编</div>
+            <div class="msg-body">
+              <span class="msg-author">主编</span><span class="msg-time">09:06</span>
+              <div class="msg-bubble">
+                <p>第七章"债炉"核心冲突很扎实。第八章从烬的视角切入，写他离开债炉后的第一个黎明，用景物反差烘托内心转变。各位确认一下各自负责的维度。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="msg">
+            <div class="msg-avatar continuity">连</div>
+            <div class="msg-body">
+              <span class="msg-author">连续性检查</span><span class="msg-time">09:08</span>
+              <div class="msg-bubble">
+                <p>提醒：债炉位于九渊地脉交汇处，炉火会吸收执念。烬走出时携带的铜钱应出现变化——已标注，第八章务必回收此伏笔。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="msg">
+            <div class="msg-avatar polisher">润</div>
+            <div class="msg-body">
+              <span class="msg-author">润色</span><span class="msg-time">09:10</span>
+              <div class="msg-bubble">
+                <p>第七章"火焰"重复 7 次，已标记 5 处替换方案。建议第 3 段打破连续 3 句以"他"开头的节奏。整体文风保持冷峻克制，与烬的性格一致。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="msg">
+            <div class="msg-avatar auditor">审</div>
+            <div class="msg-body">
+              <span class="msg-author">审稿</span><span class="msg-time">09:14</span>
+              <div class="msg-bubble">
+                <p>第七章重复"火焰"7次，标记了5处替换方案。第3段连续3句以"他"开头，建议打破节奏。黑袍人线索可以埋但不要写得太刻意。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="msg user">
+            <div class="msg-avatar user-av">我</div>
+            <div class="msg-body">
+              <span class="msg-author">我</span><span class="msg-time">09:16</span>
+              <div class="msg-bubble">
+                <p>同意。铜钱伏笔加入，黑袍人让烬"余光扫到"即可。文风问题帮我自动替换。开始写第八章吧。</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Intervention from produceNextChapterPlan -->
+        <div class="intervention-card" id="interventionCard">
+          <div class="intervention-header">
+            <span class="intervention-badge">主编 · 需要确认</span>
+            <span class="intervention-point" id="interventionPoint">节奏分配</span>
+          </div>
+          <div class="intervention-desc" id="interventionDesc">
+            大纲为第 8 章分配了 3 个 Beat（铜钱异动、山道岔路、黎明遇见），当前写作节奏前重后轻——铜钱描写已达 200 字，「黎明遇见」尚未展开。建议将「黎明遇见」提升为本章核心高潮场景，压缩前两个 Beat 篇幅，或将其拆分为第 8/9 两章分别完成。
+          </div>
+          <div class="intervention-actions" id="interventionActions">
+            <button class="intervention-btn primary" onclick="resolveIntervention('confirm')">确认拆分，写两章</button>
+            <button class="intervention-btn" onclick="resolveIntervention('compress')">压缩前段，一章完成</button>
+            <button class="intervention-btn" onclick="resolveIntervention('keep')">保持原计划</button>
+          </div>
+        </div>
+
+        <!-- Quick Replies -->
+        <div class="chat-quick-replies">
+          <button class="quick-reply" onclick="document.getElementById('chatInput').value=this.textContent">展开下一章大纲</button>
+          <button class="quick-reply" onclick="document.getElementById('chatInput').value=this.textContent">总纲创建引导</button>
+          <button class="quick-reply" onclick="document.getElementById('chatInput').value=this.textContent">返修引用段落</button>
+          <button class="quick-reply" onclick="document.getElementById('chatInput').value=this.textContent">补充本章意图</button>
+        </div>
+
+        <!-- Chat Input -->
+        <div class="chat-input-area">
+          <div class="quote-preview" id="quotePreview">
+            <span class="quote-preview-text" id="quotePreviewText"></span>
+            <button class="quote-preview-remove" onclick="clearQuote()" title="清除引用">×</button>
+          </div>
+          <div class="chat-input-row">
+            <input type="text" id="chatInput" placeholder="输入指令或与 Agent 讨论…" value="开始写第八章，用我刚才确认的设定">
+            <button class="chat-send" onclick="sendMessage()">发送</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Draggable Divider -->
+      <div class="split-divider" title="拖拽调整分屏宽度"></div>
+
+      <!-- ══════════ Right Panel ══════════ -->
+      <section class="right-panel" id="rightPanel">
+
+        <!-- Tabs -->
+        <div class="right-tabs">
+          <button class="right-tab active" data-tab="manuscript" onclick="switchTab('manuscript')">正文</button>
+          <button class="right-tab" data-tab="outline" onclick="switchTab('outline')">大纲节点</button>
+          <button class="right-tab" data-tab="hooks" onclick="switchTab('hooks')">钩子/伏笔</button>
+          <button class="right-tab" data-tab="characters" onclick="switchTab('characters')">人物速览</button>
+          <button class="right-tab" data-tab="diff" onclick="switchTab('diff')">返修 Diff</button>
+          <button class="right-tab" data-tab="worldview" onclick="switchTab('worldview')">世界观</button>
+          <button class="right-tab" data-tab="plotlines" onclick="switchTab('plotlines')">剧情线</button>
+          <div class="right-header-right">
+            <span class="right-wordcount" id="wordCount" onclick="toggleWordCountPopover(event)" title="点击设置本章字数目标">
+              <strong id="wcCurrent">487</strong> / <span id="wcTarget">7,000–10,000</span> 字<span class="edit-hint">⚙</span>
+              <div class="wc-popover" id="wcPopover" onclick="event.stopPropagation()">
+                <label>最低字数</label>
+                <input type="number" id="wcMin" value="7000" min="500" max="100000" step="500">
+                <label>最高字数</label>
+                <input type="number" id="wcMax" value="10000" min="500" max="100000" step="500">
+                <div class="wc-popover-hint">默认继承小说设置 7,000–10,000</div>
+                <div class="wc-popover-actions">
+                  <button class="wc-popover-btn" onclick="closeWordCountPopover()">取消</button>
+                  <button class="wc-popover-btn save" onclick="saveWordCountTarget()">保存</button>
+                </div>
+              </div>
+            </span>
+            <span class="right-meta">第八章 · 写作中</span>
+          </div>
+        </div>
+
+        <!-- Tab Content -->
+        <div class="right-content" id="rightContent">
+
+          <!-- 正文 -->
+          <article class="tab-manuscript tab-pane active" id="pane-manuscript">
+            <div class="chapter-number">第八章</div>
+            <div class="chapter-title">烬出东山</div>
+
+            <p>林烬走出债炉时，天还没亮。</p>
+
+            <p>山风从东面的豁口灌进来，裹着松脂和湿土的气味。他站在炉前的石台上，低头看了看掌心那枚铜钱——钱面的锈迹比进去时淡了几分，边缘泛起一层薄薄的金色，像刚从灰里扒出来的炭。</p>
+
+            <div class="annotation continuity">
+              <div class="anno-author" style="color:var(--agent-continuity)">连续性检查 · 伏笔回收</div>
+              铜钱变化对应世界观 §3.2「债炉锻器」：凡携带执念之物入炉，炉火根据念的强度反向淬炼器物。第七章伏笔已回收。
+            </div>
+
+            <p>他没有多看，把铜钱塞回腰带内侧，沿着石阶往下走。</p>
+
+            <div class="annotation writer">
+              <div class="anno-author" style="color:var(--agent-writer)">写手 · 段落润色</div>
+              铜钱塞回腰带的动作建议加一笔触觉细节——"铜钱贴在腰侧，凉意透过布料渗进皮肤"——强化器物与人体的联结感。
+            </div>
+
+            <p>山路两侧的灌木挂着露水，在渐亮的晨光里泛出细碎的光。走了约莫一炷香的功夫，前方出现一条岔路——左边通往官道，右边是绕山的野径。烬在岔路口站了片刻，余光扫过右边山脊——</p>
+
+            <div class="annotation auditor">
+              <div class="anno-author" style="color:var(--agent-auditor)">审稿 · 暗线埋入建议</div>
+              此处埋下黑袍人线索。建议烬的反应为「下意识选择野径」而非「看到黑袍人而绕路」——十二章回收时读者会意识到这个选择并非偶然。
+            </div>
+
+            <p>他选了野径。</p>
+
+            <div class="annotation outliner">
+              <div class="anno-author" style="color:var(--agent-outliner)">大纲规划 · 节拍偏离</div>
+              此处偏离了第 8 章 Anchor Beat「烬在岔路口感知到黑袍人的存在并主动避让」。当前写成下意识选择，削弱了烬的主动性。建议加入一句内心活动后保留野径选择。
+            </div>
+
+            <p>这个选择说不上有什么道理。官道更近，野径绕远；官道平坦，野径崎岖。但他就是想走野径——也许是炉子里待了太久，不想见到人。</p>
+
+            <div class="annotation director">
+              <div class="anno-author" style="color:var(--agent-director)">主编 · 结构建议</div>
+              第八章到此为止的节奏偏慢。从走出债炉到选择野径用了 400 字，建议压缩到 300 字以内，把篇幅留给「黎明遇见」场景。现在整体推进良好，各维度无重大偏离。
+            </div>
+
+            <div class="annotation polisher">
+              <div class="anno-author" style="color:var(--agent-polisher)">润色 · 用词精修</div>
+              「也许是炉子里待了太久」→ 建议改为「也许是在炉子里闷了太久」，'闷'字更能传递债炉内部的压抑感。同时与上文"山风灌进来"的'灌'形成开合对照。
+            </div>
+
+            <p style="color:var(--text-muted); font-style:italic; text-align:center; text-indent:0; margin-top:2em;">⋯ 写作进行中<span class="streaming-cursor"></span></p>
+          </article>
+
+          <!-- 大纲节点 -->
+          <div class="tab-outline tab-pane" id="pane-outline">
+            <!-- Toolbar -->
+            <div class="outline-toolbar">
+              <div class="outline-toolbar-left">
+                <span style="font-size:0.82rem;font-weight:600;">当前章节</span>
+                <select class="outline-chapter-select">
+                  <option>第八章 · 烬出东山</option>
+                  <option>第七章 · 债炉</option>
+                  <option>第六章 · 暗流</option>
+                </select>
+              </div>
+              <button class="outline-toggle" id="outlineToggle" onclick="toggleOutlineView()">查看总纲</button>
+            </div>
+
+            <!-- Default: per-chapter view -->
+            <div class="outline-scroll" id="outlineChapterView">
+              <!-- Arc 1 -->
+              <div class="outline-arc">
+                <div class="outline-arc-header">
+                  <span class="outline-arc-index">1</span>
+                  <span class="outline-arc-title">深渊觉醒</span>
+                  <span class="outline-arc-range">第 1–15 章</span>
+                </div>
+                <div class="outline-arc-summary">废柴现世到传承觉醒，主角从被抛弃到踏上修行之路</div>
+                <div class="outline-beats">
+                  <div class="outline-beat anchored">
+                    <span class="outline-beat-dot">1</span>
+                    <div class="outline-beat-info">
+                      <div class="outline-beat-title">烬出债炉</div>
+                      <div class="outline-beat-meta">
+                        <span class="outline-beat-tag chapter-tag">第 8 章</span>
+                        <span class="outline-beat-tag">anchored</span>
+                        <span class="outline-beat-tag">开场场景</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="outline-beat anchored chapter-match">
+                    <span class="outline-beat-dot">2</span>
+                    <div class="outline-beat-info">
+                      <div class="outline-beat-title">山道岔路</div>
+                      <div class="outline-beat-meta">
+                        <span class="outline-beat-tag chapter-tag">第 8 章</span>
+                        <span class="outline-beat-tag">anchored</span>
+                        <span class="outline-beat-tag">过渡场景</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="outline-beat floating">
+                    <span class="outline-beat-dot">3</span>
+                    <div class="outline-beat-info">
+                      <div class="outline-beat-title">黎明遇见</div>
+                      <div class="outline-beat-meta">
+                        <span class="outline-beat-tag">第 9 章</span>
+                        <span class="outline-beat-tag">floating</span>
+                        <span class="outline-beat-tag">待锚定</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Arc 2 -->
+              <div class="outline-arc">
+                <div class="outline-arc-header">
+                  <span class="outline-arc-index">2</span>
+                  <span class="outline-arc-title">逆命而行</span>
+                  <span class="outline-arc-range">第 16–30 章</span>
+                </div>
+                <div class="outline-arc-summary">传承代价显现到身份暴露，主角面临修真界的追杀与抉择</div>
+                <div class="outline-beats">
+                  <div class="outline-beat floating">
+                    <span class="outline-beat-dot">4</span>
+                    <div class="outline-beat-info">
+                      <div class="outline-beat-title">铜钱异动</div>
+                      <div class="outline-beat-meta">
+                        <span class="outline-beat-tag">第 8 章</span>
+                        <span class="outline-beat-tag">floating</span>
+                        <span class="outline-beat-tag">跨弧伏笔</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Arc 3 -->
+              <div class="outline-arc">
+                <div class="outline-arc-header">
+                  <span class="outline-arc-index">3</span>
+                  <span class="outline-arc-title">九霄之巅</span>
+                  <span class="outline-arc-range">第 31–45 章</span>
+                </div>
+                <div class="outline-arc-summary">复仇之路到站在巅峰，主角登顶九霄大陆</div>
+                <div class="outline-beats">
+                  <p style="font-size:0.78rem;color:var(--text-muted);padding:8px 0;">暂无属于本章的 Beat</p>
+                </div>
+              </div>
+            </div>
+
+            <!-- Full: 总纲 view (hidden by default) -->
+            <div class="outline-scroll" id="outlineFullView" style="display:none;">
+              <div class="outline-full-header">
+                <h3>总纲 · 烬皇</h3>
+                <p class="premise">林越被家族抛弃后觉醒封印灵根，一步步踏上九霄之巅</p>
+                <p class="outline-full-meta">3 弧 · 16 Beats · 版本 7 · 已锚定 10 / 浮动 6</p>
+              </div>
+              <div style="padding:16px 24px;">
+
+                <div class="outline-arc">
+                  <div class="outline-arc-header">
+                    <span class="outline-arc-index">1</span>
+                    <span class="outline-arc-title">深渊觉醒</span>
+                    <span class="outline-arc-range">第 1–15 章</span>
+                  </div>
+                  <div class="outline-arc-summary">废柴现世到传承觉醒</div>
+                  <div class="outline-beats">
+                    <div class="outline-beat anchored"><span class="outline-beat-dot">1</span><div class="outline-beat-info"><div class="outline-beat-title">废柴现世</div><div class="outline-beat-meta"><span class="outline-beat-tag chapter-tag">第 1 章</span><span class="outline-beat-tag">anchored</span></div></div></div>
+                    <div class="outline-beat anchored"><span class="outline-beat-dot">2</span><div class="outline-beat-info"><div class="outline-beat-title">家族背叛</div><div class="outline-beat-meta"><span class="outline-beat-tag chapter-tag">第 2 章</span><span class="outline-beat-tag">anchored</span></div></div></div>
+                    <div class="outline-beat anchored"><span class="outline-beat-dot">3</span><div class="outline-beat-info"><div class="outline-beat-title">意外觉醒</div><div class="outline-beat-meta"><span class="outline-beat-tag chapter-tag">第 3 章</span><span class="outline-beat-tag">anchored</span></div></div></div>
+                    <div class="outline-beat anchored"><span class="outline-beat-dot">4</span><div class="outline-beat-info"><div class="outline-beat-title">初入宗门</div><div class="outline-beat-meta"><span class="outline-beat-tag chapter-tag">第 5 章</span><span class="outline-beat-tag">anchored</span></div></div></div>
+                    <div class="outline-beat anchored"><span class="outline-beat-dot">5</span><div class="outline-beat-info"><div class="outline-beat-title">宗门试炼</div><div class="outline-beat-meta"><span class="outline-beat-tag chapter-tag">第 6 章</span><span class="outline-beat-tag">anchored</span></div></div></div>
+                    <div class="outline-beat anchored"><span class="outline-beat-dot">6</span><div class="outline-beat-info"><div class="outline-beat-title">债炉对峙</div><div class="outline-beat-meta"><span class="outline-beat-tag chapter-tag">第 7 章</span><span class="outline-beat-tag">anchored</span></div></div></div>
+                    <div class="outline-beat anchored"><span class="outline-beat-dot">7</span><div class="outline-beat-info"><div class="outline-beat-title">烬出债炉</div><div class="outline-beat-meta"><span class="outline-beat-tag chapter-tag">第 8 章</span><span class="outline-beat-tag">anchored</span></div></div></div>
+                    <div class="outline-beat anchored"><span class="outline-beat-dot">8</span><div class="outline-beat-info"><div class="outline-beat-title">山道岔路</div><div class="outline-beat-meta"><span class="outline-beat-tag chapter-tag">第 8 章</span><span class="outline-beat-tag">anchored</span></div></div></div>
+                    <div class="outline-beat floating"><span class="outline-beat-dot">9</span><div class="outline-beat-info"><div class="outline-beat-title">黎明遇见</div><div class="outline-beat-meta"><span class="outline-beat-tag">第 9 章</span><span class="outline-beat-tag">floating</span></div></div></div>
+                  </div>
+                </div>
+
+                <div class="outline-arc">
+                  <div class="outline-arc-header">
+                    <span class="outline-arc-index">2</span>
+                    <span class="outline-arc-title">逆命而行</span>
+                    <span class="outline-arc-range">第 16–30 章</span>
+                  </div>
+                  <div class="outline-arc-summary">传承代价显现到身份暴露</div>
+                  <div class="outline-beats">
+                    <div class="outline-beat anchored"><span class="outline-beat-dot">10</span><div class="outline-beat-info"><div class="outline-beat-title">传承代价</div><div class="outline-beat-meta"><span class="outline-beat-tag chapter-tag">第 16 章</span><span class="outline-beat-tag">anchored</span></div></div></div>
+                    <div class="outline-beat anchored"><span class="outline-beat-dot">11</span><div class="outline-beat-info"><div class="outline-beat-title">追杀降临</div><div class="outline-beat-meta"><span class="outline-beat-tag chapter-tag">第 18 章</span><span class="outline-beat-tag">anchored</span></div></div></div>
+                    <div class="outline-beat floating"><span class="outline-beat-dot">12</span><div class="outline-beat-info"><div class="outline-beat-title">黑袍人真相</div><div class="outline-beat-meta"><span class="outline-beat-tag">第 20 章</span><span class="outline-beat-tag">floating</span></div></div></div>
+                    <div class="outline-beat floating"><span class="outline-beat-dot">13</span><div class="outline-beat-info"><div class="outline-beat-title">铜钱异动</div><div class="outline-beat-meta"><span class="outline-beat-tag chapter-tag">第 8 章</span><span class="outline-beat-tag">floating</span></div></div></div>
+                  </div>
+                </div>
+
+                <div class="outline-arc">
+                  <div class="outline-arc-header">
+                    <span class="outline-arc-index">3</span>
+                    <span class="outline-arc-title">九霄之巅</span>
+                    <span class="outline-arc-range">第 31–45 章</span>
+                  </div>
+                  <div class="outline-arc-summary">复仇之路到站在巅峰</div>
+                  <div class="outline-beats">
+                    <div class="outline-beat anchored"><span class="outline-beat-dot">14</span><div class="outline-beat-info"><div class="outline-beat-title">最终对决</div><div class="outline-beat-meta"><span class="outline-beat-tag chapter-tag">第 42 章</span><span class="outline-beat-tag">anchored</span></div></div></div>
+                    <div class="outline-beat floating"><span class="outline-beat-dot">15</span><div class="outline-beat-info"><div class="outline-beat-title">登顶九霄</div><div class="outline-beat-meta"><span class="outline-beat-tag">第 45 章</span><span class="outline-beat-tag">floating</span></div></div></div>
+                    <div class="outline-beat floating"><span class="outline-beat-dot">16</span><div class="outline-beat-info"><div class="outline-beat-title">尾声</div><div class="outline-beat-meta"><span class="outline-beat-tag">待定</span><span class="outline-beat-tag">floating</span></div></div></div>
+                  </div>
+                </div>
+
+              </div>
+            </div>
+          </div>
+
+          <!-- 钩子/伏笔 -->
+          <div class="tab-hooks tab-pane" id="pane-hooks">
+            <div class="tab-section-title">钩子/伏笔</div>
+            <div class="hook-list">
+              <div class="hook-item">
+                <span class="hook-dot"></span>
+                <span>铜钱在债炉中淬炼后出现金色边缘</span>
+                <span class="hook-tag current">本章回收</span>
+              </div>
+              <div class="hook-item">
+                <span class="hook-dot"></span>
+                <span>远处山脊出现黑袍人队伍</span>
+                <span class="hook-tag">第 12 章回收</span>
+              </div>
+              <div class="hook-item">
+                <span class="hook-dot"></span>
+                <span>烬选择走野径而非官道</span>
+                <span class="hook-tag">待定</span>
+              </div>
+              <div class="hook-item">
+                <span class="hook-dot"></span>
+                <span>第七章提到"炉火吸收执念"</span>
+                <span class="hook-tag recovered">已回收</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 人物速览 -->
+          <div class="tab-characters tab-pane" id="pane-characters">
+            <div class="tab-section-title">人物速览</div>
+            <div class="char-list">
+              <div class="char-item">
+                <div class="char-header">
+                  <span class="char-name">林烬</span>
+                  <span class="char-status active">出场中</span>
+                  <span style="font-size:0.78rem;color:var(--text-muted);">主角</span>
+                </div>
+                <div class="char-detail">所属弧段：Arc 1 烬起东山 → Arc 2 北冥风云</div>
+                <div class="char-rel">
+                  <span class="char-rel-label">关系：</span>
+                  <span class="char-rel-chip">铜钱 · 持有</span>
+                  <span class="char-rel-chip">黑袍人 · 未知</span>
+                  <span class="char-rel-chip">债炉 · 淬炼者</span>
+                </div>
+              </div>
+              <div class="char-item">
+                <div class="char-header">
+                  <span class="char-name">黑袍人</span>
+                  <span class="char-status offstage">未出场</span>
+                </div>
+                <div class="char-detail">所属弧段：Arc 1 烬起东山（首次暗示）→ Arc 2 北冥风云（正式登场）</div>
+                <div class="char-rel">
+                  <span class="char-rel-label">关系：</span>
+                  <span class="char-rel-chip">林烬 · 回避/追踪</span>
+                  <span class="char-rel-chip">北冥剑宗 · 敌对</span>
+                </div>
+              </div>
+              <div class="char-item">
+                <div class="char-header">
+                  <span class="char-name">守桥人</span>
+                  <span class="char-status offstage">未出场</span>
+                  <span style="font-size:0.78rem;color:var(--text-muted);">关键配角</span>
+                </div>
+                <div class="char-detail">所属弧段：Arc 3 烬桥之战</div>
+                <div class="char-rel">
+                  <span class="char-rel-label">关系：</span>
+                  <span class="char-rel-chip">烬河 · 守护者</span>
+                  <span class="char-rel-chip">林烬 · 试炼师</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 返修 Diff -->
+          <div class="tab-diff tab-pane" id="pane-diff">
+            <div class="diff-item">
+              <div class="diff-before">
+                <div class="diff-label">— 原稿</div>
+                自己还有退路
+              </div>
+              <div class="diff-after">
+                <div class="diff-label">+ 修订</div>
+                自己已经没有退路
+              </div>
+              <div class="diff-actions">
+                <button class="diff-btn accept" onclick="this.closest('.diff-item').style.opacity='0.4'">✓ 采纳</button>
+                <button class="diff-btn revert" onclick="this.closest('.diff-item').style.opacity='0.4'">✗ 回退</button>
+              </div>
+            </div>
+            <p style="font-size:0.82rem;color:var(--text-muted);text-align:center;padding:16px;">尚无更多待审 Diff</p>
+          </div>
+
+          <!-- 世界观 -->
+          <div class="tab-pane" id="pane-worldview">
+            <div class="tab-section-title">世界观设定</div>
+            <div class="worldview-section">
+              <details class="worldview-details" open>
+                <summary class="worldview-summary">世界观设定 <span class="wv-count">4 项</span></summary>
+                <div class="wv-list">
+                  <div class="wv-item"><span class="wv-name">债炉锻器</span><span class="wv-desc">以执念为燃料淬炼器物，执念越强器物品阶越高</span></div>
+                  <div class="wv-item"><span class="wv-name">铜钱计量</span><span class="wv-desc">铜钱锈蚀程度反映持有者执念强度，金边为淬炼完成标志</span></div>
+                  <div class="wv-item"><span class="wv-name">九境修炼</span><span class="wv-desc">修行者由低到高历经九境，每境突破需渡心劫</span></div>
+                  <div class="wv-item"><span class="wv-name">烬土十三州</span><span class="wv-desc">大陆划分为十三州，以烬河为界分南北，北七南六</span></div>
+                </div>
+              </details>
+              <details class="worldview-details">
+                <summary class="worldview-summary">世界规则 <span class="wv-count">3 项</span></summary>
+                <div class="wv-list">
+                  <div class="wv-item"><span class="wv-name">等价交换</span><span class="wv-desc">淬炼器物必须付出等量执念，执念不足则器物反噬持有者</span></div>
+                  <div class="wv-item"><span class="wv-name">铜钱变色</span><span class="wv-desc">铜钱颜色随持有者修为变化：锈→金→银→透明，透明为飞升前兆</span></div>
+                  <div class="wv-item"><span class="wv-name">烬河禁渡</span><span class="wv-desc">烬河不可舟渡，唯「烬桥」可通行，每桥有守桥人</span></div>
+                </div>
+              </details>
+              <details class="worldview-details">
+                <summary class="worldview-summary">地点 <span class="wv-count">5 处</span></summary>
+                <div class="wv-grid">
+                  <div class="wv-card"><span class="wv-card-name">债炉</span><span class="wv-card-desc">东州边境山腹内的上古锻器炉</span></div>
+                  <div class="wv-card"><span class="wv-card-name">烬桥</span><span class="wv-card-desc">跨越烬河的唯一通道，共七座</span></div>
+                  <div class="wv-card"><span class="wv-card-name">青石镇</span><span class="wv-card-desc">林烬故乡，烬河东岸小镇</span></div>
+                  <div class="wv-card"><span class="wv-card-name">北冥剑宗</span><span class="wv-card-desc">北方第一修炼宗门，位于雪顶峰</span></div>
+                  <div class="wv-card"><span class="wv-card-name">万器阁</span><span class="wv-card-desc">中州最大的器物交易行，十三州均有分号</span></div>
+                </div>
+              </details>
+              <details class="worldview-details">
+                <summary class="worldview-summary">时间线 <span class="wv-count">6 节点</span></summary>
+                <div class="wv-timeline">
+                  <div class="wv-tl-item"><span class="wv-tl-era">三百年前</span><span class="wv-tl-event">烬河初现，大陆分裂为南北</span></div>
+                  <div class="wv-tl-item"><span class="wv-tl-era">百年前</span><span class="wv-tl-event">第一座债炉被发现，淬炼之法传世</span></div>
+                  <div class="wv-tl-item"><span class="wv-tl-era">二十年前</span><span class="wv-tl-event">北冥剑宗宗主失踪，北境大乱</span></div>
+                  <div class="wv-tl-item"><span class="wv-tl-era">三年前</span><span class="wv-tl-event">林烬入债炉，故事起点</span></div>
+                  <div class="wv-tl-item"><span class="wv-tl-era">当前</span><span class="wv-tl-event">第八章 · 烬出东山</span></div>
+                  <div class="wv-tl-item"><span class="wv-tl-era">预计终局</span><span class="wv-tl-event">林烬飞升 / 烬河干涸 / 十三州一统</span></div>
+                </div>
+              </details>
+            </div>
+            <div style="font-size:0.72rem;color:var(--text-muted);text-align:right;margin-top:10px;">版本 7</div>
+          </div>
+
+          <!-- 剧情线 -->
+          <div class="tab-pane" id="pane-plotlines">
+            <div class="tab-section-title">剧情线走向</div>
+            <div class="plotlines-list">
+              <div class="pl-arc">
+                <div class="pl-arc-header">
+                  <span class="pl-arc-label">Arc 1</span>
+                  <span class="pl-arc-title">烬起东山</span>
+                  <span class="pl-arc-range">第 1-8 章</span>
+                </div>
+                <p class="pl-arc-summary">林烬走出债炉，身怀铜钱异象，从东州边境启程，在追杀与机缘中一步步揭开烬河与铜钱的秘密。</p>
+                <div class="pl-arc-meta"><span>Beats: 6/6 已锚定</span><span>人物: 4</span><span>伏笔: 3</span><span class="pl-status done">已完成</span></div>
+              </div>
+              <div class="pl-arc">
+                <div class="pl-arc-header">
+                  <span class="pl-arc-label">Arc 2</span>
+                  <span class="pl-arc-title">北冥风云</span>
+                  <span class="pl-arc-range">第 9-16 章</span>
+                </div>
+                <p class="pl-arc-summary">林烬北上进入北冥剑宗，卷入宗门内斗，在剑宗禁地发现债炉的源头——上古锻器宗的遗迹。</p>
+                <div class="pl-arc-meta"><span>Beats: 4/8 已锚定</span><span>人物: 6</span><span>伏笔: 4</span><span class="pl-status writing">进行中</span></div>
+              </div>
+              <div class="pl-arc">
+                <div class="pl-arc-header">
+                  <span class="pl-arc-label">Arc 3</span>
+                  <span class="pl-arc-title">烬桥之战</span>
+                  <span class="pl-arc-range">第 17-24 章</span>
+                </div>
+                <p class="pl-arc-summary">各方势力齐聚烬桥，林烬在守桥人的试炼中突破第八境，铜钱转为银色，成为十三州最年轻的银钱修士。</p>
+                <div class="pl-arc-meta"><span>Beats: 0/8 已锚定</span><span>人物: 8</span><span>伏笔: 5</span><span class="pl-status queued">待写</span></div>
+              </div>
+              <div class="pl-arc">
+                <div class="pl-arc-header">
+                  <span class="pl-arc-label">Arc 4</span>
+                  <span class="pl-arc-title">烬河尽头</span>
+                  <span class="pl-arc-range">第 25-30 章</span>
+                </div>
+                <p class="pl-arc-summary">林烬抵达烬河源头，发现烬河实为上古修士以自身执念所化的封印，封印之下镇压着远古大魔。</p>
+                <div class="pl-arc-meta"><span>Beats: 0/6 已锚定</span><span>人物: 5</span><span>伏笔: 2</span><span class="pl-status queued">待写</span></div>
+              </div>
+            </div>
+          </div>
+
+        </div>
+      </section>
+
+    </div><!-- /split -->
+
+  </div><!-- /workbench -->
+</div><!-- /app -->
+
+<!-- Floating Quote Button -->
+<button class="float-quote-btn" id="floatQuoteBtn">引用修改</button>
+
+<script>
+  /* ── Intervention Resolution ── */
+  function resolveIntervention(decision) {
+    const card = document.getElementById('interventionCard');
+    const actions = document.getElementById('interventionActions');
+    const labels = { confirm: '确认拆分', compress: '压缩前段', keep: '保持原计划' };
+    actions.innerHTML = `<span class="intervention-resolved">已选择：${labels[decision] || decision} — 继续执行管线</span>`;
+    // Simulate: after resolution, proceed with writing
+    setTimeout(() => {
+      card.style.opacity = '0.4';
+      card.style.transition = 'opacity 0.3s';
+      proceedWithWriting();
+    }, 600);
+  }
+
+  /* ── Serial Production Flow (V2 Team Pipeline) ── */
+  let progressChapters = 7;
+  let progressWords = 31252;
+  let isWriting = false;
+  let writeJobId = null; // simulated job ID for cancel
+
+  function showWritingState() {
+    const startBtn = document.getElementById('serialBtn');
+    const cancelBtn = document.getElementById('cancelBtn');
+    startBtn.textContent = '写入中...';
+    startBtn.style.opacity = '0.6';
+    startBtn.style.pointerEvents = 'none';
+    cancelBtn.classList.add('visible');
+  }
+
+  function hideWritingState() {
+    const startBtn = document.getElementById('serialBtn');
+    const cancelBtn = document.getElementById('cancelBtn');
+    startBtn.textContent = '开始连载';
+    startBtn.style.opacity = '1';
+    startBtn.style.pointerEvents = 'auto';
+    cancelBtn.classList.remove('visible');
+    isWriting = false;
+  }
+
+  function updateProgress() {
+    const bar = document.getElementById('progressBar');
+    // Hide when 0 or 1 chapters
+    if (progressChapters < 2) {
+      bar.style.display = 'none';
+      return;
+    }
+    bar.style.display = 'flex';
+    document.getElementById('progressLabel').textContent = `已写 ${progressChapters} 章`;
+    document.getElementById('progressWords').textContent = `${progressWords.toLocaleString()} 字`;
+    const estimatedTotal = Math.max(progressChapters, 20);
+    const pct = Math.round((progressChapters / estimatedTotal) * 100);
+    document.getElementById('progressFill').style.width = pct + '%';
+  }
+
+  async function startSerialProduction() {
+    if (isWriting) return;
+    isWriting = true;
+    writeJobId = 'job_' + Date.now();
+    const startBtn = document.getElementById('serialBtn');
+    startBtn.textContent = '规划中...';
+    showWritingState();
+
+    // Step 1: produceNextChapterPlan → may return intervention
+    await sleep(500);
+
+    // Simulate: plan returned an intervention → show it, wait for user
+    const card = document.getElementById('interventionCard');
+    card.style.opacity = '1';
+    card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    card.style.boxShadow = '0 0 0 2px #d97706';
+    setTimeout(() => { card.style.boxShadow = ''; }, 1500);
+    startBtn.textContent = '等待确认...';
+    // Flow pauses here — user must click an intervention button
+    // proceedWithWriting() will be called from resolveIntervention()
+  }
+
+  function cancelWriting() {
+    if (!isWriting) return;
+    // Simulate: cancelJob(writeJobId)
+    isWriting = false;
+    const card = document.getElementById('interventionCard');
+    card.style.opacity = '0.4';
+    card.style.boxShadow = '';
+    card.querySelector('.intervention-actions').innerHTML =
+      '<span class="intervention-resolved">写作已取消</span>';
+    setTimeout(() => {
+      card.querySelector('.intervention-actions').innerHTML = `
+        <button class="intervention-btn primary" onclick="resolveIntervention('confirm')">确认拆分，写两章</button>
+        <button class="intervention-btn" onclick="resolveIntervention('compress')">压缩前段，一章完成</button>
+        <button class="intervention-btn" onclick="resolveIntervention('keep')">保持原计划</button>`;
+      card.style.opacity = '1';
+    }, 2000);
+    hideWritingState();
+  }
+
+  async function proceedWithWriting() {
+    const startBtn = document.getElementById('serialBtn');
+    startBtn.textContent = '写入中...';
+
+    // Step 2: createChapter (if needed) + Step 3: startV2ChapterWrite
+    await sleep(400);
+    const fill = document.getElementById('progressFill');
+    fill.style.transition = 'width 2s ease-in';
+    fill.style.width = Math.round(((progressChapters + 1) / Math.max(progressChapters + 1, 20)) * 100) + '%';
+    await sleep(2500);
+
+    // Check if cancelled mid-write
+    if (!isWriting) return;
+
+    // Step 4: Pipeline completed → update stats
+    progressChapters++;
+    const newWords = 3500 + Math.floor(Math.random() * 2500);
+    progressWords += newWords;
+    updateProgress();
+    fill.style.transition = 'width 0.5s';
+
+    // Reset intervention card
+    const card = document.getElementById('interventionCard');
+    card.style.opacity = '0.4';
+    card.style.transition = 'all 0.5s';
+
+    hideWritingState();
+  }
+
+  function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+  // Init progress bar on load
+  updateProgress();
+  // Intervention card already visible as demo of pipeline pause state
+
+  /* ═══════════════════════════════════════════════════
+     Tab Switching
+     ═══════════════════════════════════════════════════ */
+  /* ═══════════════════════════════════════════════════
+     Outline View Toggle
+     ═══════════════════════════════════════════════════ */
+  let outlineViewFull = false;
+  function toggleOutlineView() {
+    outlineViewFull = !outlineViewFull;
+    const chapterView = document.getElementById('outlineChapterView');
+    const fullView = document.getElementById('outlineFullView');
+    const toggleBtn = document.getElementById('outlineToggle');
+    if (outlineViewFull) {
+      chapterView.style.display = 'none';
+      fullView.style.display = 'block';
+      toggleBtn.textContent = '返回当前章';
+    } else {
+      chapterView.style.display = 'block';
+      fullView.style.display = 'none';
+      toggleBtn.textContent = '查看总纲';
+    }
+  }
+
+  function switchTab(name) {
+    document.querySelectorAll('.right-tab').forEach(btn => btn.classList.remove('active'));
+    document.querySelector(`[data-tab="${name}"]`).classList.add('active');
+
+    document.querySelectorAll('.tab-pane').forEach(pane => pane.classList.remove('active'));
+    const pane = document.getElementById('pane-' + name);
+    if (pane) pane.classList.add('active');
+
+    // Clear quote button and selection when switching tabs
+    floatBtn.classList.remove('visible');
+    window.getSelection().removeAllRanges();
+    currentQuote = null;
+
+    // Reset outline view when switching to outline tab
+    if (name !== 'outline') {
+      outlineViewFull = false;
+      const chapterView = document.getElementById('outlineChapterView');
+      const fullView = document.getElementById('outlineFullView');
+      const toggleBtn = document.getElementById('outlineToggle');
+      if (chapterView && fullView && toggleBtn) {
+        chapterView.style.display = 'block';
+        fullView.style.display = 'none';
+        toggleBtn.textContent = '查看总纲';
+      }
+    }
+  }
+
+  /* ── Word Count Target Popover ── */
+  function toggleWordCountPopover(event) {
+    event.stopPropagation();
+    const popover = document.getElementById('wcPopover');
+    popover.classList.toggle('visible');
+  }
+  function closeWordCountPopover() {
+    document.getElementById('wcPopover').classList.remove('visible');
+  }
+  function saveWordCountTarget() {
+    const min = parseInt(document.getElementById('wcMin').value) || 7000;
+    const max = parseInt(document.getElementById('wcMax').value) || 10000;
+    const lo = Math.min(min, max), hi = Math.max(min, max);
+    document.getElementById('wcTarget').textContent = `${lo.toLocaleString()}–${hi.toLocaleString()}`;
+    closeWordCountPopover();
+  }
+  // Close popover on outside click
+  document.addEventListener('click', function(e) {
+    if (!e.target.closest('.right-wordcount')) closeWordCountPopover();
+  });
+
+  /* ═══════════════════════════════════════════════════
+     Text Selection → Quote
+     ═══════════════════════════════════════════════════ */
+  const manuscript = document.querySelector('.tab-manuscript');
+  const floatBtn = document.getElementById('floatQuoteBtn');
+  const quotePreview = document.getElementById('quotePreview');
+  const quotePreviewText = document.getElementById('quotePreviewText');
+  const chatInput = document.getElementById('chatInput');
+
+  let currentQuote = null;
+
+  manuscript.addEventListener('mouseup', function(e) {
+    // Small delay to let the selection settle
+    setTimeout(() => {
+      const sel = window.getSelection();
+      const text = sel.toString().trim();
+
+      if (text.length > 0 && manuscript.contains(sel.anchorNode)) {
+        currentQuote = text;
+        // Position the button near the end of selection
+        const range = sel.getRangeAt(0);
+        const rect = range.getBoundingClientRect();
+        floatBtn.style.left = (rect.right - 20) + 'px';
+        floatBtn.style.top  = rect.top + 'px';
+        floatBtn.classList.add('visible');
+      } else {
+        // Don't hide immediately if clicking the button itself
+        if (e.target !== floatBtn) {
+          floatBtn.classList.remove('visible');
+        }
+      }
+    }, 10);
+  });
+
+  floatBtn.addEventListener('click', function(e) {
+    e.stopPropagation();
+    if (currentQuote) {
+      // Show quote preview above input
+      quotePreviewText.textContent = '「' + currentQuote.slice(0, 80) + (currentQuote.length > 80 ? '…' : '') + '」';
+      quotePreview.classList.add('visible');
+      // Focus input
+      chatInput.focus();
+      chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
+    }
+    floatBtn.classList.remove('visible');
+    window.getSelection().removeAllRanges();
+  });
+
+  // Hide button when clicking elsewhere
+  document.addEventListener('mousedown', function(e) {
+    if (e.target !== floatBtn && !floatBtn.contains(e.target)) {
+      // Small delay so the mouseup on manuscript can fire first
+      setTimeout(() => {
+        if (window.getSelection().toString().trim() === '') {
+          floatBtn.classList.remove('visible');
+        }
+      }, 50);
+    }
+  });
+
+  function clearQuote() {
+    currentQuote = null;
+    quotePreview.classList.remove('visible');
+    quotePreviewText.textContent = '';
+  }
+
+  // Make clearQuote globally accessible
+  window.clearQuote = clearQuote;
+
+  /* ═══════════════════════════════════════════════════
+     Send Message
+     ═══════════════════════════════════════════════════ */
+  function sendMessage() {
+    const input = document.getElementById('chatInput');
+    const text = input.value.trim();
+    if (!text) return;
+
+    const chatMessages = document.getElementById('chatMessages');
+    const now = new Date();
+    const timestamp = String(now.getHours()).padStart(2,'0') + ':' + String(now.getMinutes()).padStart(2,'0');
+
+    const msgEl = document.createElement('div');
+    msgEl.className = 'msg user';
+    msgEl.innerHTML = `
+      <div class="msg-avatar user-av">我</div>
+      <div class="msg-body">
+        <span class="msg-author">我</span>
+        <div class="msg-bubble">
+          ${currentQuote ? '<span class="quote-chip">「' + currentQuote.slice(0, 60) + (currentQuote.length > 60 ? '…' : '') + '」</span>' : ''}
+          <p>${text}</p>
+        </div>
+      </div>
+    `;
+
+    chatMessages.appendChild(msgEl);
+    chatMessages.scrollTop = chatMessages.scrollHeight;
+
+    input.value = '';
+    clearQuote();
+    input.focus();
+  }
+
+  // Send on Enter
+  document.getElementById('chatInput').addEventListener('keydown', function(e) {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      sendMessage();
+    }
+  });
+
+  // Send button click
+  document.querySelector('.chat-send').addEventListener('click', sendMessage);
+
+  // Make sendMessage globally accessible for onclick
+  window.sendMessage = sendMessage;
+
+  /* ═══════════════════════════════════════════════════
+     Agent Popup
+     ═══════════════════════════════════════════════════ */
+  function toggleAgentPopup(event) {
+    event.stopPropagation();
+    const badge = document.getElementById('agentBadge');
+    const popup = document.getElementById('agentPopup');
+    const rect = badge.getBoundingClientRect();
+    popup.style.left = (rect.right - 260) + 'px';
+    popup.style.top  = (rect.bottom + 8) + 'px';
+    popup.classList.toggle('visible');
+  }
+
+  // Close popup when clicking outside badge AND outside popup itself
+  document.addEventListener('click', function(e) {
+    const badge = document.getElementById('agentBadge');
+    const popup = document.getElementById('agentPopup');
+    if (!badge.contains(e.target) && !popup.contains(e.target)) {
+      popup.classList.remove('visible');
+    }
+  });
+</script>
+
+</body>
+</html>
