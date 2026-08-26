@@ -971,9 +971,6 @@ export function Editor() {
   const { language, t } = useI18n();
   const currentChapterKey = useEditorStore((state) => state.currentChapterKey);
   const currentSceneId = useEditorStore((state) => state.currentSceneId);
-  const currentSceneTitleKey = useEditorStore(
-    (state) => state.currentSceneTitleKey,
-  );
   const draft = useEditorStore((state) => state.draft);
   const saveState = useEditorStore((state) => state.saveState);
   const setDraft = useEditorStore((state) => state.setDraft);
@@ -1150,7 +1147,10 @@ export function Editor() {
     },
   ]);
   const currentChapter = t(currentChapterKey);
-  const currentScene = t(currentSceneTitleKey);
+  const selectedWorkbenchChapter = workbenchChapters.find(
+    (chapter) => chapter.id === currentChapterId,
+  );
+  const currentChapterTitle = selectedWorkbenchChapter?.title ?? currentChapter;
   const visibleAnnotations = mergeManuscriptAnnotations(
     chapterAnnotations,
     streamAnnotations,
@@ -3029,7 +3029,7 @@ export function Editor() {
             <WritingProgressHeader
               title={currentNovelName}
               currentChapterTitle={
-                currentChapterId ? `${currentChapter} · ${currentScene}` : null
+                currentChapterId ? currentChapterTitle : null
               }
               chapterCount={workbenchChapterCount}
               totalWords={workbenchTotalWords}
@@ -3084,9 +3084,7 @@ export function Editor() {
             <SeriesWorkbench
               novelTitle={currentNovelName}
               chapterTitle={
-                currentChapterId
-                  ? `${currentChapter} ${currentScene}`
-                  : "未命名章节"
+                currentChapterId ? currentChapterTitle : "未命名章节"
               }
               chapterId={currentChapterId}
               manuscriptText={

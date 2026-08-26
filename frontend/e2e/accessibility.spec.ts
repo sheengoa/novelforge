@@ -29,10 +29,10 @@ test("keyboard navigation reaches the skip link and primary controls", async ({ 
   await page.keyboard.press("Tab");
   await expect(page.getByText("跳到主内容")).toBeFocused();
   await page.keyboard.press("Tab");
-  await expect(page.getByRole("link", { name: "Sheengo" }).first()).toBeFocused();
+  await expect(page.getByRole("link", { name: "NovelForge" }).first()).toBeFocused();
 
   const focusedOutline = await page
-    .getByRole("link", { name: "Sheengo" })
+    .getByRole("link", { name: "NovelForge" })
     .first()
     .evaluate((element) => getComputedStyle(element).outlineStyle);
   expect(focusedOutline).not.toBe("none");

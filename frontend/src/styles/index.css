@@ -4,7 +4,7 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Match the frozen Tailwind v4 outline-none utility used by Sheengo. */
+/* Match the frozen Tailwind v4 outline-none utility used by the workbench. */
 .outline-none {
   outline: none;
   outline-offset: 0;
@@ -365,7 +365,7 @@ section[class*="shadow-[0_32px_110px_rgba(0,0,0,0.28)"] {
   .cookie-minibar button { padding: 7px 13px; font-size: 11px; }
 }
 
-/* Keep the shared Sheengo button contract ahead of Tailwind utility padding. */
+/* Keep the shared workbench button contract ahead of Tailwind utility padding. */
 .btn-primary {
   min-height: 42px;
   border-radius: 999px;

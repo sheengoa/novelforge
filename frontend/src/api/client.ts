@@ -353,7 +353,7 @@ function legacyNumber(value: unknown, fallback = 0): number {
       : fallback;
 }
 
-/** 将冻结 Sheengo 章节 payload 映射为 NovelForge 工作台章节模型。 */
+/** 将兼容接口章节 payload 映射为 NovelForge 工作台章节模型。 */
 export function mapLegacyChapter(item: unknown, novelId: string): ChapterResponse {
   const record = legacyRecord(item);
   const chapterId = legacyText(record.id);

@@ -342,8 +342,8 @@ pub async fn health() -> Json<HealthResponse> {
 }
 
 pub async fn readiness(State(state): State<AppState>) -> (StatusCode, Json<serde_json::Value>) {
-    // Keep the local mock provider usable in the same degraded environment as
-    // the frozen Sheengo reference. Other provider kinds remain unavailable
+    // Keep the local mock provider usable when optional infrastructure is absent.
+    // Other provider kinds remain unavailable
     // until their configured credentials are verified by the provider flow.
     let provider_check = match novelforge_store::settings::load_provider_settings(&state.pool).await
     {
@@ -390,8 +390,7 @@ pub async fn readiness(State(state): State<AppState>) -> (StatusCode, Json<serde
     )
 }
 
-/// Sheengo 冻结小说前端使用的事件票据边界。NovelForge 不复用 Sheengo 会话，
-/// 只提供同语义的短期本地票据，供独立前端建立事件流。
+/// 为前端事件流提供短期本地票据。
 pub async fn legacy_events_token() -> impl IntoResponse {
     Json(serde_json::json!({"sse_token": "novelforge-local-sse"}))
 }
@@ -405,7 +404,7 @@ pub async fn legacy_events_stream() -> Response {
         .unwrap_or_else(|_| StatusCode::OK.into_response())
 }
 
-/// Sheengo 原小说客户端使用的 V2 兼容边界，内部复用 NovelForge 领域快照。
+/// V2 客户端兼容边界，内部复用 NovelForge 领域快照。
 pub async fn legacy_agent_chat(
     State(state): State<AppState>,
     Path(novel_id): Path<String>,

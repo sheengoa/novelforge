@@ -212,7 +212,7 @@ describe("SeriesWorkbench", () => {
     fireEvent.pointerUp(window);
 
     expect(layout.style.getPropertyValue("--novel-split-columns")).toBe("52% 8px minmax(0, 1fr)");
-    expect(localStorage.getItem("sheengo.novel.workbench.splitPercent")).toBe("52");
+    expect(localStorage.getItem("novelforge.workbench.splitPercent")).toBe("52");
   });
 
   it("switches tabs with Ctrl+1 through Ctrl+4", () => {

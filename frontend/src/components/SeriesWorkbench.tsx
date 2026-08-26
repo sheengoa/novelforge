@@ -131,7 +131,7 @@ type SeriesWorkbenchProps = {
   onRevertRevisionHunk?: (hunkId: string) => void;
 };
 
-const SPLIT_STORAGE_KEY = "sheengo.novel.workbench.splitPercent";
+const SPLIT_STORAGE_KEY = "novelforge.workbench.splitPercent";
 const DEFAULT_SPLIT_PERCENT = 30;
 const MIN_SPLIT_PERCENT = 30;
 const MAX_SPLIT_PERCENT = 60;

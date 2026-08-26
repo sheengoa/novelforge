@@ -58,7 +58,7 @@ describe("creation readiness", () => {
 });
 
 describe("legacy chapter mapping", () => {
-  it("maps Sheengo chapter fields into the workbench contract", () => {
+  it("maps compatibility chapter fields into the workbench contract", () => {
     expect(
       mapLegacyChapter(
         {

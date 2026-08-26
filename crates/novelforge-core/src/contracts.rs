@@ -1,6 +1,6 @@
 //! 跨语言小说工作台契约。
 //!
-//! 这些类型是 Sheengo 参考实现与 NovelForge 之间的稳定边界，字段变更必须提升
+//! 这些类型是 Rust 服务与 Vite 工作台之间的稳定边界，字段变更必须提升
 //! `NOVEL_WORKBENCH_CONTRACT_VERSION` 并更新 fixture 回放测试。
 
 use serde::{Deserialize, Serialize};

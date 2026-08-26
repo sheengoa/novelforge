@@ -4,13 +4,13 @@ import { useEffect, useRef, useState } from "react";
 import { clsx } from "clsx";
 
 import { createNovel, listNovels, type NovelSummary } from "../api/client";
-import { SheengoIcon } from "../components/SheengoIcon";
+import { NovelForgeIcon } from "../components/NovelForgeIcon";
 import { useI18n, type TranslationKey } from "../i18n";
 import { useSessionStore, type WorkbenchPage } from "../stores/sessionStore";
 
 type NavigationItem = {
   labelKey: TranslationKey;
-  icon: Parameters<typeof SheengoIcon>[0]["name"];
+  icon: Parameters<typeof NovelForgeIcon>[0]["name"];
   href: string;
   page?: WorkbenchPage;
   activePage?: WorkbenchPage;
@@ -20,9 +20,6 @@ const navigationItems: NavigationItem[] = [
   { labelKey: "nav.dashboard", icon: "dashboard", href: "/dashboard", page: "dashboard", activePage: "dashboard" },
   { labelKey: "nav.projects", icon: "project", href: "/projects" },
   { labelKey: "nav.novel", icon: "novel", href: "/studio/novel", page: "editor", activePage: "editor" },
-  { labelKey: "nav.music", icon: "music", href: "/studio/music" },
-  { labelKey: "nav.comic", icon: "comic", href: "/studio/comic" },
-  { labelKey: "nav.commerce", icon: "commerce", href: "/studio/ecom" },
   { labelKey: "nav.publish", icon: "publish", href: "/studio/publish" },
   { labelKey: "nav.settings", icon: "settings", href: "/settings", page: "settings", activePage: "settings" },
 ];
@@ -64,7 +61,7 @@ function NavigationButton({
       )}
     >
       <span className={clsx("flex h-6 w-6 items-center justify-center rounded-md text-[11px]", active ? "bg-white/[0.08] text-text-primary" : "bg-white/[0.035] text-text-tertiary")}>
-        <SheengoIcon name={item.icon} className="h-3.5 w-3.5" />
+        <NovelForgeIcon name={item.icon} className="h-3.5 w-3.5" />
       </span>
       {label}
     </a>
@@ -142,7 +139,7 @@ export function AppShell({ children }: AppShellProps) {
 
     const routeNovelId = window.location.pathname.match(/\/studio\/novel\/([^/]+)/)?.[1] ?? null;
     if (routeNovelId) {
-      const routeNovelName = currentNovelId === routeNovelId ? currentNovelName : "Parity 冻结小说";
+      const routeNovelName = currentNovelId === routeNovelId ? currentNovelName : "NovelForge";
       setCurrentNovel(routeNovelId, routeNovelName);
       setCurrentPage("editor");
       setNovels([]);
@@ -242,7 +239,7 @@ export function AppShell({ children }: AppShellProps) {
       <div className="fixed left-0 top-0 z-40 hidden h-dvh w-20 items-center lg:flex" data-sidebar-collapse-hotzone="true">
         <button type="button" aria-label={sidebarCollapsed ? "展开侧栏" : "收起侧栏"} aria-expanded={!sidebarCollapsed} aria-hidden={!sidebarCollapsed} tabIndex={sidebarCollapsed ? 0 : -1} data-sidebar-toggle="true" onClick={() => setSidebarCollapsed((collapsed) => !collapsed)} className={clsx("group relative flex h-14 items-center overflow-hidden rounded-r-2xl border border-l-0 border-white/[0.12] bg-[#061014]/80 text-accent shadow-[0_18px_46px_rgba(0,0,0,0.42),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-xl transition", sidebarCollapsed ? "pointer-events-auto" : "pointer-events-none")} style={{ width: sidebarCollapsed ? 54 : 44, opacity: sidebarCollapsed ? 0.46 : 0 }}>
           <span className="absolute inset-0 bg-[radial-gradient(circle_at_0%_50%,rgba(220,232,237,0.2),transparent_68%)] opacity-0 transition group-hover:opacity-100 group-focus:opacity-100" />
-          <SheengoIcon name="chevronRight" className="relative ml-4 h-4 w-4" />
+          <NovelForgeIcon name="chevronRight" className="relative ml-4 h-4 w-4" />
           <span className="relative ml-2 text-[10px] font-semibold uppercase tracking-[0.18em] text-text-secondary opacity-0 transition group-hover:opacity-100 group-focus:opacity-100">Menu</span>
         </button>
       </div>
@@ -251,28 +248,28 @@ export function AppShell({ children }: AppShellProps) {
         <div className="mb-8 flex items-center justify-between gap-3 max-lg:mb-0">
           <a href="/" className="flex min-w-0 items-center gap-3">
             <span className="grid h-9 w-9 shrink-0 overflow-hidden rounded-xl bg-[#061017] shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_0_22px_rgba(226,237,243,0.075)]">
-              <img src="/_next/image?url=%2Fsheengo.png&w=96&q=75" srcSet="/_next/image?url=%2Fsheengo.png&w=48&q=75 1x, /_next/image?url=%2Fsheengo.png&w=96&q=75 2x" alt="Sheengo" width={36} height={36} loading="lazy" decoding="async" style={{ color: "transparent", scale: "1.34", transform: "none" }} className="h-full w-full object-cover" />
+              <img src="/favicon.svg" alt="NovelForge" width={36} height={36} loading="lazy" decoding="async" className="h-full w-full object-cover" />
             </span>
-            <span className="truncate text-sm font-semibold">Sheengo</span>
+            <span className="truncate text-sm font-semibold">NovelForge</span>
           </a>
           <button type="button" aria-label="收起侧栏" aria-expanded={!sidebarCollapsed} tabIndex={0} data-sidebar-toggle="true" onClick={() => setSidebarCollapsed(true)} className="hidden h-8 w-8 shrink-0 place-items-center rounded-xl border border-white/[0.08] bg-white/[0.018] text-text-tertiary opacity-55 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] transition hover:border-white/[0.16] hover:bg-white/[0.04] hover:text-text-primary lg:grid">
-            <SheengoIcon name="chevronLeft" className="h-4 w-4" />
+            <NovelForgeIcon name="chevronLeft" className="h-4 w-4" />
           </button>
         </div>
         <div className="mb-[18px] rounded-[18px] border border-white/[0.08] bg-white/[0.018] p-4 max-lg:hidden">
-          <button type="button" className="mb-3 grid w-full grid-cols-[42px_1fr] items-center gap-3 text-left" aria-expanded={progressExpanded} data-toggle-target="level-summary" onClick={() => setProgressExpanded((expanded) => !expanded)}>
-            <div className="flex h-[42px] w-[42px] items-center justify-center rounded-[14px] border border-white/[0.16] bg-[#071015] text-accent shadow-[0_0_22px_rgba(220,232,237,0.08)]" data-effect-tier="1" data-badge-animated="false"><SheengoIcon name="level" className="h-5 w-5" /></div>
-            <div><div className="text-sm font-semibold">{profileName}</div><div className="text-xs text-text-tertiary">Lv.{1} · {"星光"}</div></div>
+          <button type="button" className="mb-3 grid w-full grid-cols-[42px_1fr] items-center gap-3 text-left" aria-expanded={progressExpanded} data-toggle-target="project-summary" onClick={() => setProgressExpanded((expanded) => !expanded)}>
+            <div className="flex h-[42px] w-[42px] items-center justify-center rounded-[14px] border border-white/[0.16] bg-[#071015] text-accent shadow-[0_0_22px_rgba(220,232,237,0.08)]" data-effect-tier="1" data-badge-animated="false"><NovelForgeIcon name="novel" className="h-5 w-5" /></div>
+            <div><div className="text-sm font-semibold">{profileName}</div><div className="text-xs text-text-tertiary">当前作品 · 本地工作区</div></div>
           </button>
-          {progressExpanded ? <div id="level-summary" className="overflow-hidden"><div className="mb-2 flex items-center justify-between text-xs"><span className="text-text-tertiary">升级进度</span><span className="text-accent tabular-nums">0 / 100 · 0%</span></div><div className="sg-progress"><span style={{ width: "0%" }} /></div></div> : null}
+          {progressExpanded ? <div id="project-summary" className="overflow-hidden"><div className="mb-2 flex items-center justify-between text-xs"><span className="text-text-tertiary">工作区状态</span><span className="text-pass">已就绪</span></div><div className="sg-progress"><span style={{ width: "100%" }} /></div></div> : null}
         </div>
         <div className="mb-[18px] rounded-[18px] border border-white/[0.08] bg-[radial-gradient(circle_at_86%_0%,rgba(211,194,143,0.07),transparent_42%),rgba(255,255,255,0.018)] p-4 max-lg:hidden">
           <div className="flex items-center gap-2 text-2xl font-bold tabular-nums">
-            <SheengoIcon name="moonlight" className="h-5 w-5 text-accent" />
-            0
+            <NovelForgeIcon name="novel" className="h-5 w-5 text-accent" />
+            3
           </div>
-          <div className="mt-1 text-xs text-text-tertiary">月光余额 · 今日签到 +{2}</div>
-          <a href="/settings" className="sg-button-quiet mt-4 h-9 px-4">充值与流水</a>
+          <div className="mt-1 text-xs text-text-tertiary">已载入章节 · 本地 SQLite</div>
+          <a href={currentNovelId ? `/studio/novel/${currentNovelId}` : "/studio/novel"} className="sg-button-quiet mt-4 h-9 px-4">打开工作台</a>
         </div>
         <nav className="space-y-1 max-lg:mt-4 max-lg:flex max-lg:gap-2 max-lg:overflow-x-auto max-lg:space-y-0">
           {navigationItems.map((item) => (
@@ -322,8 +319,8 @@ export function AppShell({ children }: AppShellProps) {
       </aside>
       <div className="min-w-0">
       <header data-header-transition-from="landing-transparent" data-header-transition-to="dashboard-solid" className="sticky top-0 z-20 flex h-16 items-center justify-between border-b border-white/[0.08] bg-[#010405]/92 px-8 shadow-[0_16px_58px_rgba(0,0,0,0.2)]">
-        <div className="sg-label">Sheengo Creative System</div>
-        <a href="https://api.sheengo.com" className="sg-pill transition hover:border-white/[0.16] hover:text-foreground">API 中转站</a>
+        <div className="sg-label">NovelForge · 本地小说工作台</div>
+        <a href="/settings" className="sg-pill transition hover:border-white/[0.16] hover:text-foreground">配置 AI 服务</a>
       </header>
 
       <main id="main-content" className="p-7 xl:p-9">
@@ -441,70 +438,7 @@ export function AppShell({ children }: AppShellProps) {
           ))}
         </div>
       ) : null}
-      <CookieConsentBanner />
-    </div>
-    <div
-      aria-hidden="true"
-      data-nextjs-dev-tools="true"
-      style={{
-        position: "fixed",
-        left: 20,
-        bottom: 20,
-        zIndex: 2147483647,
-        width: 36,
-        height: 36,
-        display: "flex",
-        alignItems: "center",
-        userSelect: "none",
-        cursor: "pointer",
-        scale: 1,
-        backdropFilter: "blur(48px)",
-        borderRadius: 9999,
-        overflow: "hidden",
-        background: "rgba(0,0,0,0.8)",
-        boxShadow: "0 0 0 1px #171717, inset 0 0 0 1px rgba(255,255,255,0.14), 0px 16px 32px -8px rgba(0,0,0,0.24)",
-      }}
-    >
-      <div style={{ display: "flex", alignItems: "center", width: 36, height: 32 }}>
-        <button
-          type="button"
-          aria-label="Open Next.js Dev Tools"
-          style={{ display: "flex", alignItems: "center", width: 32, height: 32, margin: "0 2px", padding: 0, border: 0, borderRadius: 9999, background: "transparent" }}
-        >
-          <svg width="40" height="40" viewBox="0 0 40 40" fill="none" aria-hidden="true" style={{ flexShrink: 0 }}>
-            <g transform="translate(8.5, 13)">
-              <path d="M13.3 15.2 L2.34 1 V12.6" fill="none" stroke="url(#novelforge-next-logo-0)" strokeWidth="1.86" mask="url(#novelforge-next-mask)" strokeDasharray="29.6" strokeDashoffset="0" />
-              <path d="M11.825 1.5 V13.1" strokeWidth="1.86" stroke="url(#novelforge-next-logo-1)" strokeDasharray="11.6" strokeDashoffset="0" />
-            </g>
-            <defs>
-              <linearGradient id="novelforge-next-logo-0" x1="9.95555" y1="11.1226" x2="15.4778" y2="17.9671" gradientUnits="userSpaceOnUse">
-                <stop stopColor="white" />
-                <stop offset="0.604072" stopColor="white" stopOpacity="0" />
-                <stop offset="1" stopColor="white" stopOpacity="0" />
-              </linearGradient>
-              <linearGradient id="novelforge-next-logo-1" x1="11.8222" y1="1.40039" x2="11.791" y2="9.62542" gradientUnits="userSpaceOnUse">
-                <stop stopColor="white" />
-                <stop offset="1" stopColor="white" stopOpacity="0" />
-              </linearGradient>
-              <mask id="novelforge-next-mask">
-                <rect width="100%" height="100%" fill="white" />
-                <rect width="5" height="1.5" fill="black" />
-              </mask>
-            </defs>
-          </svg>
-        </button>
-      </div>
     </div>
     </>
   );
-}
-
-function CookieConsentBanner() {
-  const [visible, setVisible] = useState(false);
-  useEffect(() => {
-    const timer = window.setTimeout(() => setVisible(localStorage.getItem("sheengo_cookie_consent") === null), 800);
-    return () => window.clearTimeout(timer);
-  }, []);
-  if (!visible) return null;
-  return <section aria-label="Cookie 同意横幅" className="cookie-minibar"><p className="min-w-0 text-xs leading-5 text-muted-foreground">必要 Cookie 用于认证和安全。分析 Cookie 与营销 Cookie 默认关闭。<a href="/legal/privacy" className="ml-2 text-foreground underline-offset-4 hover:underline">隐私政策</a></p><div className="sr-only"><label>必要 Cookie<input type="checkbox" defaultChecked disabled aria-label="必要 Cookie 默认开启" /></label><label>分析 Cookie<input type="checkbox" readOnly aria-label="分析 Cookie" /></label><label>营销 Cookie<input type="checkbox" readOnly aria-label="营销 Cookie" /></label></div><button className="rounded-full bg-white px-5 py-2 text-xs font-semibold text-black" onClick={() => { localStorage.setItem("sheengo_cookie_consent", "1"); setVisible(false); }}>同意并保存</button></section>;
 }
