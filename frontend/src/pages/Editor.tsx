@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { FolderOpen, Plus } from "lucide-react";
 import {
   WritingProgressHeader,
   type WorkbenchJob,
@@ -67,6 +68,7 @@ import {
   type LegacyAgentMessage,
 } from "../api/client";
 import { NovelChapterExportControl } from "../components/NovelChapterExportControl";
+import { navigateTo, requestCreateNovel } from "../app/navigation";
 import { useI18n, type TranslationKey } from "../i18n";
 import { useEditorStore } from "../stores/editorStore";
 import { useSessionStore } from "../stores/sessionStore";
@@ -1160,22 +1162,11 @@ export function Editor() {
   const currentRevisionHunks = currentChapterId
     ? revisionHunks.filter((hunk) => hunk.chapterId === currentChapterId)
     : [];
-  const revisionDiffHunks: RevisionDiffHunk[] =
-    currentRevisionHunks.length > 0
-      ? currentRevisionHunks.map((hunk) => ({
-          id: hunk.hunkId,
-          before: hunk.before,
-          after: hunk.after,
-        }))
-      : currentChapterId
-        ? [
-            {
-              id: "default-revision-hunk",
-              before: "自己还有退路",
-              after: "自己已经没有退路",
-            },
-          ]
-        : [];
+  const revisionDiffHunks: RevisionDiffHunk[] = currentRevisionHunks.map((hunk) => ({
+    id: hunk.hunkId,
+    before: hunk.before,
+    after: hunk.after,
+  }));
   const pendingCharacterChangeDetail =
     pendingIntervention?.point === "character_change"
       ? characterChangeDetailFromDescription(pendingIntervention.description)
@@ -3019,10 +3010,28 @@ export function Editor() {
             data-testid="novel-empty-editor"
             className="workbench-panel flex min-h-0 flex-1 flex-col justify-center rounded-[18px] p-6 text-center"
           >
-            <h1 className="text-xl font-semibold">编辑器</h1>
+            <h1 className="text-xl font-semibold">{t("editor.emptyTitle")}</h1>
             <p className="mt-2 text-sm text-muted-foreground">
-              请先创建或选择一部小说。
+              {t("editor.emptyDetail")}
             </p>
+            <div className="mt-5 flex flex-wrap justify-center gap-3">
+              <button
+                type="button"
+                onClick={requestCreateNovel}
+                className="focus-ring inline-flex h-11 items-center gap-2 rounded-md bg-accent px-4 text-sm font-semibold text-accent-foreground"
+              >
+                <Plus aria-hidden="true" className="h-4 w-4" />
+                {t("novel.new")}
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateTo("/projects")}
+                className="focus-ring inline-flex h-11 items-center gap-2 rounded-md border border-border px-4 text-sm font-semibold hover:bg-surface-raised"
+              >
+                <FolderOpen aria-hidden="true" className="h-4 w-4" />
+                {t("nav.projects")}
+              </button>
+            </div>
           </section>
         ) : (
           <>

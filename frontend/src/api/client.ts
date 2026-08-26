@@ -73,7 +73,7 @@ export type CreationReadiness = {
   checks?: Record<string, { ready?: boolean; message?: string }>;
 };
 
-const CREATION_READINESS_CHECK_ORDER = ["database", "cache", "object_storage"] as const;
+const CREATION_READINESS_CHECK_ORDER = ["database", "provider", "worker_queue"] as const;
 
 /** Return the user-facing infrastructure warnings in the frozen product order. */
 export function getCreationReadinessMessages(readiness: CreationReadiness): string[] {
@@ -1805,9 +1805,12 @@ export async function exportNovel(
   novelId: string,
   format: NovelExportFormat = "json",
 ): Promise<NovelExportResponse | string> {
-  const response = await fetch(`/api/novels/${novelId}/export?format=${format}`, {
-    headers: apiHeaders(),
-  });
+  const response = await fetch(
+    `/api/novels/${encodeURIComponent(novelId)}/export?format=${encodeURIComponent(format)}`,
+    {
+      headers: apiHeaders(),
+    },
+  );
 
   if (!response.ok) {
     throw await readError(response, "Failed to export novel");

@@ -373,18 +373,36 @@ pub async fn readiness(State(state): State<AppState>) -> (StatusCode, Json<serde
             })
         }
     };
+    let database_ready = sqlx::query("SELECT 1")
+        .execute(&state.pool)
+        .await
+        .is_ok();
+    let provider_ready = provider_check
+        .get("ready")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let ready = database_ready && provider_ready;
+    let status = if ready { "ready" } else { "degraded" };
+
     (
-        StatusCode::SERVICE_UNAVAILABLE,
+        if ready {
+            StatusCode::OK
+        } else {
+            StatusCode::SERVICE_UNAVAILABLE
+        },
         Json(serde_json::json!({
-            "status": "degraded",
+            "status": status,
             "checks": {
-                "database": { "ready": false, "message": "DATABASE_URL is not configured" },
-                "cache": { "ready": false, "message": "REDIS_URL is not configured" },
-                "object_storage": { "ready": false, "message": "MINIO_ENDPOINT is not configured" },
-                "artifacts": { "ready": false, "message": "artifact storage endpoint is not configured" },
-                "search": { "ready": false, "message": "MEILI_URL is not configured" },
+                "database": {
+                    "ready": database_ready,
+                    "message": if database_ready { serde_json::Value::Null } else { serde_json::json!("本地数据库不可用") }
+                },
+                "cache": { "ready": true, "optional": true },
+                "object_storage": { "ready": true, "optional": true },
+                "artifacts": { "ready": true, "optional": true },
+                "search": { "ready": true, "optional": true },
                 "provider": provider_check,
-                "worker_queue": { "ready": false, "message": "后台写作任务未配置" },
+                "worker_queue": { "ready": true, "mode": "in_process" },
             }
         })),
     )
@@ -457,13 +475,6 @@ pub async fn legacy_agent_chat(
             );
         }
     };
-    if provider_settings.provider_kind == "mock" {
-        return legacy_api_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "NOVEL_AGENT_UNAVAILABLE",
-            "NOVEL_PROVIDER=gateway is required for Director chat",
-        );
-    }
     let message = request.message.trim();
     let provider_kind = provider_settings.provider_kind.clone();
     let provider = match build_provider_from_settings(provider_settings) {
@@ -7934,6 +7945,7 @@ fn build_provider_from_settings(
     };
 
     match settings.provider_kind.as_str() {
+        "mock" => Ok(Box::new(MockProvider)),
         "openai_compatible" => Ok(Box::new(OpenAiCompatibleProvider::new(config)?)),
         "anthropic_messages" => Ok(Box::new(AnthropicMessagesProvider::new(config)?)),
         "gemini_generate_content" => Ok(Box::new(GeminiGenerateContentProvider::new(config)?)),
@@ -10307,6 +10319,15 @@ pub async fn provider_health(State(state): State<AppState>) -> Response {
         }
     };
 
+    if settings.provider_kind == "mock" {
+        return Json(ProviderHealthResponse {
+            status: "ready".to_owned(),
+            provider_kind: settings.provider_kind,
+            model: settings.model,
+        })
+        .into_response();
+    }
+
     // Not configured: report as "unconfigured" rather than "ok"
     if settings.api_key_env.is_none() {
         return Json(ProviderHealthResponse {
@@ -10568,6 +10589,8 @@ fn settings_response(settings: ProviderSettingsRequest) -> SettingsResponse {
     let api_key_configured = settings
         .api_key_env
         .as_ref()
+        .filter(|value| !value.trim().is_empty())
+        .and_then(|env_name| std::env::var(env_name).ok())
         .is_some_and(|value| !value.trim().is_empty());
 
     SettingsResponse {

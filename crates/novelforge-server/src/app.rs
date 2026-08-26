@@ -607,7 +607,9 @@ fn app_with_pool_token_and_static(
                 get_service(ServeFile::new(static_dir.join("index.html")))
                     .handle_error(|_| async { StatusCode::NOT_FOUND }),
             )
-            .nest_service("/assets", ServeDir::new(static_dir.join("assets")));
+            .route_service("/favicon.svg", ServeFile::new(static_dir.join("favicon.svg")))
+            .nest_service("/assets", ServeDir::new(static_dir.join("assets")))
+            .fallback_service(ServeFile::new(static_dir.join("index.html")));
     }
 
     router

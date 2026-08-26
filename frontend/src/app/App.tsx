@@ -5,7 +5,9 @@ import { CharacterChangeDetail } from "../pages/CharacterChangeDetail";
 import { Dashboard } from "../pages/Dashboard";
 import { Editor } from "../pages/Editor";
 import { MasterOutlineBranchDetail } from "../pages/MasterOutlineBranchDetail";
+import { Projects } from "../pages/Projects";
 import { PlotLines } from "../pages/PlotLines";
+import { Publish } from "../pages/Publish";
 import { Review } from "../pages/Review";
 import { Settings } from "../pages/Settings";
 import { WorldBible } from "../pages/WorldBible";
@@ -173,6 +175,8 @@ export function App() {
 
   const page = {
     dashboard: <Dashboard />,
+    projects: <Projects />,
+    publish: <Publish />,
     "plot-lines": <PlotLines />,
     "world-bible": <WorldBible />,
     "character-change-detail": <CharacterChangeDetail />,

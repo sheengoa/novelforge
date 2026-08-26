@@ -4,6 +4,8 @@ import type { V2Frame } from "../api/websocket";
 
 export type WorkbenchPage =
   | "dashboard"
+  | "projects"
+  | "publish"
   | "plot-lines"
   | "world-bible"
   | "character-change-detail"
@@ -140,6 +142,8 @@ type SessionState = {
 function isWorkbenchPage(value: unknown): value is WorkbenchPage {
   return (
     value === "dashboard" ||
+    value === "projects" ||
+    value === "publish" ||
     value === "plot-lines" ||
     value === "world-bible" ||
     value === "character-change-detail" ||
@@ -162,7 +166,7 @@ function loadPersistedSession(): PersistedSessionState {
   const fallback: PersistedSessionState = {
     version: 1,
     currentNovelId: null,
-    currentNovelName: "Ember Ascendant",
+    currentNovelName: "",
     currentPage: "dashboard",
     language: "zh",
     theme: "light",

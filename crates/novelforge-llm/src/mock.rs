@@ -5,6 +5,7 @@ use crate::provider::{LlmCallStatus, LlmProvider, LlmRequest, LlmResponse, LlmUs
 
 const MOCK_THREE_SCENES: &str = include_str!("../fixtures/mock_three_scenes.json");
 const MOCK_CONTINUATION: &str = r#"{"continuation":"林辰没有立刻追击，只把断剑重新压低。雨水从剑脊滑过，把那一点暗金痕迹重新盖进锈色里。\n\n他知道自己刚才赢得太险，所以更不能让胜利显得轻松。台下弟子的惊呼还没散去，长老席的目光已经比寒气更冷。\n\n于是他先退半步，任由伤口继续流血，再用最普通的外门吐纳法稳住呼吸。这样的笨拙足够真实，也足够让旁人相信，他只是侥幸抓住了沈秋的破绽。"}"#;
+const MOCK_DIRECTOR_CHAT: &str = r#"{"reply":"我会把你的想法整理进当前连载方案，并在下一步写作前检查人物动机、世界规则和剧情线。","questions":["你希望这一段优先推进哪条剧情线？"],"quick_replies":["确认当前方向","规划下一章"]}"#;
 
 #[derive(Debug, Default, Clone)]
 pub struct MockProvider;
@@ -42,6 +43,23 @@ impl LlmProvider for MockProvider {
                         prompt_tokens: 200,
                         completion_tokens: 900,
                         total_tokens: 1100,
+                    },
+                    finish_reason: "stop".to_owned(),
+                    latency_ms: 0,
+                    retry_count: 0,
+                    status: LlmCallStatus::Ok,
+                    provider_error_kind: None,
+                })
+            }
+            "director_chat" => {
+                serde_json::from_str::<serde_json::Value>(MOCK_DIRECTOR_CHAT)?;
+
+                Ok(LlmResponse {
+                    text: MOCK_DIRECTOR_CHAT.to_owned(),
+                    usage: LlmUsage {
+                        prompt_tokens: 240,
+                        completion_tokens: 120,
+                        total_tokens: 360,
                     },
                     finish_reason: "stop".to_owned(),
                     latency_ms: 0,
