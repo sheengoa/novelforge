@@ -144,37 +144,25 @@ pub async fn update_job_progress(
         );
     }
 
-    update_job_row(
+    let applied = transition_job_row(
         pool,
         queue_job_id,
+        &[current_status],
         next_status,
         progress_step,
         progress_percent,
     )
-    .await
-}
-
-async fn update_job_row(
-    pool: &SqlitePool,
-    queue_job_id: &str,
-    status: JobStatus,
-    progress_step: &str,
-    progress_percent: u8,
-) -> Result<()> {
-    sqlx::query(
-        r#"
-        UPDATE job_queue
-        SET status = ?, progress_step = ?, progress_percent = ?, updated_at = ?
-        WHERE queue_job_id = ?
-        "#,
-    )
-    .bind(status.as_str())
-    .bind(progress_step)
-    .bind(progress_percent as i64)
-    .bind(now_nanos())
-    .bind(queue_job_id)
-    .execute(pool)
     .await?;
+
+    if !applied {
+        // 并发修改导致当前状态不再是读取时的值；以最新状态报告冲突。
+        let latest_status = load_job_status(pool, queue_job_id).await?;
+        bail!(
+            "invalid job transition: {} -> {}",
+            latest_status.as_str(),
+            next_status.as_str()
+        );
+    }
 
     if let Some(job) = load_job(pool, queue_job_id).await? {
         record_job_progress_updated_event(pool, &job).await?;
@@ -183,22 +171,78 @@ async fn update_job_row(
     Ok(())
 }
 
-pub async fn cancel_job(pool: &SqlitePool, queue_job_id: &str) -> Result<()> {
-    let current_status = load_job_status(pool, queue_job_id).await?;
+/// 仅当行当前状态命中期望集合时才原子更新，返回是否发生了更新。
+async fn transition_job_row(
+    pool: &SqlitePool,
+    queue_job_id: &str,
+    expected_statuses: &[JobStatus],
+    next_status: JobStatus,
+    progress_step: &str,
+    progress_percent: u8,
+) -> Result<bool> {
+    let expected: Vec<&str> = expected_statuses.iter().map(|s| s.as_str()).collect();
+    let in_clause = expected.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
+    let sql = format!(
+        r#"
+        UPDATE job_queue
+        SET status = ?, progress_step = ?, progress_percent = ?, updated_at = ?
+        WHERE queue_job_id = ? AND status IN ({in_clause})
+        "#
+    );
+    let mut query = sqlx::query(&sql)
+        .bind(next_status.as_str())
+        .bind(progress_step)
+        .bind(progress_percent as i64)
+        .bind(now_nanos())
+        .bind(queue_job_id);
+    for status in &expected {
+        query = query.bind(status);
+    }
+    let result = query.execute(pool).await?;
 
-    if current_status == JobStatus::Cancelled {
+    Ok(result.rows_affected() > 0)
+}
+
+const CANCELLABLE_STATUSES: [JobStatus; 4] = [
+    JobStatus::Queued,
+    JobStatus::RetryQueued,
+    JobStatus::Running,
+    JobStatus::CancelRequested,
+];
+
+pub async fn cancel_job(pool: &SqlitePool, queue_job_id: &str) -> Result<()> {
+    let Some(job) = load_job(pool, queue_job_id).await? else {
+        bail!("job not found: {queue_job_id}");
+    };
+    let current_status = JobStatus::parse(&job.status)?;
+
+    // 终态任务无需取消，幂等返回。
+    if matches!(
+        current_status,
+        JobStatus::Succeeded | JobStatus::Failed | JobStatus::Cancelled
+    ) {
         return Ok(());
     }
 
-    // Atomically transition to cancelled (skip intermediate cancel_requested
-    // if already in a cancellable state to avoid the two-step race)
-    if current_status == JobStatus::CancelRequested {
-        update_job_row(pool, queue_job_id, JobStatus::Cancelled, "cancelled", 0).await
-    } else {
-        // For non-cancel_requested states, do the two-step transition in a
-        // single call: cancel_requested -> cancelled immediately
-        update_job_row(pool, queue_job_id, JobStatus::Cancelled, "cancelled", 0).await
+    // 单条条件 UPDATE 原子完成到 cancelled 的转换；
+    // 未命中说明并发下已进入终态，同样按幂等处理。
+    let applied = transition_job_row(
+        pool,
+        queue_job_id,
+        &CANCELLABLE_STATUSES,
+        JobStatus::Cancelled,
+        "cancelled",
+        0,
+    )
+    .await?;
+
+    if applied {
+        if let Some(job) = load_job(pool, queue_job_id).await? {
+            record_job_progress_updated_event(pool, &job).await?;
+        }
     }
+
+    Ok(())
 }
 
 pub async fn retry_job(pool: &SqlitePool, queue_job_id: &str) -> Result<u64> {
@@ -668,6 +712,82 @@ mod tests {
 
         let cancelled = load_job(&pool, &job.queue_job_id).await.unwrap().unwrap();
         assert_eq!(cancelled.status, "cancelled");
+    }
+
+    #[tokio::test]
+    async fn cancel_job_is_idempotent_for_terminal_states() {
+        let pool = crate::db::connect_memory().await.unwrap();
+
+        for terminal in ["succeeded", "failed", "cancelled"] {
+            let job = enqueue_job(&pool, None, "write_chapter", serde_json::json!({}))
+                .await
+                .unwrap();
+            update_job_progress(&pool, &job.queue_job_id, "running", "drafting", 40)
+                .await
+                .unwrap();
+            if terminal != "cancelled" {
+                update_job_progress(&pool, &job.queue_job_id, terminal, terminal, 100)
+                    .await
+                    .unwrap();
+            } else {
+                cancel_job(&pool, &job.queue_job_id).await.unwrap();
+            }
+
+            cancel_job(&pool, &job.queue_job_id)
+                .await
+                .expect("cancelling a terminal job should stay idempotent");
+            let latest = load_job(&pool, &job.queue_job_id).await.unwrap().unwrap();
+            assert_eq!(latest.status, terminal);
+        }
+    }
+
+    #[tokio::test]
+    async fn cancel_job_rejects_stale_status_transitions() {
+        // 模拟 TOCTOU：读取状态后行被并发修改，条件 UPDATE 不应命中。
+        let pool = crate::db::connect_memory().await.unwrap();
+        let job = enqueue_job(&pool, None, "write_chapter", serde_json::json!({}))
+            .await
+            .unwrap();
+        update_job_progress(&pool, &job.queue_job_id, "running", "drafting", 40)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE job_queue SET status = 'succeeded', updated_at = ? WHERE queue_job_id = ?",
+        )
+        .bind(now_nanos())
+        .bind(&job.queue_job_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        cancel_job(&pool, &job.queue_job_id).await.unwrap();
+        let latest = load_job(&pool, &job.queue_job_id).await.unwrap().unwrap();
+        assert_eq!(latest.status, "succeeded");
+    }
+
+    #[tokio::test]
+    async fn concurrent_progress_update_reports_latest_conflicting_status() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let job = enqueue_job(&pool, None, "write_chapter", serde_json::json!({}))
+            .await
+            .unwrap();
+
+        update_job_progress(&pool, &job.queue_job_id, "running", "drafting", 40)
+            .await
+            .unwrap();
+        // 直接绕过 API 模拟并发写入，使条件更新不命中。
+        sqlx::query("UPDATE job_queue SET status = 'cancel_requested', updated_at = ? WHERE queue_job_id = ?")
+            .bind(now_nanos())
+            .bind(&job.queue_job_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let err = update_job_progress(&pool, &job.queue_job_id, "succeeded", "done", 100)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("invalid job transition"));
+        assert!(err.to_string().contains("-> succeeded"));
     }
 
     #[tokio::test]
