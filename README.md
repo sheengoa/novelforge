@@ -36,7 +36,7 @@ Auditor Agent 自动审查章节，检测知识泄漏、设定矛盾等问题，
 <table>
   <tr>
     <td width="74%" valign="top"><img width="100%" src="docs/screenshots/workbench-desktop.png" alt="NovelForge 桌面端小说工作台" /></td>
-    <td width="26%" valign="top" align="center"><img width="180" style="max-width:100%;height:auto;display:block;margin:0 auto;" src="docs/screenshots/workbench-mobile.png" alt="NovelForge 移动端小说工作台" /></td>
+    <td width="26%" valign="top" align="center"><img height="360" style="width:auto;max-width:100%;display:block;margin:0 auto;" src="docs/screenshots/workbench-mobile.png" alt="NovelForge 移动端小说工作台" /></td>
   </tr>
 </table>
 
@@ -269,7 +269,7 @@ The screenshots show an active series with a confirmed dossier, three chapters a
 <table>
   <tr>
     <td width="74%" valign="top"><img width="100%" src="docs/screenshots/workbench-desktop.png" alt="NovelForge desktop novel workbench" /></td>
-    <td width="26%" valign="top" align="center"><img width="180" style="max-width:100%;height:auto;display:block;margin:0 auto;" src="docs/screenshots/workbench-mobile.png" alt="NovelForge mobile novel workbench" /></td>
+    <td width="26%" valign="top" align="center"><img height="360" style="width:auto;max-width:100%;display:block;margin:0 auto;" src="docs/screenshots/workbench-mobile.png" alt="NovelForge mobile novel workbench" /></td>
   </tr>
 </table>
 
