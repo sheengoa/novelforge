@@ -33,9 +33,38 @@ const DEFAULT_INTERRUPTED_JOB_THRESHOLD_SECS: i128 = 5 * 60;
 const JOB_WATCHDOG_INTERVAL_SECS: u64 = 60;
 const WAL_CHECKPOINT_INTERVAL_SECS: u64 = 300;
 
+/// 加载 `.env`，不覆盖进程环境中已经提供的值。
+///
+/// 开发命令通常从仓库根目录运行。发布包可能从其他目录启动，因此也要
+/// 沿可执行文件的父目录查找发布包级别的 `.env` 文件。
+pub fn load_dotenv() {
+    let mut candidates = Vec::new();
+    if let Ok(executable) = std::env::current_exe() {
+        if let Some(parent) = executable.parent() {
+            candidates.extend(parent.ancestors().map(|path| path.join(".env")));
+        }
+    }
+    if let Ok(current_dir) = std::env::current_dir() {
+        candidates.extend(current_dir.ancestors().map(|path| path.join(".env")));
+    }
+
+    for path in candidates {
+        if !path.is_file() {
+            continue;
+        }
+        if let Err(error) = dotenvy::from_path(&path) {
+            tracing::warn!(path = %path.display(), error = %error, "failed to load .env");
+        } else {
+            tracing::debug!(path = %path.display(), "loaded .env");
+        }
+        break;
+    }
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub pool: SqlitePool,
+    pub session_token: String,
     pub ws_tickets: Arc<Mutex<HashMap<String, JobWsTicket>>>,
     pub intervention_events: broadcast::Sender<ws::V2WsFrame>,
     pub active_jobs: Arc<Mutex<HashMap<JobId, AbortHandle>>>,
@@ -222,6 +251,7 @@ fn app_with_pool_token_and_static(
 ) -> Router {
     let state = AppState {
         pool,
+        session_token: session_token.clone(),
         ws_tickets: Arc::new(Mutex::new(HashMap::new())),
         intervention_events: broadcast::channel(128).0,
         active_jobs: Arc::new(Mutex::new(HashMap::new())),
@@ -589,6 +619,7 @@ fn app_with_pool_token_and_static(
     let router = Router::new()
         .route("/api/health", get(routes::health))
         .route("/api/ready", get(routes::readiness))
+        .route("/api/runtime-config.js", get(routes::runtime_config))
         .route("/api/v1/events/token", post(routes::legacy_events_token))
         .route("/api/v1/events", get(routes::legacy_events_stream))
         .route(
@@ -607,7 +638,10 @@ fn app_with_pool_token_and_static(
                 get_service(ServeFile::new(static_dir.join("index.html")))
                     .handle_error(|_| async { StatusCode::NOT_FOUND }),
             )
-            .route_service("/favicon.svg", ServeFile::new(static_dir.join("favicon.svg")))
+            .route_service(
+                "/favicon.svg",
+                ServeFile::new(static_dir.join("favicon.svg")),
+            )
             .nest_service("/assets", ServeDir::new(static_dir.join("assets")))
             .fallback_service(ServeFile::new(static_dir.join("index.html")));
     }
@@ -731,6 +765,32 @@ mod tests {
         let json: Value = serde_json::from_slice(&body).expect("body should be JSON");
 
         assert_eq!(json, serde_json::json!({ "status": "ok" }));
+    }
+
+    #[tokio::test]
+    async fn runtime_config_uses_the_server_session_token() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let response = super::app_with_pool_and_token(pool, "runtime-token".to_owned())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/runtime-config.js")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("runtime config request should succeed");
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get("content-type")
+                .and_then(|value| value.to_str().ok()),
+            Some("application/javascript; charset=utf-8")
+        );
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body = String::from_utf8(body.to_vec()).unwrap();
+        assert!(body.contains("sessionToken: \"runtime-token\""));
     }
 
     #[tokio::test]

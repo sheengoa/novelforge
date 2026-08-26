@@ -341,6 +341,21 @@ pub async fn health() -> Json<HealthResponse> {
     Json(HealthResponse { status: "ok" })
 }
 
+pub async fn runtime_config(State(state): State<AppState>) -> Response {
+    let token = state.session_token;
+    let token_json =
+        serde_json::to_string(&token).unwrap_or_else(|_| "\"local-dev-token\"".to_owned());
+    let body =
+        format!("globalThis.__NOVELFORGE_RUNTIME_CONFIG__ = {{ sessionToken: {token_json} }};\n");
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", "application/javascript; charset=utf-8")
+        .header("cache-control", "no-store")
+        .body(body.into())
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
 pub async fn readiness(State(state): State<AppState>) -> (StatusCode, Json<serde_json::Value>) {
     // Keep the local mock provider usable when optional infrastructure is absent.
     // Other provider kinds remain unavailable
@@ -373,10 +388,7 @@ pub async fn readiness(State(state): State<AppState>) -> (StatusCode, Json<serde
             })
         }
     };
-    let database_ready = sqlx::query("SELECT 1")
-        .execute(&state.pool)
-        .await
-        .is_ok();
+    let database_ready = sqlx::query("SELECT 1").execute(&state.pool).await.is_ok();
     let provider_ready = provider_check
         .get("ready")
         .and_then(serde_json::Value::as_bool)
@@ -5152,6 +5164,7 @@ mod intervention_notification_tests {
         let (sender, mut receiver) = broadcast::channel(8);
         let state = AppState {
             pool,
+            session_token: "local-dev-token".to_owned(),
             ws_tickets: Arc::new(Mutex::new(HashMap::<String, JobWsTicket>::new())),
             intervention_events: sender,
             active_jobs: Arc::new(Mutex::new(HashMap::new())),
@@ -5193,6 +5206,7 @@ mod intervention_notification_tests {
         let (sender, mut receiver) = broadcast::channel(8);
         let state = AppState {
             pool,
+            session_token: "local-dev-token".to_owned(),
             ws_tickets: Arc::new(Mutex::new(HashMap::<String, JobWsTicket>::new())),
             intervention_events: sender,
             active_jobs: Arc::new(Mutex::new(HashMap::new())),
@@ -5236,6 +5250,7 @@ mod intervention_notification_tests {
         let (sender, mut receiver) = broadcast::channel(8);
         let state = AppState {
             pool,
+            session_token: "local-dev-token".to_owned(),
             ws_tickets: Arc::new(Mutex::new(HashMap::<String, JobWsTicket>::new())),
             intervention_events: sender,
             active_jobs: Arc::new(Mutex::new(HashMap::new())),
@@ -5280,6 +5295,7 @@ mod intervention_notification_tests {
         let (sender, mut receiver) = broadcast::channel(8);
         let state = AppState {
             pool,
+            session_token: "local-dev-token".to_owned(),
             ws_tickets: Arc::new(Mutex::new(HashMap::<String, JobWsTicket>::new())),
             intervention_events: sender,
             active_jobs: Arc::new(Mutex::new(HashMap::new())),
@@ -5330,6 +5346,7 @@ mod intervention_notification_tests {
         let (sender, mut receiver) = broadcast::channel(8);
         let state = AppState {
             pool,
+            session_token: "local-dev-token".to_owned(),
             ws_tickets: Arc::new(Mutex::new(HashMap::<String, JobWsTicket>::new())),
             intervention_events: sender,
             active_jobs: Arc::new(Mutex::new(HashMap::new())),
@@ -5416,6 +5433,7 @@ mod intervention_notification_tests {
         let (sender, mut receiver) = broadcast::channel(8);
         let state = AppState {
             pool,
+            session_token: "local-dev-token".to_owned(),
             ws_tickets: Arc::new(Mutex::new(HashMap::<String, JobWsTicket>::new())),
             intervention_events: sender,
             active_jobs: Arc::new(Mutex::new(HashMap::new())),
@@ -7184,6 +7202,7 @@ mod queue_job_route_tests {
         let pool = novelforge_store::db::connect_memory().await.unwrap();
         let state = AppState {
             pool: pool.clone(),
+            session_token: "local-dev-token".to_owned(),
             ws_tickets: Arc::new(Mutex::new(HashMap::<String, JobWsTicket>::new())),
             intervention_events: broadcast::channel(8).0,
             active_jobs: Arc::new(Mutex::new(HashMap::new())),

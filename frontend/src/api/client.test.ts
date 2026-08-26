@@ -2,8 +2,23 @@ import { describe, expect, it } from "vitest";
 import {
   getCreationReadinessImpactMessages,
   getCreationReadinessMessages,
+  getSessionToken,
   mapLegacyChapter,
 } from "./client";
+
+describe("runtime session configuration", () => {
+  it("prefers the server-injected token over stale browser storage", () => {
+    window.localStorage.setItem("novelforge.sessionToken", "stale-token");
+    (globalThis as { __NOVELFORGE_RUNTIME_CONFIG__?: { sessionToken?: string } })
+      .__NOVELFORGE_RUNTIME_CONFIG__ = { sessionToken: "runtime-token" };
+
+    expect(getSessionToken()).toBe("runtime-token");
+
+    window.localStorage.clear();
+    delete (globalThis as { __NOVELFORGE_RUNTIME_CONFIG__?: unknown })
+      .__NOVELFORGE_RUNTIME_CONFIG__;
+  });
+});
 
 describe("creation readiness", () => {
   it("uses the frozen database, redis, object storage order regardless of JSON key order", () => {

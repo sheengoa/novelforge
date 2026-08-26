@@ -872,19 +872,14 @@ export type CurrentReadModel = {
 };
 
 export function getSessionToken(): string {
+  const runtimeToken = (
+    globalThis as { __NOVELFORGE_RUNTIME_CONFIG__?: { sessionToken?: string } }
+  ).__NOVELFORGE_RUNTIME_CONFIG__?.sessionToken;
+  if (runtimeToken) return runtimeToken;
+
   const stored = window.localStorage.getItem("novelforge.sessionToken");
   if (stored) return stored;
 
-  const envToken = import.meta.env.VITE_NOVELFORGE_SESSION_TOKEN;
-  if (envToken) return envToken;
-
-  if (import.meta.env.PROD) {
-    console.warn(
-      "NovelForge: using hardcoded default session token. " +
-        "Set VITE_NOVELFORGE_SESSION_TOKEN or store a token in localStorage " +
-        "for production deployments.",
-    );
-  }
   return "local-dev-token";
 }
 

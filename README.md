@@ -36,7 +36,7 @@ Auditor Agent 自动审查章节，检测知识泄漏、设定矛盾等问题，
 <table>
   <tr>
     <td width="74%" valign="top"><img width="100%" src="docs/screenshots/workbench-desktop.png" alt="NovelForge 桌面端小说工作台" /></td>
-    <td width="26%" valign="top"><img width="100%" src="docs/screenshots/workbench-mobile.png" alt="NovelForge 移动端小说工作台" /></td>
+    <td width="26%" valign="top" align="center"><img width="180" style="max-width:100%;height:auto;display:block;margin:0 auto;" src="docs/screenshots/workbench-mobile.png" alt="NovelForge 移动端小说工作台" /></td>
   </tr>
 </table>
 
@@ -49,12 +49,33 @@ Auditor Agent 自动审查章节，检测知识泄漏、设定矛盾等问题，
 
 ## 快速开始
 
+### 普通用户：跨平台发布包（无需 Rust / Node.js）
+
+从 GitHub Releases 下载与你的系统匹配的发布包并解压：
+
+- Linux x64：运行 `./start.sh`
+- macOS Intel / Apple Silicon：运行 `./start.sh`
+- Windows x64：双击 `start-windows.bat`，或运行 `start-windows.ps1`
+
+首次启动会自动定位发布包目录、创建 `.novelforge/`、生成 `.env` 和随机 session token，启动内置前端与后端，并打开浏览器。发布包可从任意当前工作目录启动；数据和配置始终保存在发布包目录中。常用运维命令：
+
+```bash
+./start.sh doctor
+./start.sh backup:.novelforge/backups/pre-upgrade
+./start.sh restore:.novelforge/backups/pre-upgrade
+./start.sh stop
+```
+
+Windows 将上面的 `./start.sh <命令>` 替换为 `start-windows.bat <命令>`。
+
 ### 环境要求
 
 - **Rust**（版本见 `rust-toolchain.toml`）
 - **Node.js** + npm
 
 ### 安装
+
+以下是源码开发模式，普通用户不需要执行这些步骤。
 
 ```bash
 # 安装前端依赖
@@ -72,6 +93,8 @@ cargo run -p novelforge-server
 cd frontend && npm run dev
 # 打开 Vite 输出的本地地址（默认 http://127.0.0.1:5173）
 ```
+
+源码开发模式仍然需要分别启动 Rust 后端和 Vite 前端；生产发布包由 `novelforge-server` 单进程托管 `frontend/dist`。
 
 ### 初始化可直接使用的本地工作区
 
@@ -133,8 +156,10 @@ cargo run -p novelforge-cli -- restore:./backups/2026-07-01
 ```bash
 ./scripts/package-local-release.sh
 cd .novelforge-release/<timestamp>
-NOVELFORGE_SESSION_TOKEN=<务必替换为随机长令牌> ./run-production.sh
+./start.sh
 ```
+
+发布包中的 `start.sh` 会在首次启动时生成随机 token，不再需要手动设置 `NOVELFORGE_SESSION_TOKEN`。`run-production.sh` 仍保留为兼容入口。
 
 源码工作区也可以直接启动生产模式：
 
@@ -145,6 +170,8 @@ NOVELFORGE_SESSION_TOKEN=<务必替换为随机长令牌> \
 NOVELFORGE_DATABASE_URL=sqlite:.novelforge/novelforge.sqlite \
 cargo run -p novelforge-server
 ```
+
+源码直接启动生产模式时仍需手动提供非默认 token；`.env` 会由服务自动读取，显式环境变量优先于 `.env`。
 
 升级前先创建本地备份：
 
@@ -242,7 +269,7 @@ The screenshots show an active series with a confirmed dossier, three chapters a
 <table>
   <tr>
     <td width="74%" valign="top"><img width="100%" src="docs/screenshots/workbench-desktop.png" alt="NovelForge desktop novel workbench" /></td>
-    <td width="26%" valign="top"><img width="100%" src="docs/screenshots/workbench-mobile.png" alt="NovelForge mobile novel workbench" /></td>
+    <td width="26%" valign="top" align="center"><img width="180" style="max-width:100%;height:auto;display:block;margin:0 auto;" src="docs/screenshots/workbench-mobile.png" alt="NovelForge mobile novel workbench" /></td>
   </tr>
 </table>
 
@@ -255,7 +282,28 @@ The screenshots show an active series with a confirmed dossier, three chapters a
 
 ## Quick Start
 
+### End users: portable release (no Rust / Node.js required)
+
+Download the release archive for your platform from GitHub Releases and extract it:
+
+- Linux x64: run `./start.sh`
+- macOS Intel / Apple Silicon: run `./start.sh`
+- Windows x64: double-click `start-windows.bat`, or run `start-windows.ps1`
+
+The first start creates `.env`, `.novelforge/`, and a random session token, starts the bundled frontend and backend, and opens the browser. The package can be started from any working directory; data and configuration remain beside the package. Common operations are:
+
+```bash
+./start.sh doctor
+./start.sh backup:.novelforge/backups/pre-upgrade
+./start.sh restore:.novelforge/backups/pre-upgrade
+./start.sh stop
+```
+
+On Windows, use `start-windows.bat <command>` instead.
+
 ### Requirements
+
+The following requirements apply only to source development mode.
 
 - **Rust** (see `rust-toolchain.toml`)
 - **Node.js** + npm
@@ -338,8 +386,10 @@ Recommended local release package flow:
 ```bash
 ./scripts/package-local-release.sh
 cd .novelforge-release/<timestamp>
-NOVELFORGE_SESSION_TOKEN=<change-this-token> ./run-production.sh
+./start.sh
 ```
+
+The package start script generates a random token on first start. `run-production.sh` remains as a compatibility wrapper.
 
 You can also run production mode from the source workspace:
 

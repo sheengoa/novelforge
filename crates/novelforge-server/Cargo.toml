@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true
+dotenvy.workspace = true
 novelforge-core = { path = "../novelforge-core" }
 novelforge-engine = { path = "../novelforge-engine" }
 novelforge-llm = { path = "../novelforge-llm" }

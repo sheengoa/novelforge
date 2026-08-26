@@ -575,6 +575,7 @@ mod tests {
 
         AppState {
             pool,
+            session_token: "local-dev-token".to_owned(),
             ws_tickets: Arc::new(Mutex::new(HashMap::new())),
             intervention_events: tokio::sync::broadcast::channel(8).0,
             active_jobs: Arc::new(Mutex::new(HashMap::new())),
@@ -584,6 +585,7 @@ mod tests {
     async fn async_test_state() -> AppState {
         AppState {
             pool: novelforge_store::db::connect_memory().await.unwrap(),
+            session_token: "local-dev-token".to_owned(),
             ws_tickets: Arc::new(Mutex::new(HashMap::new())),
             intervention_events: tokio::sync::broadcast::channel(8).0,
             active_jobs: Arc::new(Mutex::new(HashMap::new())),

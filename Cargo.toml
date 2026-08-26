@@ -19,6 +19,7 @@ anyhow = "1"
 async-trait = "0.1"
 axum = { version = "0.7", features = ["ws"] }
 bytes = "1"
+dotenvy = "0.15"
 futures-util = "0.3"
 schemars = { version = "0.8", features = ["uuid1"] }
 serde = { version = "1", features = ["derive"] }

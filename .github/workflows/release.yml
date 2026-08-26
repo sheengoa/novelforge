@@ -1,0 +1,158 @@
+name: Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    name: Build ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux-x86_64
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+            binary_suffix: ""
+          - os: windows-latest
+            platform: windows-x86_64
+            target: x86_64-pc-windows-msvc
+            archive: zip
+            binary_suffix: .exe
+          - os: macos-15-intel
+            platform: macos-x86_64
+            target: x86_64-apple-darwin
+            archive: tar.gz
+            binary_suffix: ""
+          - os: macos-latest
+            platform: macos-arm64
+            target: aarch64-apple-darwin
+            archive: tar.gz
+            binary_suffix: ""
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Build frontend
+        working-directory: frontend
+        run: npm run build
+
+      - name: Build Rust release
+        run: cargo build --release --target "${{ matrix.target }}" --workspace
+
+      - name: Assemble release archive
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          TARGET: ${{ matrix.target }}
+          ARCHIVE_FORMAT: ${{ matrix.archive }}
+          BINARY_SUFFIX: ${{ matrix.binary_suffix }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${VERSION}"
+          if [[ -z "${version}" || "${version}" == "main" ]]; then
+            version="snapshot-${GITHUB_SHA:0:12}"
+          fi
+          package_name="novelforge-${version}-${PLATFORM}"
+          package_dir="release/${package_name}"
+          mkdir -p "${package_dir}/bin" "${package_dir}/frontend"
+          cp "target/${TARGET}/release/novelforge-server${BINARY_SUFFIX}" "${package_dir}/bin/"
+          cp "target/${TARGET}/release/novelforge-cli${BINARY_SUFFIX}" "${package_dir}/bin/"
+          cp -R frontend/dist "${package_dir}/frontend/"
+          cp README.md .env.example start.sh start-windows.ps1 start-windows.bat "${package_dir}/"
+          cp scripts/generate-release-notes.sh "${package_dir}/generate-release-notes.sh"
+          chmod +x "${package_dir}/start.sh"
+          cat > "${package_dir}/run-production.sh" <<'SCRIPT'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec "$(dirname "$0")/start.sh" "$@"
+          SCRIPT
+          cat > "${package_dir}/LOCAL-RELEASE.md" <<'MARKDOWN'
+          # NovelForge 跨平台发布包
+
+          Linux/macOS 运行 `./start.sh`，Windows 双击 `start-windows.bat`。
+          首次启动会创建 `.env`、`.novelforge/` 和随机 session token。
+          常用命令包括 `doctor`、`backup:<目录>`、`restore:<目录>` 和 `stop`。
+          MARKDOWN
+          chmod +x "${package_dir}/run-production.sh"
+          git log -20 --format='- %h %s' > "${package_dir}/RELEASE-NOTES.md"
+          rust_version="$(rustc --version)"
+          node_version="$(node --version)"
+          frontend_asset_hash="$(
+            find "${package_dir}/frontend/dist" -type f | sort | while IFS= read -r file; do
+              if command -v sha256sum >/dev/null 2>&1; then sha256sum "${file}"; else shasum -a 256 "${file}"; fi
+            done | if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi | awk '{print $1}'
+          )"
+          cat > "${package_dir}/RELEASE-MANIFEST.json" <<MANIFEST
+          {
+            "schema_version": 1,
+            "version": "${version}",
+            "platform": "${PLATFORM}",
+            "target": "${TARGET}",
+            "commit_hash": "${GITHUB_SHA}",
+            "rust_version": "${rust_version}",
+            "node_version": "${node_version}",
+            "frontend_asset_hash": "${frontend_asset_hash}"
+          }
+          MANIFEST
+          archive="release/${package_name}.${ARCHIVE_FORMAT}"
+          if [[ "${ARCHIVE_FORMAT}" == "zip" ]]; then
+            powershell.exe -NoProfile -Command "Compress-Archive -Path '${package_dir}' -DestinationPath '${archive}' -Force"
+          else
+            tar -C release -czf "${archive}" "${package_name}"
+          fi
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd "$(dirname "${archive}")" && sha256sum "$(basename "${archive}")") > "${archive}.sha256"
+          else
+            (cd "$(dirname "${archive}")" && shasum -a 256 "$(basename "${archive}")") > "${archive}.sha256"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: novelforge-${{ matrix.platform }}
+          path: |
+            release/*.tar.gz
+            release/*.zip
+            release/*.sha256
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub release
+    needs: build-release
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          pattern: novelforge-*
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: false

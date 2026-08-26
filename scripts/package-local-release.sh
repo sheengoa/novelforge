@@ -5,60 +5,71 @@ if [[ "${NOVELFORGE_SKIP_RELEASE_VERIFY:-0}" != "1" ]]; then
   ./scripts/verify.sh
 fi
 npm --prefix frontend run build
-cargo build --release --workspace
+build_target_dir="${NOVELFORGE_TARGET_DIR:-target}"
+CARGO_TARGET_DIR="${build_target_dir}" cargo build --release --workspace
 
 timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
 release_root=".novelforge-release"
-release_dir="${release_root}/${timestamp}"
+release_name="${NOVELFORGE_RELEASE_NAME:-${timestamp}}"
+release_dir="${release_root}/${release_name}"
 release_notes="${release_dir}/RELEASE-NOTES.md"
 commit_hash="$(git rev-parse HEAD)"
 build_time_utc="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 rust_version="$(rustc --version)"
 node_version="$(node --version)"
+release_platform="${NOVELFORGE_RELEASE_PLATFORM:-$(uname -s | tr '[:upper:]' '[:lower:]')}"
+release_archive_format="${NOVELFORGE_RELEASE_ARCHIVE_FORMAT:-tar.gz}"
 
 rm -rf "${release_dir}"
 mkdir -p "${release_dir}/bin" "${release_dir}/frontend"
 
-cp target/release/novelforge-server "${release_dir}/bin/"
-cp target/release/novelforge-cli "${release_dir}/bin/"
+server_binary="${build_target_dir}/release/novelforge-server"
+cli_binary="${build_target_dir}/release/novelforge-cli"
+if [[ -f "${server_binary}.exe" ]]; then server_binary="${server_binary}.exe"; fi
+if [[ -f "${cli_binary}.exe" ]]; then cli_binary="${cli_binary}.exe"; fi
+cp "${server_binary}" "${release_dir}/bin/"
+cp "${cli_binary}" "${release_dir}/bin/"
 cp README.md .env.example "${release_dir}/"
 cp -R frontend/dist "${release_dir}/frontend/"
+cp start.sh start-windows.ps1 start-windows.bat "${release_dir}/"
 
 ./scripts/generate-release-notes.sh HEAD~20 HEAD > "${release_notes}"
 
 cat > "${release_dir}/run-production.sh" <<'SCRIPT'
 #!/usr/bin/env bash
 set -euo pipefail
-
-if [[ -z "${NOVELFORGE_SESSION_TOKEN:-}" || "${NOVELFORGE_SESSION_TOKEN}" == "local-dev-token" ]]; then
-  echo "Set NOVELFORGE_SESSION_TOKEN to a non-default random token before production start." >&2
-  exit 1
-fi
-
-export NOVELFORGE_ENV="${NOVELFORGE_ENV:-production}"
-export NOVELFORGE_DATABASE_URL="${NOVELFORGE_DATABASE_URL:-sqlite:.novelforge/novelforge.sqlite}"
-export NOVELFORGE_STATIC_DIR="${NOVELFORGE_STATIC_DIR:-frontend/dist}"
-
-exec "$(dirname "$0")/bin/novelforge-server"
+exec "$(dirname "$0")/start.sh" "$@"
 SCRIPT
 
 cat > "${release_dir}/LOCAL-RELEASE.md" <<'MARKDOWN'
-# NovelForge Local Release
+# NovelForge 本地发布包
 
-## Start
+## 启动
 
 ```bash
-NOVELFORGE_SESSION_TOKEN=<change-this-token> ./run-production.sh
+./start.sh
 ```
 
-## Backup Before Upgrade
+首次启动会在发布包目录创建 `.env`、`.novelforge/` 和随机 session token，并自动打开浏览器。
+Windows 用户双击 `start-windows.bat`；也可以使用 `start-windows.bat doctor`、`start-windows.bat stop` 等命令。
+
+## 常用命令
+
+```bash
+./start.sh doctor
+./start.sh backup:.novelforge/backups/pre-upgrade
+./start.sh restore:.novelforge/backups/pre-upgrade
+./start.sh stop
+```
+
+## 升级前备份
 
 ```bash
 NOVELFORGE_DATABASE_URL=sqlite:.novelforge/novelforge.sqlite \
   ./bin/novelforge-cli backup:.novelforge/backups/pre-upgrade
 ```
 
-## Restore Rehearsal
+## 恢复演练
 
 ```bash
 NOVELFORGE_DATABASE_URL=sqlite:/tmp/novelforge-restore-check.sqlite \
@@ -67,20 +78,25 @@ NOVELFORGE_DATABASE_URL=sqlite:/tmp/novelforge-restore-check.sqlite \
   ./bin/novelforge-cli doctor
 ```
 
-## Rollback
+## 回滚
 
 Stop the server, unpack the previous release package, restore the last verified backup, run `doctor`, then start the previous release with the previous environment.
 MARKDOWN
 
 chmod +x "${release_dir}/run-production.sh"
+chmod +x "${release_dir}/start.sh"
 
 frontend_asset_hash="$(
   find "${release_dir}/frontend/dist" -type f | sort | xargs sha256sum | sha256sum | awk '{print $1}'
 )"
 
+release_archive="${release_root}/${release_name}.${release_archive_format}"
+release_checksum="${release_archive}.sha256"
+
 cat > "${release_dir}/RELEASE-MANIFEST.json" <<MANIFEST
 {
   "schema_version": 1,
+  "platform": "${release_platform}",
   "created_at": "${timestamp}",
   "build_time_utc": "${build_time_utc}",
   "commit_hash": "${commit_hash}",
@@ -88,21 +104,47 @@ cat > "${release_dir}/RELEASE-MANIFEST.json" <<MANIFEST
   "node_version": "${node_version}",
   "frontend_asset_hash": "${frontend_asset_hash}",
   "release_directory": "${release_dir}",
-  "release_tarball": "${release_root}/${timestamp}.tar.gz"
+  "release_archive": "${release_archive}"
 }
 MANIFEST
 
-release_tarball="${release_root}/${timestamp}.tar.gz"
-release_checksum="${release_tarball}.sha256"
+case "${release_archive_format}" in
+  tar.gz)
+    tar -C "${release_root}" -czf "${release_archive}" "${release_name}"
+    ;;
+  zip)
+    if command -v zip >/dev/null 2>&1; then
+      (cd "${release_root}" && zip -qr "../${release_archive}" "${release_name}")
+    elif command -v 7z >/dev/null 2>&1; then
+      (cd "${release_root}" && 7z a -tzip "../${release_archive}" "${release_name}" >/dev/null)
+    else
+      echo "zip archive requested but neither zip nor 7z is installed" >&2
+      exit 1
+    fi
+    ;;
+  *)
+    echo "unsupported NOVELFORGE_RELEASE_ARCHIVE_FORMAT: ${release_archive_format}" >&2
+    exit 1
+    ;;
+esac
 
-tar -C "${release_root}" -czf "${release_tarball}" "${timestamp}"
-sha256sum "${release_tarball}" > "${release_checksum}"
+if command -v sha256sum >/dev/null 2>&1; then
+  (cd "$(dirname "${release_archive}")" && sha256sum "$(basename "${release_archive}")") > "${release_checksum}"
+elif command -v shasum >/dev/null 2>&1; then
+  (cd "$(dirname "${release_archive}")" && shasum -a 256 "$(basename "${release_archive}")") > "${release_checksum}"
+else
+  echo "sha256sum or shasum is required to write the release checksum" >&2
+  exit 1
+fi
 
 required_paths=(
-  "${release_dir}/bin/novelforge-server"
-  "${release_dir}/bin/novelforge-cli"
+  "${release_dir}/bin/$(basename "${server_binary}")"
+  "${release_dir}/bin/$(basename "${cli_binary}")"
   "${release_dir}/frontend/dist/index.html"
   "${release_dir}/run-production.sh"
+  "${release_dir}/start.sh"
+  "${release_dir}/start-windows.ps1"
+  "${release_dir}/start-windows.bat"
   "${release_dir}/LOCAL-RELEASE.md"
   "${release_dir}/RELEASE-MANIFEST.json"
   "${release_notes}"
@@ -115,7 +157,7 @@ for path in "${required_paths[@]}"; do
   fi
 done
 
-printf 'Release archive ready: %s\n' "${release_tarball}"
+printf 'Release archive ready: %s\n' "${release_archive}"
 printf 'Release checksum ready: %s\n' "${release_checksum}"
 
 printf 'Release package ready: %s\n' "${release_dir}"

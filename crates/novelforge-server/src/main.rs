@@ -18,6 +18,8 @@ async fn main() -> anyhow::Result<()> {
     });
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
+    app::load_dotenv();
+
     std::panic::set_hook(Box::new(|info| {
         let location = info
             .location()

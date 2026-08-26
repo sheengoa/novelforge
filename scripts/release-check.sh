@@ -12,6 +12,8 @@ fi
 ./scripts/perf-check.sh
 
 readme_required_markers=(
+  "./start.sh"
+  "random session token"
   "Production Start Command"
   "backup:.novelforge/backups/pre-upgrade"
   "novelforge-restore-check.sqlite"
