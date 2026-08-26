@@ -774,6 +774,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/api/runtime-config.js")
+                    .header("host", "127.0.0.1:3000")
                     .body(Body::empty())
                     .expect("request should build"),
             )
@@ -788,9 +789,61 @@ mod tests {
                 .and_then(|value| value.to_str().ok()),
             Some("application/javascript; charset=utf-8")
         );
+        assert_eq!(
+            response
+                .headers()
+                .get("x-content-type-options")
+                .and_then(|value| value.to_str().ok()),
+            Some("nosniff")
+        );
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let body = String::from_utf8(body.to_vec()).unwrap();
         assert!(body.contains("sessionToken: \"runtime-token\""));
+    }
+
+    #[tokio::test]
+    async fn runtime_config_rejects_non_local_host_headers() {
+        for host in [
+            "attacker.example:3000",
+            "internal-service:8080",
+            "localhost.evil.com",
+        ] {
+            let pool = novelforge_store::db::connect_memory().await.unwrap();
+            let response = super::app_with_pool(pool)
+                .oneshot(
+                    Request::builder()
+                        .uri("/api/runtime-config.js")
+                        .header("host", host)
+                        .body(Body::empty())
+                        .expect("request should build"),
+                )
+                .await
+                .expect("runtime config request should succeed");
+
+            assert_eq!(
+                response.status(),
+                StatusCode::FORBIDDEN,
+                "host {host} should be rejected"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn runtime_config_rejects_cross_site_fetch_metadata() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let response = super::app_with_pool(pool)
+            .oneshot(
+                Request::builder()
+                    .uri("/api/runtime-config.js")
+                    .header("host", "127.0.0.1:3000")
+                    .header("sec-fetch-site", "cross-site")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("runtime config request should succeed");
+
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]

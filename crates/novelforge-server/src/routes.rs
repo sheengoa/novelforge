@@ -1,6 +1,6 @@
 use axum::{
     extract::{rejection::JsonRejection, Json as ExtractJson, Path, Query, Request, State},
-    http::{HeaderValue, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -341,7 +341,43 @@ pub async fn health() -> Json<HealthResponse> {
     Json(HealthResponse { status: "ok" })
 }
 
-pub async fn runtime_config(State(state): State<AppState>) -> Response {
+/// 仅接受本机回环来源的请求：`Host` 必须是 localhost/127.0.0.1/[::1]，
+/// 且携带 `Sec-Fetch-Site` 时必须是同源/同站（阻断 DNS rebinding 与跨站脚本包含）。
+fn runtime_config_request_is_local(headers: &HeaderMap) -> bool {
+    if let Some(site) = headers
+        .get("sec-fetch-site")
+        .and_then(|value| value.to_str().ok())
+    {
+        if !matches!(site, "same-origin" | "same-site" | "none") {
+            return false;
+        }
+    }
+
+    headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .map(is_loopback_host_header)
+        .unwrap_or(false)
+}
+
+fn is_loopback_host_header(value: &str) -> bool {
+    let value = value.trim();
+    if let Some(stripped) = value.strip_prefix('[') {
+        let host = stripped.split(']').next().unwrap_or("");
+        return host == "::1";
+    }
+    match value.rsplit_once(':') {
+        Some((host, port)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => {
+            matches!(host, "localhost" | "127.0.0.1")
+        }
+        _ => matches!(value, "localhost" | "127.0.0.1"),
+    }
+}
+
+pub async fn runtime_config(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if !runtime_config_request_is_local(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let token = state.session_token;
     let token_json =
         serde_json::to_string(&token).unwrap_or_else(|_| "\"local-dev-token\"".to_owned());
@@ -352,6 +388,7 @@ pub async fn runtime_config(State(state): State<AppState>) -> Response {
         .status(StatusCode::OK)
         .header("content-type", "application/javascript; charset=utf-8")
         .header("cache-control", "no-store")
+        .header("x-content-type-options", "nosniff")
         .body(body.into())
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
