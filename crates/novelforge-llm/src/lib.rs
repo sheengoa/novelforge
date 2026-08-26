@@ -1,6 +1,7 @@
 pub mod anthropic_messages;
 pub mod azure_openai_chat_completions;
 pub mod config;
+pub mod factory;
 pub mod gemini_generate_content;
 pub mod mock;
 pub mod ollama_chat;
