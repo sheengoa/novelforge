@@ -50,13 +50,8 @@ use novelforge_engine::{
     workflow::{SubmittedSceneDraft, WorkflowResult},
 };
 use novelforge_llm::{
-    anthropic_messages::AnthropicMessagesProvider,
-    azure_openai_chat_completions::AzureOpenAiChatCompletionsProvider,
     config::ProviderConfig,
-    gemini_generate_content::GeminiGenerateContentProvider,
     mock::MockProvider,
-    ollama_chat::OllamaChatProvider,
-    openai_compatible::OpenAiCompatibleProvider,
     provider::{LlmProvider, LlmStreamEvent, LlmStreamSink},
 };
 use serde::{Deserialize, Serialize};
@@ -7992,25 +7987,13 @@ async fn configured_chapter_character_target(pool: &SqlitePool) -> anyhow::Resul
 fn build_provider_from_settings(
     settings: ProviderSettingsRequest,
 ) -> anyhow::Result<Box<dyn LlmProvider>> {
-    let config = ProviderConfig {
-        provider_kind: settings.provider_kind.clone(),
+    novelforge_llm::factory::build_provider(ProviderConfig {
+        provider_kind: settings.provider_kind,
         base_url: settings.base_url,
         model: settings.model,
         api_key_env: settings.api_key_env,
         allow_local_base_url: settings.allow_local_base_url,
-    };
-
-    match settings.provider_kind.as_str() {
-        "mock" => Ok(Box::new(MockProvider)),
-        "openai_compatible" => Ok(Box::new(OpenAiCompatibleProvider::new(config)?)),
-        "anthropic_messages" => Ok(Box::new(AnthropicMessagesProvider::new(config)?)),
-        "gemini_generate_content" => Ok(Box::new(GeminiGenerateContentProvider::new(config)?)),
-        "ollama_chat" => Ok(Box::new(OllamaChatProvider::new(config)?)),
-        "azure_openai_chat_completions" => {
-            Ok(Box::new(AzureOpenAiChatCompletionsProvider::new(config)?))
-        }
-        provider_kind => anyhow::bail!("unsupported provider kind: {provider_kind}"),
-    }
+    })
 }
 
 async fn record_provider_workflow_result(
