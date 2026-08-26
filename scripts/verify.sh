@@ -6,7 +6,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test -p novelforge-cli backup_
 cargo test -p novelforge-cli restore_
-bash scripts/check-manuscript-quality.test.sh
+for test_script in scripts/*.test.sh; do
+  bash "${test_script}"
+done
 
 pushd frontend >/dev/null
 npm run build
