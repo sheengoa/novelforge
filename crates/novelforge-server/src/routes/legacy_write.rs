@@ -38,6 +38,7 @@ use super::parse_novel_chapter_ids;
 use super::parse_stored_json;
 use super::persist_legacy_flow_choice_messages;
 use super::resolve_intervention;
+use super::validate_legacy_import_request;
 use super::workbench_error;
 use super::world_bible_row_from_request;
 use super::LegacyDecisionActionRequest;
@@ -838,12 +839,8 @@ pub async fn legacy_import_material(
     let Ok(uuid) = novel_id.parse() else {
         return bad_request("invalid_novel_id");
     };
-    if !matches!(
-        request.start_mode.as_str(),
-        "continue_existing" | "import_material"
-    ) || request.content.trim().is_empty()
-    {
-        return bad_request("invalid_import_request");
+    if let Err(error) = validate_legacy_import_request(&request) {
+        return bad_request(error);
     }
     let novel_id = NovelId(uuid);
     let chapters = request

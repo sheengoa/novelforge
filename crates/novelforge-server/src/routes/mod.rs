@@ -43,13 +43,15 @@ pub use jobs::{
 };
 pub use legacy::{
     legacy_agent_chat, legacy_agent_flow, legacy_agent_runs, legacy_context_details,
-    legacy_context_overview, legacy_director_command, legacy_events_stream, legacy_events_token,
-    legacy_runtime_activity, legacy_workbench_snapshot, LegacyDecisionActionRequest,
-    LegacyExportRequest, LegacyImportRequest, LegacyInterventionResolveRequest,
-    LegacyPaginationQuery, LegacyPlanRequest, LegacyQuoteRevisionRequest,
-    LegacyRevisionBatchRequest, LegacyRevisionDecisionRequest, LegacySetupRequest,
-    LegacyWriteChapterRequest, LegacyWriteSeriesRequest, LegacyWritingFlowUpdateRequest,
+    legacy_context_overview, legacy_director_command, legacy_runtime_activity,
+    legacy_workbench_snapshot, LegacyDecisionActionRequest, LegacyExportRequest,
+    LegacyImportRequest, LegacyInterventionResolveRequest, LegacyPaginationQuery,
+    LegacyPlanRequest, LegacyQuoteRevisionRequest, LegacyRevisionBatchRequest,
+    LegacyRevisionDecisionRequest, LegacySetupRequest, LegacyWriteChapterRequest,
+    LegacyWriteSeriesRequest, LegacyWritingFlowUpdateRequest,
 };
+// crate 内部供 legacy_write 复用的导入校验，不对外暴露。
+pub(crate) use legacy::validate_legacy_import_request;
 pub use legacy_write::{
     legacy_cancel_job, legacy_chapter_annotations, legacy_confirm_import, legacy_create_chapter,
     legacy_create_character, legacy_create_plotline, legacy_decision_action, legacy_export,

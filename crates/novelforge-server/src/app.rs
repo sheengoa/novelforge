@@ -11,7 +11,7 @@ use sqlx::SqlitePool;
 use std::{
     collections::HashMap,
     net::SocketAddr,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -40,31 +40,52 @@ const JOB_WATCHDOG_INTERVAL_SECS: u64 = 60;
 const WAL_CHECKPOINT_INTERVAL_SECS: u64 = 300;
 const JOB_WORKER_POLL_INTERVAL_SECS: u64 = 1;
 
+/// `.env` 查找的向上层级上限：起始目录本身 + 向上最多 2 级（SEC-07）。
+///
+/// 避免从深层目录运行时沿祖先链加载到仓库上层或其他项目的无关 `.env`。
+const DOTENV_MAX_ANCESTOR_LEVELS: usize = 3;
+
+/// 收集 `.env` 候选路径：exe 目录与 cwd 各自向上最多 [`DOTENV_MAX_ANCESTOR_LEVELS`] 层。
+fn dotenv_candidate_paths(exe_dir: Option<&Path>, cwd: Option<&Path>) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    for start in [exe_dir, cwd].into_iter().flatten() {
+        candidates.extend(
+            start
+                .ancestors()
+                .take(DOTENV_MAX_ANCESTOR_LEVELS)
+                .map(|path| path.join(".env")),
+        );
+    }
+    candidates
+}
+
+/// 返回候选列表中第一个真实存在的 `.env` 路径。
+fn first_existing_dotenv(candidates: &[PathBuf]) -> Option<PathBuf> {
+    candidates
+        .iter()
+        .find(|path| path.is_file())
+        .map(|path| path.to_path_buf())
+}
+
 /// 加载 `.env`，不覆盖进程环境中已经提供的值。
 ///
 /// 开发命令通常从仓库根目录运行。发布包可能从其他目录启动，因此也要
-/// 沿可执行文件的父目录查找发布包级别的 `.env` 文件。
+/// 沿可执行文件的父目录查找发布包级别的 `.env` 文件；向上查找最多
+/// [`DOTENV_MAX_ANCESTOR_LEVELS`] 层，避免加载到深层祖先目录之外的无关 `.env`。
 pub fn load_dotenv() {
-    let mut candidates = Vec::new();
-    if let Ok(executable) = std::env::current_exe() {
-        if let Some(parent) = executable.parent() {
-            candidates.extend(parent.ancestors().map(|path| path.join(".env")));
-        }
-    }
-    if let Ok(current_dir) = std::env::current_dir() {
-        candidates.extend(current_dir.ancestors().map(|path| path.join(".env")));
-    }
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|executable| executable.parent().map(Path::to_path_buf));
+    let current_dir = std::env::current_dir().ok();
+    let candidates = dotenv_candidate_paths(exe_dir.as_deref(), current_dir.as_deref());
 
-    for path in candidates {
-        if !path.is_file() {
-            continue;
-        }
-        if let Err(error) = dotenvy::from_path(&path) {
-            tracing::warn!(path = %path.display(), error = %error, "failed to load .env");
-        } else {
-            tracing::debug!(path = %path.display(), "loaded .env");
-        }
-        break;
+    let Some(path) = first_existing_dotenv(&candidates) else {
+        return;
+    };
+    if let Err(error) = dotenvy::from_path(&path) {
+        tracing::warn!(path = %path.display(), error = %error, "failed to load .env");
+    } else {
+        tracing::debug!(path = %path.display(), "loaded .env");
     }
 }
 
@@ -296,133 +317,133 @@ fn app_with_pool_token_and_static(
             get(routes::list_novels).post(routes::create_novel),
         )
         .route(
-            "/api/novels/:novel_id/settings",
+            "/api/novels/{novel_id}/settings",
             get(routes::get_novel_settings).put(routes::upsert_novel_settings),
         )
         .route(
-            "/api/novels/:novel_id/scenes/:scene_id/draft",
+            "/api/novels/{novel_id}/scenes/{scene_id}/draft",
             get(routes::get_scene_draft).put(routes::save_scene_draft),
         )
         .route(
-            "/api/novels/:novel_id/chapters",
+            "/api/novels/{novel_id}/chapters",
             get(routes::list_chapters).post(routes::create_chapter),
         )
         .route(
-            "/api/novels/:novel_id/chapters/:chapter_id",
+            "/api/novels/{novel_id}/chapters/{chapter_id}",
             get(routes::get_chapter)
                 .put(routes::update_chapter)
                 .patch(routes::update_chapter),
         )
         .route(
-            "/api/novels/:novel_id/chapters/:chapter_id/publish",
+            "/api/novels/{novel_id}/chapters/{chapter_id}/publish",
             post(routes::publish_chapter),
         )
         .route(
-            "/api/novels/:novel_id/chapters/:chapter_id/snapshots",
+            "/api/novels/{novel_id}/chapters/{chapter_id}/snapshots",
             get(routes::list_chapter_snapshots),
         )
         .route(
-            "/api/novels/:novel_id/chapters/:chapter_id/revision-hunks",
+            "/api/novels/{novel_id}/chapters/{chapter_id}/revision-hunks",
             post(routes::apply_revision_hunk),
         )
         .route(
-            "/api/novels/:novel_id/chapters/:chapter_id/write",
+            "/api/novels/{novel_id}/chapters/{chapter_id}/write",
             post(routes::write_v2_chapter),
         )
         .route(
-            "/api/novels/:novel_id/outline",
+            "/api/novels/{novel_id}/outline",
             get(routes::get_master_outline).put(routes::upsert_master_outline),
         )
         .route(
-            "/api/novels/:novel_id/outline/snapshots",
+            "/api/novels/{novel_id}/outline/snapshots",
             get(routes::list_master_outline_snapshots),
         )
         .route(
-            "/api/novels/:novel_id/outline/snapshots/:snapshot_id/restore",
+            "/api/novels/{novel_id}/outline/snapshots/{snapshot_id}/restore",
             post(routes::restore_master_outline_snapshot),
         )
         .route(
-            "/api/novels/:novel_id/outline/branches",
+            "/api/novels/{novel_id}/outline/branches",
             get(routes::list_master_outline_branches).post(routes::create_master_outline_branch),
         )
         .route(
-            "/api/novels/:novel_id/outline/branches/:branch_id/merge",
+            "/api/novels/{novel_id}/outline/branches/{branch_id}/merge",
             post(routes::merge_master_outline_branch),
         )
         .route(
-            "/api/novels/:novel_id/outline/branches/:branch_id/merge-selected",
+            "/api/novels/{novel_id}/outline/branches/{branch_id}/merge-selected",
             post(routes::merge_master_outline_branch_selected),
         )
         .route(
-            "/api/novels/:novel_id/outline/branches/:branch_id/abandon",
+            "/api/novels/{novel_id}/outline/branches/{branch_id}/abandon",
             post(routes::abandon_master_outline_branch),
         )
         .route(
-            "/api/novels/:novel_id/world-bible",
+            "/api/novels/{novel_id}/world-bible",
             get(routes::get_world_bible).put(routes::upsert_world_bible),
         )
         .route(
-            "/api/novels/:novel_id/characters",
+            "/api/novels/{novel_id}/characters",
             get(routes::list_characters).post(routes::create_character),
         )
         .route(
-            "/api/novels/:novel_id/guided-setup/complete",
+            "/api/novels/{novel_id}/guided-setup/complete",
             post(routes::complete_guided_setup),
         )
         .route(
-            "/api/novels/:novel_id/guided-setup/draft",
+            "/api/novels/{novel_id}/guided-setup/draft",
             get(routes::get_guided_setup_draft).put(routes::upsert_guided_setup_draft),
         )
         .route(
-            "/api/novels/:novel_id/guided-setup/defer-cross-validation",
+            "/api/novels/{novel_id}/guided-setup/defer-cross-validation",
             post(routes::defer_guided_setup_cross_validation),
         )
         .route(
-            "/api/novels/:novel_id/chapters/next-plan",
+            "/api/novels/{novel_id}/chapters/next-plan",
             post(routes::produce_next_chapter_plan),
         )
         .route(
-            "/api/novels/:novel_id/interventions",
+            "/api/novels/{novel_id}/interventions",
             get(routes::list_interventions),
         )
         .route(
-            "/api/novels/:novel_id/interventions/:intervention_id/resolve",
+            "/api/novels/{novel_id}/interventions/{intervention_id}/resolve",
             post(routes::resolve_intervention),
         )
         .route(
-            "/api/novels/:novel_id/read-model/current",
+            "/api/novels/{novel_id}/read-model/current",
             get(routes::novel_read_model),
         )
         .route(
-            "/api/novels/:novel_id/workbench",
+            "/api/novels/{novel_id}/workbench",
             get(routes::novel_workbench_snapshot),
         )
         .route(
-            "/api/novels/:novel_id/review/current",
+            "/api/novels/{novel_id}/review/current",
             get(routes::novel_review),
         )
         .route(
-            "/api/novels/:novel_id/quality-report/current",
+            "/api/novels/{novel_id}/quality-report/current",
             get(routes::novel_quality_report),
         )
         .route(
-            "/api/novels/:novel_id/quality-report/confirmation",
+            "/api/novels/{novel_id}/quality-report/confirmation",
             post(routes::confirm_novel_quality_report),
         )
-        .route("/api/novels/:novel_id/export", get(routes::export_novel))
+        .route("/api/novels/{novel_id}/export", get(routes::export_novel))
         .route("/api/jobs", post(routes::create_queue_job))
         .route("/api/jobs/generate-preview", post(routes::generate_preview))
-        .route("/api/jobs/:queue_job_id", get(routes::get_queue_job))
+        .route("/api/jobs/{queue_job_id}", get(routes::get_queue_job))
         .route(
-            "/api/jobs/:queue_job_id/cancel",
+            "/api/jobs/{queue_job_id}/cancel",
             post(routes::cancel_queue_job),
         )
         .route(
-            "/api/jobs/:queue_job_id/retry",
+            "/api/jobs/{queue_job_id}/retry",
             post(routes::retry_queue_job),
         )
         .route(
-            "/api/jobs/:job_id/revision-requests/next",
+            "/api/jobs/{job_id}/revision-requests/next",
             post(routes::create_revision_repair_job),
         )
         .route("/api/jobs/write-chapter", post(routes::write_chapter))
@@ -461,7 +482,7 @@ fn app_with_pool_token_and_static(
             post(routes::provider_health),
         )
         .route(
-            "/api/ws/jobs/:job_id/ticket",
+            "/api/ws/jobs/{job_id}/ticket",
             post(ws::create_job_ws_ticket),
         )
         .route_layer(middleware::from_fn_with_state(
@@ -506,10 +527,10 @@ fn app_with_pool_token_and_static(
             get(routes::legacy_list_chapters).post(routes::legacy_create_chapter),
         ),
         (
-            "/chapters/:chapter_id/annotations",
+            "/chapters/{chapter_id}/annotations",
             get(routes::legacy_chapter_annotations),
         ),
-        ("/chapters/:chapter_id", patch(routes::update_chapter)),
+        ("/chapters/{chapter_id}", patch(routes::update_chapter)),
         ("/chapters/write", post(routes::legacy_write_chapter)),
         ("/chapters/write-series", post(routes::legacy_write_series)),
         (
@@ -517,12 +538,12 @@ fn app_with_pool_token_and_static(
             post(routes::legacy_submit_series_job),
         ),
         (
-            "/chapters/:chapter_id/revisions/quote",
+            "/chapters/{chapter_id}/revisions/quote",
             post(routes::legacy_quote_revision),
         ),
         ("/revision-hunks", get(routes::legacy_list_revision_hunks)),
         (
-            "/revision-hunks/:hunk_id/decision",
+            "/revision-hunks/{hunk_id}/decision",
             post(routes::legacy_revision_hunk_decision),
         ),
         (
@@ -535,8 +556,8 @@ fn app_with_pool_token_and_static(
         ),
         ("/export", post(routes::legacy_export)),
         ("/reset", post(routes::legacy_reset_project)),
-        ("/jobs/:job_id", get(routes::legacy_get_job)),
-        ("/jobs/:job_id/cancel", post(routes::legacy_cancel_job)),
+        ("/jobs/{job_id}", get(routes::legacy_get_job)),
+        ("/jobs/{job_id}/cancel", post(routes::legacy_cancel_job)),
         (
             "/outline",
             get(routes::legacy_get_outline).put(routes::legacy_upsert_outline),
@@ -556,7 +577,7 @@ fn app_with_pool_token_and_static(
         ),
         ("/interventions", get(routes::legacy_list_interventions)),
         (
-            "/interventions/:intervention_id/resolve",
+            "/interventions/{intervention_id}/resolve",
             post(routes::legacy_resolve_intervention),
         ),
     ];
@@ -570,13 +591,13 @@ fn app_with_pool_token_and_static(
         let mut protected = protected;
         for (path, method_router) in v2_shared_routes.iter().chain(v2_novel_only_routes) {
             protected = protected.route(
-                &format!("/api/novel/v2/:novel_id{path}"),
+                &format!("/api/novel/v2/{{novel_id}}{path}"),
                 method_router.clone(),
             );
         }
         for (path, method_router) in v2_shared_routes.iter().chain(v1_novel_only_routes) {
             protected = protected.route(
-                &format!("/api/v1/novel/v2/:novel_id{path}"),
+                &format!("/api/v1/novel/v2/{{novel_id}}{path}"),
                 method_router.clone(),
             );
         }
@@ -587,10 +608,8 @@ fn app_with_pool_token_and_static(
         .route("/api/health", get(routes::health))
         .route("/api/ready", get(routes::readiness))
         .route("/api/runtime-config.js", get(routes::runtime_config))
-        .route("/api/v1/events/token", post(routes::legacy_events_token))
-        .route("/api/v1/events", get(routes::legacy_events_stream))
         .route(
-            "/api/ws/jobs/:job_id",
+            "/api/ws/jobs/{job_id}",
             get(ws::job_ws).with_state(state.clone()),
         )
         .merge(protected)
@@ -616,6 +635,20 @@ fn app_with_pool_token_and_static(
     router
 }
 
+/// 常量时间字节比较：无论内容是否相等，都走完较长一侧的全部字节并累积 XOR 差异，
+/// 避免会话令牌逐字节短路比较带来的时序侧信道（SEC-03）。
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    let mut diff = (a.len() ^ b.len()) as u64;
+    let max_len = a.len().max(b.len());
+    for index in 0..max_len {
+        // 长度不足的一侧以 0 补齐继续比较，保证循环次数只与长度有关、与内容无关。
+        let a_byte = a.get(index).copied().unwrap_or(0);
+        let b_byte = b.get(index).copied().unwrap_or(0);
+        diff |= u64::from(a_byte ^ b_byte);
+    }
+    diff == 0
+}
+
 async fn require_session(
     State(expected_token): State<String>,
     request: Request,
@@ -626,7 +659,11 @@ async fn require_session(
         .get("x-novelforge-session")
         .and_then(|value| value.to_str().ok());
 
-    let authorized = token_value.is_some_and(|value| value == expected_token);
+    let authorized = match token_value {
+        Some(value) => constant_time_eq(value.as_bytes(), expected_token.as_bytes()),
+        // 缺少会话头时同样执行一次常量时间比较，保持两条路径的耗时形态一致。
+        None => constant_time_eq(&[], expected_token.as_bytes()),
+    };
 
     if authorized {
         Ok(next.run(request).await)
@@ -663,6 +700,7 @@ mod tests {
         http::{Request, StatusCode},
     };
     use serde_json::Value;
+    use std::path::PathBuf;
     use std::sync::{Mutex, MutexGuard};
     use tower::ServiceExt;
 
@@ -676,6 +714,108 @@ mod tests {
 
     fn set_team_pipeline_off() {
         std::env::set_var(novelforge_engine::team_runtime::TEAM_PIPELINE_FLAG, "off");
+    }
+
+    #[test]
+    fn constant_time_eq_matches_equal_content() {
+        assert!(super::constant_time_eq(b"", b""));
+        assert!(super::constant_time_eq(b"token", b"token"));
+        assert!(super::constant_time_eq(
+            "本地会话令牌".as_bytes(),
+            "本地会话令牌".as_bytes()
+        ));
+    }
+
+    /// 构造 `root/a/.../leaf` 形式的临时目录层级，返回根与叶目录。
+    fn temp_dir_chain(levels: &[&str]) -> (PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!(
+            "novelforge-dotenv-test-{}-{}",
+            std::process::id(),
+            levels.first().copied().unwrap_or("root")
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut current = root.clone();
+        for level in levels {
+            current = current.join(level);
+        }
+        std::fs::create_dir_all(&current).expect("create temp dir chain");
+        (root, current)
+    }
+
+    #[test]
+    fn dotenv_candidates_limit_ancestor_depth() {
+        let (root, _) = temp_dir_chain(&["a", "b", "c", "d"]);
+        let dir_a = root.join("a");
+        let dir_b = dir_a.join("b");
+        let dir_c = dir_b.join("c");
+        let dir_d = dir_c.join("d");
+
+        // 起始目录 + 向上最多 2 级：从 dir_d 出发只覆盖 d/c/b，不再包含 dir_a 与 root。
+        let candidates = super::dotenv_candidate_paths(None, Some(&dir_d));
+        assert_eq!(
+            candidates,
+            vec![dir_d.join(".env"), dir_c.join(".env"), dir_b.join(".env"),]
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dotenv_candidates_search_exe_dir_before_cwd() {
+        let (root, cwd_dir) = temp_dir_chain(&["pkg", "bin"]);
+        let exe_dir = root.join("pkg");
+
+        let candidates = super::dotenv_candidate_paths(Some(&exe_dir), Some(&cwd_dir));
+
+        assert_eq!(
+            candidates.first(),
+            Some(&exe_dir.join(".env")),
+            "exe 目录候选应排在 cwd 候选之前"
+        );
+        assert!(candidates.contains(&cwd_dir.join(".env")));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn first_existing_dotenv_respects_depth_limit() {
+        // 层级：root/repo/pkg/sub/deep，从 deep 向上最多 2 级只能覆盖 sub 与 pkg。
+        let (root, _) = temp_dir_chain(&["repo", "pkg", "sub", "deep"]);
+        let repo_dir = root.join("repo");
+        let pkg_dir = repo_dir.join("pkg");
+        let sub_dir = pkg_dir.join("sub");
+        let deep_dir = sub_dir.join("deep");
+        std::fs::write(repo_dir.join(".env"), "A=1").expect("write repo .env");
+
+        // .env 在限深之外的 repo 目录：从 deep 向上最多 2 级，不应找到它。
+        let candidates = super::dotenv_candidate_paths(None, Some(&deep_dir));
+        assert_eq!(super::first_existing_dotenv(&candidates), None);
+
+        // .env 在向上 1 级的 sub 目录：应就近命中，而不是更上层的 repo/.env。
+        std::fs::write(sub_dir.join(".env"), "B=2").expect("write sub .env");
+        let candidates = super::dotenv_candidate_paths(None, Some(&sub_dir));
+        assert_eq!(
+            super::first_existing_dotenv(&candidates),
+            Some(sub_dir.join(".env"))
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn constant_time_eq_rejects_same_length_different_content() {
+        assert!(!super::constant_time_eq(b"token-a", b"token-b"));
+        assert!(!super::constant_time_eq(
+            b"local-dev-token",
+            b"local-dev-tokfn"
+        ));
+    }
+
+    #[test]
+    fn constant_time_eq_rejects_different_lengths() {
+        assert!(!super::constant_time_eq(b"short", b"shorter"));
+        assert!(!super::constant_time_eq(b"", b"token"));
+        assert!(!super::constant_time_eq(b"token", b""));
     }
 
     #[test]

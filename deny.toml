@@ -1,6 +1,10 @@
 [advisories]
 version = 2
-ignore = []
+# RUSTSEC-2023-0071（rsa：Marvin Attack 时序侧信道，暂无补丁版本）：
+# 经 sqlx 的可选 MySQL 特性依赖图出现；workspace 的 sqlx 关闭默认特性、
+# 仅启用 sqlite，当前锁文件并未引入 rsa，此条为特性启用时的防御性豁免。
+# 原豁免位于 scripts/security-check.sh 的 --ignore 参数，现统一收口至此。
+ignore = ["RUSTSEC-2023-0071"]
 
 [licenses]
 version = 2
@@ -17,9 +21,31 @@ allow = [
 confidence-threshold = 0.8
 
 [bans]
-multiple-versions = "warn"
+multiple-versions = "deny"
 wildcards = "allow"
 highlight = "all"
+# 重复版本白名单：以下均为传递依赖的版本锁定冲突，workspace 侧无法通过
+# 升级自身依赖收敛（2026-09-07 经 `cargo deny check bans` 实测确认），
+# 逐项注明来源链；上游统一后应移除对应条目。
+skip = [
+  # getrandom 三版并存：ring 0.17（reqwest→rustls TLS 链）固定 0.2；
+  # tokio-tungstenite 0.29（axum 0.8 ws 链）经 rand 0.9 使用 0.3；
+  # uuid 1.23 的 v7 随机特性使用 0.4。
+  { crate = "getrandom@0.2.17", reason = "ring 0.17（reqwest/rustls TLS 链）固定使用" },
+  { crate = "getrandom@0.3.4", reason = "rand 0.9（tokio-tungstenite 0.29，axum 0.8 ws 链）使用" },
+  { crate = "getrandom@0.4.3", reason = "uuid 1.23 的 v7 随机特性使用" },
+  # hashbrown 两版并存：sqlx-core 0.8 同时经 hashlink 0.10 引入 0.15、
+  # 经 indexmap 2.14 引入 0.17，需等 sqlx 上游统一后移除。
+  { crate = "hashbrown@0.15.5", reason = "hashlink 0.10（sqlx-core 0.8）固定使用" },
+  { crate = "hashbrown@0.17.1", reason = "indexmap 2.14（sqlx-core 0.8）使用" },
+  # r-efi 两版并存：getrandom 0.3/0.4 的 UEFI 平台专属依赖，版本随 getrandom 走。
+  { crate = "r-efi@5.3.0", reason = "getrandom 0.3 的 UEFI 平台依赖" },
+  { crate = "r-efi@6.0.0", reason = "getrandom 0.4 的 UEFI 平台依赖" },
+  # windows-sys 两版并存：ring 0.17 的 Windows 平台依赖固定 0.52；
+  # tokio 经 signal-hook-registry→errno 0.3 引入 0.61。
+  { crate = "windows-sys@0.52.0", reason = "ring 0.17 的 Windows 平台依赖" },
+  { crate = "windows-sys@0.61.2", reason = "errno 0.3（signal-hook-registry→tokio）的 Windows 平台依赖" },
+]
 
 [sources]
 unknown-registry = "deny"

@@ -244,7 +244,7 @@ async fn send_job_events(mut socket: WebSocket, state: AppState, job_id: JobId) 
 
         for message in messages {
             if socket
-                .send(Message::Text(message.to_string()))
+                .send(Message::Text(message.to_string().into()))
                 .await
                 .is_err()
             {
@@ -264,7 +264,7 @@ async fn send_job_events(mut socket: WebSocket, state: AppState, job_id: JobId) 
                         let Ok(text) = v2_frame_text(&event) else {
                             continue;
                         };
-                        if socket.send(Message::Text(text)).await.is_err() {
+                        if socket.send(Message::Text(text.into())).await.is_err() {
                             return;
                         }
                     }
@@ -275,7 +275,7 @@ async fn send_job_events(mut socket: WebSocket, state: AppState, job_id: JobId) 
                     Err(RecvError::Lagged(_)) => {
                         let missed = json!({ "kind": "events_missed" });
                         if socket
-                            .send(Message::Text(missed.to_string()))
+                            .send(Message::Text(missed.to_string().into()))
                             .await
                             .is_err()
                         {
@@ -312,7 +312,7 @@ async fn send_job_events(mut socket: WebSocket, state: AppState, job_id: JobId) 
                             let Ok(response_text) = serde_json::to_string(&response) else {
                                 continue;
                             };
-                            if socket.send(Message::Text(response_text)).await.is_err() {
+                            if socket.send(Message::Text(response_text.into())).await.is_err() {
                                 return;
                             }
                         }

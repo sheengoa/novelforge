@@ -66,6 +66,27 @@ pub struct LegacyImportRequest {
     pub content: String,
 }
 
+/// 导入材料长度上限（字符数）：导入文本会进入提示词与持久化草稿，
+/// 限制长度以约束提示词注入面与资源占用（SEC-02）。
+pub(crate) const MAX_IMPORT_CONTENT_CHARS: usize = 200_000;
+
+/// 校验 legacy 导入请求：start_mode 合法、content 非空且不超过长度上限。
+pub(crate) fn validate_legacy_import_request(
+    request: &LegacyImportRequest,
+) -> Result<(), &'static str> {
+    if !matches!(
+        request.start_mode.as_str(),
+        "continue_existing" | "import_material"
+    ) || request.content.trim().is_empty()
+    {
+        return Err("invalid_import_request");
+    }
+    if request.content.chars().count() > MAX_IMPORT_CONTENT_CHARS {
+        return Err("import_too_large");
+    }
+    Ok(())
+}
+
 #[derive(Debug, Deserialize)]
 pub struct LegacyDecisionActionRequest {
     pub card_id: String,
@@ -177,20 +198,6 @@ fn default_page() -> usize {
 
 fn default_page_size() -> usize {
     20
-}
-
-/// 为前端事件流提供短期本地票据。
-pub async fn legacy_events_token() -> impl IntoResponse {
-    Json(serde_json::json!({"sse_token": "novelforge-local-sse"}))
-}
-
-pub async fn legacy_events_stream() -> Response {
-    Response::builder()
-        .status(StatusCode::OK)
-        .header("content-type", "text/event-stream")
-        .header("cache-control", "no-cache")
-        .body(axum::body::Body::from(": connected\n\n"))
-        .unwrap_or_else(|_| StatusCode::OK.into_response())
 }
 
 /// V2 客户端兼容边界，内部复用 NovelForge 领域快照。
@@ -1091,4 +1098,66 @@ fn legacy_api_error(status: StatusCode, code: &str, message: &str) -> Response {
         })),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn import_request(start_mode: &str, content: &str) -> LegacyImportRequest {
+        LegacyImportRequest {
+            start_mode: start_mode.to_owned(),
+            content: content.to_owned(),
+        }
+    }
+
+    #[test]
+    fn import_request_accepts_valid_material() {
+        let request = import_request("import_material", "第一章\n\n正文内容");
+        assert_eq!(validate_legacy_import_request(&request), Ok(()));
+    }
+
+    #[test]
+    fn import_request_rejects_invalid_start_mode() {
+        let request = import_request("unknown_mode", "正文内容");
+        assert_eq!(
+            validate_legacy_import_request(&request),
+            Err("invalid_import_request")
+        );
+    }
+
+    #[test]
+    fn import_request_rejects_blank_content() {
+        let request = import_request("import_material", "   \n\t ");
+        assert_eq!(
+            validate_legacy_import_request(&request),
+            Err("invalid_import_request")
+        );
+    }
+
+    #[test]
+    fn import_request_allows_content_at_limit() {
+        let content = "字".repeat(MAX_IMPORT_CONTENT_CHARS);
+        let request = import_request("import_material", &content);
+        assert_eq!(validate_legacy_import_request(&request), Ok(()));
+    }
+
+    #[test]
+    fn import_request_rejects_oversized_content() {
+        let content = "字".repeat(MAX_IMPORT_CONTENT_CHARS + 1);
+        let request = import_request("import_material", &content);
+        assert_eq!(
+            validate_legacy_import_request(&request),
+            Err("import_too_large")
+        );
+    }
+
+    #[test]
+    fn import_request_limit_counts_characters_not_bytes() {
+        // 200_000 个汉字超出字节上限但未超字符上限，应按字符数放行。
+        let content = "汉".repeat(MAX_IMPORT_CONTENT_CHARS);
+        let request = import_request("continue_existing", &content);
+        assert!(content.len() > MAX_IMPORT_CONTENT_CHARS);
+        assert_eq!(validate_legacy_import_request(&request), Ok(()));
+    }
 }
