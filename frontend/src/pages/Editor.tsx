@@ -1733,7 +1733,8 @@ export function Editor() {
         );
         if (chapter) {
           setCurrentChapterId(chapter.id);
-          setChapterPreviewText(chapter.content);
+          // 契约中 content 可缺省（Option），与 selected?.content ?? "" 的处理一致。
+          setChapterPreviewText(chapter.content ?? "");
           setWorkbenchOutlineNodes(
             snapshot.chapters.map((item) => ({
               id: item.id,

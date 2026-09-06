@@ -34,8 +34,19 @@
   "chapters": [
     { "id": "chapter-1", "number": 1, "title": "月下归城", "status": "planned", "content": null }
   ],
-  "dossier": { "target_reader": "成年玄幻读者", "long_term_promise": "找回失落的城" },
-  "context": { "world_rules": [], "characters": [], "plotlines": [] },
+  "dossier": {
+    "target_reader": "成年玄幻读者",
+    "long_term_promise": "找回失落的城",
+    "current_step": null,
+    "draft": {}
+  },
+  "context": {
+    "outline": { "status": "empty", "premise": "", "acts": [], "beats": [] },
+    "world": { "rules": [], "locations": [], "timeline": [] },
+    "world_rules": [],
+    "characters": [],
+    "plotlines": []
+  },
   "revision": null,
   "intervention": null
 }

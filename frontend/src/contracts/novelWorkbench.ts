@@ -1,83 +1,51 @@
+/**
+ * novel-workbench/v1 工作台契约（前端侧）。
+ *
+ * 权威来源（本文件不再手写类型）：
+ * - JSON Schema：`./generated/novel-workbench-v1.schema.json`，由后端契约
+ *   `crates/novelforge-core/src/contracts.rs` 的 schemars 派生导出，
+ *   `cargo test -p novelforge-core` 会校验它与代码保持同步；
+ * - TS 类型：`./generated/novel-workbench-v1.d.ts`，由
+ *   `npm run generate:contract-types`（scripts/generate-contract-types.mjs）
+ *   从上述 Schema 生成。
+ *
+ * 后端契约变更后的同步流程：cargo test 重写 schema → 运行
+ * `npm run generate:contract-types` → 检查受影响的运行时守卫与用例。
+ * 下方运行时守卫是编译期类型的互补校验：类型约束静态代码，守卫约束
+ * 运行时数据（后端为权威；守卫刻意比生成类型宽松的部分见各自注释）。
+ */
+import type {
+  AgentMessage,
+  ChapterSnapshot,
+  DecisionAction,
+  DecisionCard,
+  InterventionSnapshot,
+  JobSnapshot,
+  RevisionHunk,
+  RevisionSnapshot,
+  WorkbenchSnapshot,
+} from "./generated/novel-workbench-v1";
+import type { NOVEL_WORKBENCH_CONTRACT_VERSION as GENERATED_CONTRACT_VERSION } from "./generated/novel-workbench-v1";
+
+export type {
+  AgentMessage,
+  ChapterSnapshot,
+  DecisionAction,
+  DecisionCard,
+  InterventionSnapshot,
+  JobSnapshot,
+  RevisionHunk,
+  RevisionSnapshot,
+  WorkbenchSnapshot,
+};
+
 export const NOVEL_WORKBENCH_CONTRACT_VERSION = "novel-workbench/v1" as const;
 
-export type AgentMessage = {
-  id: string;
-  role: string;
-  status: string;
-  content: string;
-  created_at: string;
-  questions?: string[];
-  quick_replies?: string[];
-};
-
-export type DecisionAction = {
-  id: string;
-  action: string;
-  label: string;
-  tone: string;
-};
-
-export type DecisionCard = {
-  id: string;
-  title: string;
-  body: string;
-  agent_kind: string;
-  actions: DecisionAction[];
-};
-
-export type JobSnapshot = {
-  id: string;
-  kind: string;
-  status: string;
-  idempotency_key: string;
-  progress: number;
-};
-
-export type ChapterSnapshot = {
-  id: string;
-  number: number;
-  title: string;
-  status: string;
-  content: string | null;
-};
-
-export type RevisionHunk = {
-  id: string;
-  before: string;
-  after: string;
-  status: string;
-};
-
-export type RevisionSnapshot = {
-  id: string;
-  status: string;
-  hunks: RevisionHunk[];
-};
-
-export type InterventionSnapshot = {
-  id: string;
-  point: string;
-  label: string;
-  description: string;
-  actions: string[];
-  reason: string;
-  status: string;
-};
-
-export type WorkbenchSnapshot = {
-  contract_version: string;
-  project_id: string;
-  title: string;
-  phase: string;
-  messages: AgentMessage[];
-  decision_cards: DecisionCard[];
-  job: JobSnapshot | null;
-  chapters: ChapterSnapshot[];
-  dossier: Record<string, unknown>;
-  context: Record<string, unknown>;
-  revision: RevisionSnapshot | null;
-  intervention: InterventionSnapshot | null;
-};
+// 编译期断言：本文件的手写版本常量必须与生成契约一致（后端为权威），
+// 两端版本漂移时此赋值无法通过类型检查。
+const _generatedContractVersion: typeof GENERATED_CONTRACT_VERSION =
+  NOVEL_WORKBENCH_CONTRACT_VERSION;
+void _generatedContractVersion;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);

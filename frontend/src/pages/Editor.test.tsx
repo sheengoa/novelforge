@@ -97,6 +97,12 @@ const snapshot = () => ({
     },
   ],
   dossier: {
+    // novel-workbench/v1 契约顶层形状（见 generated/novel-workbench-v1.d.ts）。
+    target_reader: "成年玄幻读者",
+    long_term_promise: "找回失落的城",
+    current_step: null,
+    draft: {},
+    // 契约对象开放（serde 允许未知字段），以下为工作台立意页消费的附加键。
     status: "confirmed",
     premise: "废墟上的继承者寻找失落的王冠。",
     genre: "奇幻",
@@ -107,12 +113,17 @@ const snapshot = () => ({
     pending_field_candidates: [],
   },
   context: {
+    // novel-workbench/v1 契约顶层形状。
+    outline: { status: "empty", premise: "", acts: [], beats: [] },
+    world: { rules: [], locations: [], timeline: [] },
+    world_rules: [],
+    characters: [],
+    plotlines: [{ title: "王冠继承线" }],
+    // 工作台消费的附加键。
     chapter_count: 1,
     pending_interventions_total: 0,
     revision_hunks_total: 0,
     continuity_memory_total: 1,
-    plotlines: [{ title: "王冠继承线" }],
-    world_rules: [],
   },
   revision: null,
   intervention: null,

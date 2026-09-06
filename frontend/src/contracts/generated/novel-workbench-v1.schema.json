@@ -1,0 +1,737 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "WorkbenchSnapshot",
+  "description": "工作台快照契约（契约版本：novel-workbench/v1）。\n\n前端编译期类型与运行时校验均由本结构的 JSON Schema 驱动：修改字段后 运行 `cargo test -p novelforge-core` 同步重写 `frontend/src/contracts/generated/novel-workbench-v1.schema.json`，再于 frontend 目录运行 `npm run generate:contract-types` 重新生成 TS 类型。 `dossier`/`context` 的顶层形状见 [`WorkbenchDossier`] 与 [`WorkbenchContext`]。",
+  "type": "object",
+  "required": [
+    "chapters",
+    "context",
+    "contract_version",
+    "decision_cards",
+    "dossier",
+    "messages",
+    "phase",
+    "project_id",
+    "title"
+  ],
+  "properties": {
+    "chapters": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/ChapterSnapshot"
+      }
+    },
+    "context": {
+      "description": "工作台上下文。线上为任意 JSON 对象，顶层形状由 [`WorkbenchContext`] 描述。",
+      "allOf": [
+        {
+          "$ref": "#/definitions/WorkbenchContext"
+        }
+      ]
+    },
+    "contract_version": {
+      "type": "string"
+    },
+    "decision_cards": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/DecisionCard"
+      }
+    },
+    "dossier": {
+      "description": "立意卷宗。线上为任意 JSON 对象，顶层形状由 [`WorkbenchDossier`] 描述。",
+      "allOf": [
+        {
+          "$ref": "#/definitions/WorkbenchDossier"
+        }
+      ]
+    },
+    "intervention": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/InterventionSnapshot"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "job": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/JobSnapshot"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "messages": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/AgentMessage"
+      }
+    },
+    "phase": {
+      "type": "string"
+    },
+    "project_id": {
+      "type": "string"
+    },
+    "revision": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/RevisionSnapshot"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "definitions": {
+    "AgentMessage": {
+      "type": "object",
+      "required": [
+        "content",
+        "created_at",
+        "id",
+        "role",
+        "status"
+      ],
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "questions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "quick_replies": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "role": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      }
+    },
+    "ChapterSnapshot": {
+      "type": "object",
+      "required": [
+        "id",
+        "number",
+        "status",
+        "title"
+      ],
+      "properties": {
+        "content": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "number": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "status": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      }
+    },
+    "DecisionAction": {
+      "type": "object",
+      "required": [
+        "action",
+        "id",
+        "label",
+        "tone"
+      ],
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "tone": {
+          "type": "string"
+        }
+      }
+    },
+    "DecisionCard": {
+      "type": "object",
+      "required": [
+        "actions",
+        "agent_kind",
+        "body",
+        "id",
+        "title"
+      ],
+      "properties": {
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/DecisionAction"
+          }
+        },
+        "agent_kind": {
+          "type": "string"
+        },
+        "body": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      }
+    },
+    "InterventionSnapshot": {
+      "type": "object",
+      "required": [
+        "actions",
+        "description",
+        "id",
+        "label",
+        "point",
+        "reason",
+        "status"
+      ],
+      "properties": {
+        "actions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "description": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "point": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      }
+    },
+    "JobSnapshot": {
+      "type": "object",
+      "required": [
+        "id",
+        "idempotency_key",
+        "kind",
+        "progress",
+        "status"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "idempotency_key": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "progress": {
+          "type": "integer",
+          "format": "uint8",
+          "minimum": 0.0
+        },
+        "status": {
+          "type": "string"
+        }
+      }
+    },
+    "RevisionHunk": {
+      "type": "object",
+      "required": [
+        "after",
+        "before",
+        "id",
+        "status"
+      ],
+      "properties": {
+        "after": {
+          "type": "string"
+        },
+        "before": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      }
+    },
+    "RevisionSnapshot": {
+      "type": "object",
+      "required": [
+        "hunks",
+        "id",
+        "status"
+      ],
+      "properties": {
+        "hunks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/RevisionHunk"
+          }
+        },
+        "id": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      }
+    },
+    "WorkbenchCharacter": {
+      "description": "工作台 `context.characters` 元素的松散形状；元素键均可缺省，导入草稿期 可能整体替换为 legacy 形状。",
+      "type": "object",
+      "properties": {
+        "aliases": true,
+        "arc_beats": true,
+        "arc_stage": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "relationships": true,
+        "role": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rule_bindings": true,
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "traits": true
+      }
+    },
+    "WorkbenchContext": {
+      "description": "`WorkbenchSnapshot::context` 的顶层形状。该结构仅用于约束 JSON Schema： 线上 `context` 仍是任意 JSON 对象，由 novelforge-server 的 `load_workbench_snapshot` 构造；调整构造逻辑时须同步更新此形状。",
+      "type": "object",
+      "required": [
+        "characters",
+        "outline",
+        "plotlines",
+        "world",
+        "world_rules"
+      ],
+      "properties": {
+        "characters": {
+          "description": "角色列表；元素顶层键见 [`WorkbenchCharacter`]，元素键均可缺省。",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/WorkbenchCharacter"
+          }
+        },
+        "outline": {
+          "description": "总纲：正常为 [`WorkbenchOutline`] 描述的 master outline 形状，导入 草稿期也可能为 legacy 形状或空态。",
+          "allOf": [
+            {
+              "$ref": "#/definitions/WorkbenchOutline"
+            }
+          ]
+        },
+        "plotlines": {
+          "description": "故事线列表；元素顶层键见 [`WorkbenchPlotline`]，元素键均可缺省。",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/WorkbenchPlotline"
+          }
+        },
+        "world": {
+          "description": "世界圣经：正常为 [`WorkbenchWorld`] 形状，导入草稿期也可能为 legacy 形状。",
+          "allOf": [
+            {
+              "$ref": "#/definitions/WorkbenchWorld"
+            }
+          ]
+        },
+        "world_rules": {
+          "description": "世界规则列表（`world.rules` 的引用）；元素结构随世界圣经存储格式演进。",
+          "type": "array",
+          "items": true
+        }
+      }
+    },
+    "WorkbenchDossier": {
+      "description": "`WorkbenchSnapshot::dossier` 的顶层形状。该结构仅用于约束 JSON Schema： 线上 `dossier` 仍是任意 JSON 对象，由 novelforge-server 的 `load_workbench_snapshot` 构造；调整构造逻辑时须同步更新此形状。",
+      "type": "object",
+      "required": [
+        "draft",
+        "long_term_promise",
+        "target_reader"
+      ],
+      "properties": {
+        "current_step": {
+          "description": "引导式立意当前步骤；未进入引导流程时为 null。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "draft": {
+          "description": "引导式立意草稿：键集合随工作流阶段由前端与 server 共同演进， 内部结构完全开放。"
+        },
+        "long_term_promise": {
+          "description": "全书长期承诺（情感/价值层面的兑现）。",
+          "type": "string"
+        },
+        "target_reader": {
+          "description": "目标读者画像。",
+          "type": "string"
+        }
+      }
+    },
+    "WorkbenchOutline": {
+      "description": "工作台 `context.outline` 的松散形状。键均可缺省：正常为 master outline 形状，导入草稿期为 legacy 形状，未建立时为空态 `{ status, premise, acts, beats }`。",
+      "type": "object",
+      "properties": {
+        "arcs": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/definitions/WorkbenchOutlineArc"
+          }
+        },
+        "branch_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "ending_anchor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "novel_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "outline_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "premise": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
+    "WorkbenchOutlineArc": {
+      "description": "总纲弧线的松散形状；元素键均可缺省。",
+      "type": "object",
+      "properties": {
+        "beats": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/definitions/WorkbenchOutlineBeat"
+          }
+        },
+        "chapter_range_end": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "chapter_range_start": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "index": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "outline_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "summary": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "WorkbenchOutlineBeat": {
+      "description": "总纲节拍的松散形状；元素键均可缺省，引用类字段结构随存储格式演进。",
+      "type": "object",
+      "properties": {
+        "anchored": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "arc_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "beat_type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "chapter_slot": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "character_refs": true,
+        "constraints": true,
+        "dependencies": true,
+        "foreshadowing": true,
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "intensity": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "plotlines": true,
+        "sort_order": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "summary": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "WorkbenchPlotline": {
+      "description": "工作台 `context.plotlines` 元素的松散形状；元素键均可缺省，导入草稿期 可能整体替换为 legacy 形状。",
+      "type": "object",
+      "properties": {
+        "forget_risk_score": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "last_chapter_progressed": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "notes": true,
+        "priority": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "WorkbenchWorld": {
+      "description": "工作台 `context.world` 的松散形状。键均可缺省：导入草稿期可能整体 替换为 legacy 世界圣经形状，各列表元素结构亦随存储格式演进。",
+      "type": "object",
+      "properties": {
+        "locations": true,
+        "rules": {
+          "description": "世界规则；通常为规则对象数组，legacy 形状中可能为任意 JSON。"
+        },
+        "settings": true,
+        "timeline": true,
+        "updated_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    }
+  }
+}
