@@ -1,10 +1,10 @@
 use std::{env, time::Instant};
 
 use anyhow::{bail, Context, Result};
-use futures_util::StreamExt;
 use serde_json::{json, Value};
 use tokio::time::{timeout, Duration};
 
+use crate::openai_compatible::read_stream_body;
 use crate::{
     config::{validate_provider_config, ProviderConfig},
     openai_compatible::{
@@ -143,7 +143,7 @@ impl AzureOpenAiChatCompletionsProvider {
             let result = timeout(Duration::from_millis(prepared.timeout_ms), async {
                 let response = builder.send().await?;
                 let status = response.status();
-                let body = read_stream_body(response).await?;
+                let body = read_stream_body(response, prepared.timeout_ms).await?;
                 Ok((status, body))
             })
             .await;
@@ -197,7 +197,7 @@ impl AzureOpenAiChatCompletionsProvider {
                         sanitize_provider_error_body(&body)
                     ));
                 }
-                stream_openai_sse_body(response, sink).await
+                stream_openai_sse_body(response, sink, prepared.timeout_ms).await
             })
             .await;
 
@@ -218,17 +218,6 @@ impl AzureOpenAiChatCompletionsProvider {
 
 pub fn parse_azure_openai_stream(raw: &str) -> Result<Vec<LlmStreamEvent>> {
     parse_chat_completion_stream_events(raw)
-}
-
-async fn read_stream_body(response: reqwest::Response) -> Result<String> {
-    let mut stream = response.bytes_stream();
-    let mut body = Vec::new();
-
-    while let Some(chunk) = stream.next().await {
-        body.extend_from_slice(&chunk?);
-    }
-
-    String::from_utf8(body).context("provider stream returned non-UTF-8 data")
 }
 
 #[cfg(test)]

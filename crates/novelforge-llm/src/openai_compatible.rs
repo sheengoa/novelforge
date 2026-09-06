@@ -1,7 +1,7 @@
 use std::{env, time::Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
-use futures_util::StreamExt;
+use futures_util::{Stream, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::time::{timeout, Duration};
@@ -19,6 +19,12 @@ const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 const PROVIDER_ERROR_BODY_MAX_CHARS: usize = 500;
 const RETRY_BASE_DELAY_MS: u64 = 250;
 const RETRY_MAX_DELAY_MS: u64 = 2_000;
+
+/// 流式请求发送阶段的产物：HTTP 错误单独携带状态码与响应体供重试判定。
+enum SendOutcome {
+    Response(reqwest::Response),
+    HttpError(reqwest::StatusCode, String),
+}
 
 #[derive(Debug, Clone)]
 pub struct OpenAiCompatibleProvider {
@@ -181,33 +187,39 @@ impl OpenAiCompatibleProvider {
                 builder = builder.bearer_auth(api_key);
             }
 
-            let result = timeout(Duration::from_millis(prepared.timeout_ms), async {
+            // 首字节超时只约束发起请求到拿到响应头；正文读取由
+            // read_stream_body 内的 chunk 空闲超时保护。
+            let send_result = timeout(Duration::from_millis(prepared.timeout_ms), async {
                 let response = builder.send().await?;
                 let status = response.status();
                 if !status.is_success() {
                     let body = response.text().await.unwrap_or_default();
-                    return Ok(Err((status, body)));
+                    return Ok(SendOutcome::HttpError(status, body));
                 }
-
-                read_stream_body(response).await.map(Ok)
+                Ok(SendOutcome::Response(response))
             })
             .await;
-            match result {
-                Ok(Ok(Ok(body))) => match parse_chat_completion_stream_events(&body) {
-                    Ok(events) => {
-                        let mut accumulator = LlmStreamAccumulator::new(0, attempt);
-                        for event in events.clone() {
-                            accumulator.push(event);
-                        }
-                        if let Err(error) = accumulator.finish() {
-                            last_error = Some(error);
-                        } else {
-                            return Ok((attempt, events));
-                        }
+            match send_result {
+                Ok(Ok(SendOutcome::Response(response))) => {
+                    match read_stream_body(response, prepared.timeout_ms).await {
+                        Ok(body) => match parse_chat_completion_stream_events(&body) {
+                            Ok(events) => {
+                                let mut accumulator = LlmStreamAccumulator::new(0, attempt);
+                                for event in events.clone() {
+                                    accumulator.push(event);
+                                }
+                                if let Err(error) = accumulator.finish() {
+                                    last_error = Some(error);
+                                } else {
+                                    return Ok((attempt, events));
+                                }
+                            }
+                            Err(error) => last_error = Some(error),
+                        },
+                        Err(error) => last_error = Some(error),
                     }
-                    Err(error) => last_error = Some(error),
-                },
-                Ok(Ok(Err((status, body)))) => {
+                }
+                Ok(Ok(SendOutcome::HttpError(status, body))) => {
                     let is_client_error = status.is_client_error();
                     last_error = Some(anyhow!(
                         "provider HTTP {status}: {}",
@@ -246,7 +258,9 @@ impl OpenAiCompatibleProvider {
                 builder = builder.bearer_auth(api_key);
             }
 
-            let result = timeout(Duration::from_millis(prepared.timeout_ms), async {
+            // 首字节超时只约束发起请求到拿到响应头；SSE 逐 chunk 消费由
+            // stream_openai_sse_body 内的空闲超时保护。
+            let send_result = timeout(Duration::from_millis(prepared.timeout_ms), async {
                 let response = builder.send().await?;
                 let status = response.status();
                 if !status.is_success() {
@@ -256,12 +270,17 @@ impl OpenAiCompatibleProvider {
                         sanitize_provider_error_body(&body)
                     ));
                 }
-                stream_openai_sse_body(response, sink).await
+                Ok(response)
             })
             .await;
 
-            match result {
-                Ok(Ok(())) => return Ok(attempt),
+            match send_result {
+                Ok(Ok(response)) => {
+                    match stream_openai_sse_body(response, sink, prepared.timeout_ms).await {
+                        Ok(()) => return Ok(attempt),
+                        Err(error) => last_error = Some(error),
+                    }
+                }
                 Ok(Err(error)) => last_error = Some(error),
                 Err(_) => last_error = Some(anyhow!("provider stream timed out")),
             }
@@ -278,14 +297,20 @@ impl OpenAiCompatibleProvider {
 pub(crate) async fn stream_openai_sse_body(
     response: reqwest::Response,
     sink: &mut dyn LlmStreamSink,
+    idle_timeout_ms: u64,
 ) -> Result<()> {
     let mut stream = response.bytes_stream();
     let mut utf8 = Utf8ChunkDecoder::default();
     let mut sse = SseDecoder::default();
     let mut has_text = false;
 
-    while let Some(chunk) = stream.next().await {
-        if let Some(text) = utf8.push_bytes(&chunk?)? {
+    loop {
+        // 空闲超时按 chunk 间隔计：本地慢速模型生成长章可能远超单次请求
+        // 的首字节超时，只要还在持续产出内容就不该被总超时掐断。
+        let Some(chunk) = next_stream_chunk(&mut stream, idle_timeout_ms).await? else {
+            break;
+        };
+        if let Some(text) = utf8.push_bytes(&chunk)? {
             for event in sse.push_str(&text) {
                 if event.data == "[DONE]" {
                     continue;
@@ -308,6 +333,19 @@ pub(crate) async fn stream_openai_sse_body(
     }
 
     Ok(())
+}
+
+/// 读取下一个流式 chunk；`idle_timeout_ms` 只约束两次 chunk 之间的等待。
+/// 返回 None 表示流正常结束。
+async fn next_stream_chunk<S, T>(stream: &mut S, idle_timeout_ms: u64) -> Result<Option<T>>
+where
+    S: Stream<Item = reqwest::Result<T>> + Unpin,
+{
+    match timeout(Duration::from_millis(idle_timeout_ms), stream.next()).await {
+        Ok(Some(chunk)) => Ok(Some(chunk?)),
+        Ok(None) => Ok(None),
+        Err(_) => bail!("provider stream idle timeout after {idle_timeout_ms} ms"),
+    }
 }
 
 pub fn retry_delay_ms(attempt: u8) -> u64 {
@@ -334,12 +372,17 @@ pub fn sanitize_provider_error_body(body: &str) -> String {
         .collect()
 }
 
-async fn read_stream_body(response: reqwest::Response) -> Result<String> {
+pub(crate) async fn read_stream_body(
+    response: reqwest::Response,
+    idle_timeout_ms: u64,
+) -> Result<String> {
     let mut stream = response.bytes_stream();
     let mut body = Vec::new();
 
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk?;
+    loop {
+        let Some(chunk) = next_stream_chunk(&mut stream, idle_timeout_ms).await? else {
+            break;
+        };
         body.extend_from_slice(&chunk);
     }
 
