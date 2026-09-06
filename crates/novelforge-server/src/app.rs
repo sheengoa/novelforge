@@ -12,7 +12,10 @@ use std::{
     collections::HashMap,
     net::SocketAddr,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::Instant,
 };
 use tokio::sync::broadcast;
@@ -22,6 +25,9 @@ use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 
 use crate::{routes, ws};
+
+/// 全局停机标志：信号处理与 panic hook 置位，后台循环据此退出。
+pub(crate) static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 const DEFAULT_DATABASE_URL: &str = "sqlite:.novelforge/novelforge.sqlite";
 const DEFAULT_BIND_ADDR: &str = "127.0.0.1:3000";
@@ -196,6 +202,9 @@ pub async fn app_with_config(config: &ServerConfig) -> anyhow::Result<Router> {
             tokio::time::interval(std::time::Duration::from_secs(JOB_WATCHDOG_INTERVAL_SECS));
         loop {
             interval.tick().await;
+            if SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
+                return;
+            }
             if let Err(err) = novelforge_store::job_queue::mark_interrupted_running_jobs(
                 &watchdog_pool,
                 watchdog_threshold,
@@ -214,6 +223,9 @@ pub async fn app_with_config(config: &ServerConfig) -> anyhow::Result<Router> {
             tokio::time::interval(std::time::Duration::from_secs(WAL_CHECKPOINT_INTERVAL_SECS));
         loop {
             interval.tick().await;
+            if SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
+                return;
+            }
             if let Err(err) = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
                 .execute(&wal_pool)
                 .await
@@ -223,12 +235,16 @@ pub async fn app_with_config(config: &ServerConfig) -> anyhow::Result<Router> {
         }
     });
 
-    // Background: job queue worker. 领取 queued/retry_queued 任务并执行，
-    // 进程重启后滞留任务会在此被自动恢复，无需人工干预。
+    // Background: job queue worker. 领取 queued/retry_queued 任务并执行；
+    // 进程重启后滞留的 running 任务由 mark_interrupted_running_jobs 标记并自动重新入队。
     let worker_pool = pool.clone();
     tokio::spawn(async move {
         let idle = std::time::Duration::from_secs(JOB_WORKER_POLL_INTERVAL_SECS);
         loop {
+            if SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
+                tracing::info!("job worker stopped by shutdown");
+                return;
+            }
             match novelforge_engine::job_runner::run_one_pending_job(&worker_pool).await {
                 Ok(true) => continue,
                 Ok(false) => tokio::time::sleep(idle).await,
@@ -1436,7 +1452,7 @@ mod tests {
                     .header("content-type", "application/json")
                     .header("x-novelforge-session", "local-dev-token")
                     .body(Body::from(
-                        r#"{"job_kind":"write_chapter","payload_json":{"source":"test"}}"#,
+                        r#"{"job_kind":"write_series","payload_json":{"source":"test"}}"#,
                     ))
                     .unwrap(),
             )
@@ -1727,7 +1743,11 @@ mod tests {
 
         assert_eq!(response.status(), StatusCode::CREATED);
 
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        // 任务统一由队列 worker 消费：测试直接驱动一次 worker 领取执行。
+        let claimed = novelforge_engine::job_runner::run_one_pending_job(&pool)
+            .await
+            .unwrap();
+        assert!(claimed);
         let chapter = novelforge_store::chapters::load_chapter_by_chapter_id(&pool, chapter_id)
             .await
             .unwrap()

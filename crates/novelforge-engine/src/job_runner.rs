@@ -9,8 +9,12 @@ use sqlx::SqlitePool;
 
 const MAX_REVISION_REPAIR_ATTEMPTS: usize = 3;
 
-/// 队列 worker 消费的任务类型白名单；其余类型仍由请求线程自行 spawn。
+/// 队列 worker 消费的任务类型白名单；队列 API 只接受这些类型。
 pub const WORKER_JOB_KINDS: [&str; 2] = ["revision_repair", "write_series"];
+
+/// write_series 单次执行的总时长上限：超过即按失败处理并进入重试，
+/// 防止长流程任务长期占住唯一的 worker。
+const WRITE_SERIES_JOB_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 pub async fn enqueue_background_job(
     pool: &SqlitePool,
@@ -69,15 +73,35 @@ pub async fn run_write_series_job(
     });
     chapters.sort_by_key(|chapter| chapter.index);
 
-    let total = chapters.len().max(1);
+    // 进度分母只含真正需要生成的章节：跳过已有正文章节时百分比不长期停滞。
+    let pending_total = chapters
+        .iter()
+        .filter(|chapter| {
+            chapter
+                .content
+                .as_deref()
+                .is_none_or(|text| text.trim().is_empty())
+        })
+        .count()
+        .max(1);
+    let started_at = std::time::Instant::now();
     let mut written = 0u32;
-    for (done, chapter) in chapters.iter().enumerate() {
+    let mut generated = 0usize;
+    for chapter in chapters.iter() {
         if chapter
             .content
             .as_deref()
             .is_some_and(|text| !text.trim().is_empty())
         {
             continue;
+        }
+        if started_at.elapsed() >= WRITE_SERIES_JOB_DEADLINE {
+            bail!(
+                "write series job exceeded the {} minutes deadline after {} of {} chapters",
+                WRITE_SERIES_JOB_DEADLINE.as_secs() / 60,
+                generated,
+                pending_total
+            );
         }
 
         let prompt = write_series_prompt(&chapter.title, goal_text(&payload));
@@ -101,8 +125,9 @@ pub async fn run_write_series_job(
             .unwrap_or(0);
         crate::series::persistence::save_chapter_with_event(pool, &updated).await?;
         written += 1;
+        generated += 1;
 
-        let percent = (5.0 + ((done + 1) as f64 / total as f64) * 90.0) as u8;
+        let percent = (5.0 + (generated as f64 / pending_total as f64) * 90.0) as u8;
         job_queue::update_job_progress(
             pool,
             queue_job_id,
@@ -145,7 +170,17 @@ pub async fn run_one_pending_job(pool: &SqlitePool) -> Result<bool> {
         return Ok(false);
     };
 
-    let result = execute_claimed_job(pool, &job).await;
+    // 任务在独立 task 中执行：单个 job panic 只按失败处理，不会终结 worker 循环。
+    let execution_pool = pool.clone();
+    let execution_job = job.clone();
+    let handle =
+        tokio::spawn(async move { execute_claimed_job(&execution_pool, &execution_job).await });
+
+    let result = match handle.await {
+        Ok(result) => result,
+        Err(join_error) => Err(join_failure_error(join_error)),
+    };
+
     if let Err(error) = result {
         tracing::error!(
             error = %error,
@@ -156,6 +191,21 @@ pub async fn run_one_pending_job(pool: &SqlitePool) -> Result<bool> {
     }
 
     Ok(true)
+}
+
+/// 将 JoinError 转为可读错误：panic 时提取 panic 消息，任务被取消时按中止处理。
+fn join_failure_error(join_error: tokio::task::JoinError) -> anyhow::Error {
+    if join_error.is_panic() {
+        let payload = join_error.into_panic();
+        let detail = payload
+            .downcast_ref::<&str>()
+            .map(|message| (*message).to_string())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "unknown panic payload".to_string());
+        anyhow::anyhow!("background job panicked: {detail}")
+    } else {
+        anyhow::anyhow!("background job task was cancelled: {join_error}")
+    }
 }
 
 async fn execute_claimed_job(pool: &SqlitePool, job: &QueueJob) -> Result<()> {
@@ -206,12 +256,20 @@ async fn mark_failed_with_retry(pool: &SqlitePool, queue_job_id: &str, step: &st
 
 fn failure_step(error: &anyhow::Error) -> String {
     let message = error.to_string();
-    let shortened: String = message.chars().take(80).collect();
+    let shortened: String = message.chars().take(200).collect();
     format!("failed: {shortened}")
 }
 
 pub async fn run_revision_repair_job(pool: &SqlitePool, queue_job_id: &str) -> Result<String> {
-    run_revision_repair_job_inner(pool, queue_job_id, None).await
+    // 按数据库配置装配 Provider；未配置或 mock 时走本地兜底，
+    // 保证 worker 消费与原请求线程直接执行的行为一致。
+    let provider = worker_provider(pool).await?;
+    match provider {
+        Some(provider) => {
+            run_revision_repair_job_with_provider(pool, queue_job_id, provider.as_ref()).await
+        }
+        None => run_revision_repair_job_inner(pool, queue_job_id, None).await,
+    }
 }
 
 pub async fn run_revision_repair_job_with_provider(

@@ -247,11 +247,14 @@ pub async fn cancel_job(pool: &SqlitePool, queue_job_id: &str) -> Result<()> {
 }
 
 pub async fn retry_job(pool: &SqlitePool, queue_job_id: &str) -> Result<u64> {
-    let attempt_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM job_attempts WHERE queue_job_id = ?")
-            .bind(queue_job_id)
-            .fetch_one(pool)
-            .await?;
+    // 只统计真实执行失败的尝试；每轮失败会写 failed 与 retry_queued 两行，
+    // 若按总行数计数会把“最多执行 MAX_JOB_RETRIES 次”压缩成两次。
+    let attempt_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM job_attempts WHERE queue_job_id = ? AND status = 'failed'",
+    )
+    .bind(queue_job_id)
+    .fetch_one(pool)
+    .await?;
 
     if attempt_count as u64 >= MAX_JOB_RETRIES {
         bail!("job {queue_job_id} has reached the maximum retry limit ({MAX_JOB_RETRIES})");
@@ -261,6 +264,10 @@ pub async fn retry_job(pool: &SqlitePool, queue_job_id: &str) -> Result<u64> {
     record_attempt(pool, queue_job_id, "retry_queued", None).await
 }
 
+/// 将超时未更新的 running 任务标记为 failed("interrupted") 并自动重新入队。
+///
+/// 自动重排受 MAX_JOB_RETRIES 约束：claim 与执行之间进程崩溃的任务在重启后
+/// 无需人工干预即可恢复；达到重试上限的任务保持 failed 终态。
 pub async fn mark_interrupted_running_jobs(
     pool: &SqlitePool,
     older_than_nanos: i128,
@@ -280,6 +287,13 @@ pub async fn mark_interrupted_running_jobs(
     for queue_job_id in &job_ids {
         update_job_progress(pool, queue_job_id, "failed", "interrupted", 0).await?;
         record_attempt(pool, queue_job_id, "failed", Some("interrupted")).await?;
+        if let Err(error) = retry_job(pool, queue_job_id).await {
+            tracing::info!(
+                error = %error,
+                queue_job_id = %queue_job_id,
+                "interrupted job left in failed state"
+            );
+        }
     }
 
     Ok(job_ids.len() as u64)
@@ -420,9 +434,40 @@ pub async fn claim_next_job(pool: &SqlitePool, job_kinds: &[&str]) -> Result<Opt
         return Ok(None);
     }
 
-    let job = load_job(pool, &queue_job_id).await?;
+    let job = match load_job(pool, &queue_job_id).await {
+        Ok(job) => job,
+        Err(error) => {
+            // 领取已生效但加载失败：尽力回滚到 queued，避免任务滞留 running 无人执行。
+            let rollback = sqlx::query(
+                r#"
+                UPDATE job_queue
+                SET status = 'queued', progress_step = 'claim_rollback', progress_percent = 0, updated_at = ?
+                WHERE queue_job_id = ? AND status = 'running'
+                "#,
+            )
+            .bind(now_nanos())
+            .bind(&queue_job_id)
+            .execute(pool)
+            .await;
+            if let Err(rollback_error) = rollback {
+                tracing::warn!(
+                    error = %rollback_error,
+                    queue_job_id = %queue_job_id,
+                    "failed to roll back claimed job after load error"
+                );
+            }
+            return Err(error);
+        }
+    };
     if let Some(job) = &job {
-        record_job_progress_updated_event(pool, job).await?;
+        // 事件记录失败不能让已领取的任务失联；记录告警后照常执行。
+        if let Err(error) = record_job_progress_updated_event(pool, job).await {
+            tracing::warn!(
+                error = %error,
+                queue_job_id = %queue_job_id,
+                "failed to record claim progress event; continuing with claimed job"
+            );
+        }
     }
 
     Ok(job)
@@ -879,11 +924,44 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn old_running_jobs_are_marked_interrupted() {
+    async fn old_running_jobs_are_marked_interrupted_and_requeued() {
         let pool = crate::db::connect_memory().await.unwrap();
         let job = enqueue_job(&pool, None, "write_chapter", serde_json::json!({}))
             .await
             .unwrap();
+        update_job_progress(&pool, &job.queue_job_id, "running", "drafting", 40)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE job_queue SET updated_at = ? WHERE queue_job_id = ?")
+            .bind("1")
+            .bind(&job.queue_job_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let interrupted = mark_interrupted_running_jobs(&pool, 1_000_000_000)
+            .await
+            .unwrap();
+        let requeued = load_job(&pool, &job.queue_job_id).await.unwrap().unwrap();
+
+        assert_eq!(interrupted, 1);
+        // 中断的任务自动重新入队（受最大重试次数约束），重启后无需人工干预。
+        assert_eq!(requeued.status, "retry_queued");
+        assert_eq!(requeued.progress_step, "retry_queued");
+    }
+
+    #[tokio::test]
+    async fn interrupted_jobs_stop_requeueing_at_retry_limit() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let job = enqueue_job(&pool, None, "write_chapter", serde_json::json!({}))
+            .await
+            .unwrap();
+        // 预填 MAX_JOB_RETRIES 条 failed 记录：本次中断不应再重排。
+        for _ in 0..MAX_JOB_RETRIES {
+            record_attempt(&pool, &job.queue_job_id, "failed", Some("interrupted"))
+                .await
+                .unwrap();
+        }
         update_job_progress(&pool, &job.queue_job_id, "running", "drafting", 40)
             .await
             .unwrap();

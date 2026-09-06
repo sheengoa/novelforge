@@ -2,12 +2,10 @@ mod app;
 mod routes;
 mod ws;
 
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use tokio::signal;
 use tracing_subscriber::EnvFilter;
 
-static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
+use app::SHUTDOWN_REQUESTED;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -36,7 +34,7 @@ async fn main() -> anyhow::Result<()> {
             payload = %payload,
             "server panic — process will exit"
         );
-        SHUTDOWN_REQUESTED.store(true, Ordering::SeqCst);
+        SHUTDOWN_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
     }));
 
     let config = app::ServerConfig::from_env()?;
@@ -84,4 +82,7 @@ async fn shutdown_signal() {
             tracing::info!("SIGTERM received, starting graceful shutdown");
         }
     }
+
+    // 通知后台循环（worker/watchdog/WAL checkpoint）停止领取新任务。
+    SHUTDOWN_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
 }

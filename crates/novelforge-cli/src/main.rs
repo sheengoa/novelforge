@@ -101,6 +101,9 @@ async fn run_restore(database_url: &str, backup_path: &str) -> anyhow::Result<St
 /// 恢复前确认目标数据库当前没有活跃写入方：
 /// 无法取得写锁时拒绝执行，防止覆盖正在被服务使用的数据库。
 ///
+/// 空闲运行中的 server 在 WAL 模式下不持有写锁，写锁探测探不到它，
+/// 因此补充默认服务端口的连通性预检：有监听即视为服务可能在运行。
+///
 /// 残留的 WAL/SHM 边车文件（如上次进程崩溃遗留）只输出警告——
 /// 它们会在覆盖完成后被强制删除，避免旧日志被应用到恢复出的数据库。
 async fn ensure_target_database_is_idle(target_path: &Path) -> anyhow::Result<()> {
@@ -119,6 +122,17 @@ async fn ensure_target_database_is_idle(target_path: &Path) -> anyhow::Result<()
                  The stale sidecar will be removed after the restore."
             );
         }
+    }
+
+    let port = std::env::var("NOVELFORGE_BIND_ADDR")
+        .ok()
+        .and_then(|bind_addr| bind_addr.rsplit(':').next()?.parse::<u16>().ok())
+        .unwrap_or(3000);
+    if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+        anyhow::bail!(
+            "port {port} is accepting connections; a NovelForge server (or another service) \
+             may be running. stop it before restoring"
+        );
     }
 
     let options = sqlx::sqlite::SqliteConnectOptions::from_str(&format!(
@@ -219,7 +233,7 @@ async fn validate_backup_database(database_path: &Path) -> anyhow::Result<()> {
     let validation_result = async {
         std::fs::copy(database_path, &validation_path)?;
         let validation_database_url = format!("sqlite:{}", validation_path.display());
-        let pool = novelforge_store::db::connect(&validation_database_url).await?;
+        let pool = novelforge_store::db::connect_for_validation(&validation_database_url).await?;
         pool.close().await;
         validate_database_integrity(&validation_path).await?;
         anyhow::Ok(())

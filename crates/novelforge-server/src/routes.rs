@@ -6855,6 +6855,10 @@ pub async fn create_queue_job(
     if let Err(error) = request.validate() {
         return validation_error(error);
     }
+    // 队列只接受 worker 能消费的任务类型，否则任务会永久滞留 queued。
+    if !novelforge_engine::job_runner::WORKER_JOB_KINDS.contains(&request.job_kind.as_str()) {
+        return validation_error(ValidationError::BadRequest("unsupported_job_kind"));
+    }
 
     match novelforge_engine::job_runner::enqueue_background_job(
         &state.pool,
@@ -7370,16 +7374,8 @@ pub async fn create_revision_repair_job(
         .await
     {
         Ok(job) => {
-            let repair_pool = state.pool.clone();
-            let repair_queue_job_id = job.queue_job_id.clone();
-            tokio::spawn(async move {
-                if let Err(error) =
-                    run_configured_revision_repair_job(&repair_pool, &repair_queue_job_id).await
-                {
-                    tracing::error!(error = %error, queue_job_id = %repair_queue_job_id, "revision repair job failed");
-                }
-            });
-
+            // 任务由队列 worker 统一消费；这里不再 spawn 直接执行，
+            // 避免与 worker 形成同一任务的双执行方竞态。
             let now = now_rfc3339();
             let intervention_row = novelforge_store::interventions::InterventionRow {
                 id: Uuid::now_v7(),
@@ -7428,33 +7424,6 @@ pub async fn create_revision_repair_job(
             tracing::error!(error = %error, "failed to enqueue revision repair job");
             internal_error("job_enqueue_failed")
         }
-    }
-}
-
-async fn run_configured_revision_repair_job(
-    pool: &SqlitePool,
-    queue_job_id: &str,
-) -> anyhow::Result<String> {
-    let settings = novelforge_store::settings::load_provider_settings(pool)
-        .await?
-        .unwrap_or_else(default_provider_settings);
-
-    match settings.provider_kind.as_str() {
-        "mock" => novelforge_engine::job_runner::run_revision_repair_job(pool, queue_job_id).await,
-        "openai_compatible"
-        | "anthropic_messages"
-        | "gemini_generate_content"
-        | "ollama_chat"
-        | "azure_openai_chat_completions" => {
-            let provider = build_provider_from_settings(settings)?;
-            novelforge_engine::job_runner::run_revision_repair_job_with_provider(
-                pool,
-                queue_job_id,
-                provider.as_ref(),
-            )
-            .await
-        }
-        other => anyhow::bail!("unsupported provider kind: {other}"),
     }
 }
 

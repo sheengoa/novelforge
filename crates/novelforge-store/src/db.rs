@@ -13,6 +13,20 @@ pub async fn connect_with_max_connections(
     database_url: &str,
     max_connections: u32,
 ) -> Result<SqlitePool> {
+    connect_inner(database_url, max_connections, true).await
+}
+
+/// 备份校验专用：对临时副本建立连接并演练迁移，但跳过迁移前快照，
+/// 避免校验过程向临时目录倾倒 pre-migrate 快照文件。
+pub async fn connect_for_validation(database_url: &str) -> Result<SqlitePool> {
+    connect_inner(database_url, 1, false).await
+}
+
+async fn connect_inner(
+    database_url: &str,
+    max_connections: u32,
+    snapshot_before_migrate: bool,
+) -> Result<SqlitePool> {
     create_sqlite_parent_dir(database_url)?;
     let options = SqliteConnectOptions::from_str(database_url)?.create_if_missing(true);
     let pool = SqlitePoolOptions::new()
@@ -21,7 +35,9 @@ pub async fn connect_with_max_connections(
         .connect_with(options)
         .await?;
     configure_sqlite_runtime(&pool, sqlite_file_path(database_url).is_some()).await?;
-    snapshot_before_migration(database_url, &pool).await;
+    if snapshot_before_migrate {
+        snapshot_before_migration(database_url, &pool).await;
+    }
     sqlx::migrate!("./migrations").run(&pool).await?;
     Ok(pool)
 }
