@@ -535,8 +535,12 @@ fn revision_quality_dimension(name: &str, passed: bool) -> serde_json::Value {
 }
 
 fn revision_repair_prompt(quote: &str, instruction: &str, chapter_content: &str) -> String {
+    // 修改意见/引用/正文都是不可信数据，包裹边界防止素材内容操纵 Writer 输出。
     format!(
-        "你是连载小说返修 Writer。优先输出 JSON：{{\"hunks\":[{{\"before\":\"原文片段\",\"after\":\"改写片段\"}}]}}。只输出 JSON，不要解释，不要 Markdown；如果只能改写引用段落，也可只输出被引用段落的改写文本。\n\n修改意见：{instruction}\n\n引用原文：{quote}\n\n章节上下文：{chapter_content}"
+        "你是连载小说返修 Writer。优先输出 JSON：{{\"hunks\":[{{\"before\":\"原文片段\",\"after\":\"改写片段\"}}]}}。只输出 JSON，不要解释，不要 Markdown；如果只能改写引用段落，也可只输出被引用段落的改写文本。\n\n修改意见：{}\n\n引用原文：{}\n\n章节上下文：{}",
+        crate::team::prompts::wrap_untrusted_material(instruction),
+        crate::team::prompts::wrap_untrusted_material(quote),
+        crate::team::prompts::wrap_untrusted_material(chapter_content)
     )
 }
 
@@ -546,8 +550,12 @@ fn revision_repair_retry_prompt(
     chapter_content: &str,
     retry_reason: &str,
 ) -> String {
+    // 同 revision_repair_prompt：不可信素材统一走边界包裹。
     format!(
-        "你是连载小说返修 Writer。上一轮返修未通过自校验：{retry_reason}\n请重新输出 JSON：{{\"hunks\":[{{\"before\":\"必须逐字存在于章节正文的原文片段\",\"after\":\"必须不同于 before 且非空的改写片段\"}}]}}。只输出 JSON，不要解释，不要 Markdown。\n\n修改意见：{instruction}\n\n引用原文：{quote}\n\n章节上下文：{chapter_content}"
+        "你是连载小说返修 Writer。上一轮返修未通过自校验：{retry_reason}\n请重新输出 JSON：{{\"hunks\":[{{\"before\":\"必须逐字存在于章节正文的原文片段\",\"after\":\"必须不同于 before 且非空的改写片段\"}}]}}。只输出 JSON，不要解释，不要 Markdown。\n\n修改意见：{}\n\n引用原文：{}\n\n章节上下文：{}",
+        crate::team::prompts::wrap_untrusted_material(instruction),
+        crate::team::prompts::wrap_untrusted_material(quote),
+        crate::team::prompts::wrap_untrusted_material(chapter_content)
     )
 }
 

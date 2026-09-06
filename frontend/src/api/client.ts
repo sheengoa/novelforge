@@ -851,14 +851,45 @@ export type CurrentReadModel = {
   } | null;
 };
 
-export function getSessionToken(): string {
+// SEC-05：会话令牌只保存在模块级内存中，不再持久化到 localStorage。
+// /api/runtime-config.js 注入的令牌优先；历史版本遗留在 localStorage 的旧令牌
+// 在首次读取时迁移进内存并移除该键，持久化存储中不再保留任何会话令牌。
+const LEGACY_TOKEN_STORAGE_KEY = "novelforge.sessionToken";
+let memorySessionToken: string | null = null;
+let runtimeTokenConsumed = false;
+
+function readRuntimeToken(): string | null {
+  if (runtimeTokenConsumed) return null;
+  runtimeTokenConsumed = true;
   const runtimeToken = (
     globalThis as { __NOVELFORGE_RUNTIME_CONFIG__?: { sessionToken?: string } }
   ).__NOVELFORGE_RUNTIME_CONFIG__?.sessionToken;
-  if (runtimeToken) return runtimeToken;
+  return runtimeToken ?? null;
+}
 
-  const stored = window.localStorage.getItem("novelforge.sessionToken");
-  if (stored) return stored;
+function resolveSessionToken(): string | null {
+  if (memorySessionToken) return memorySessionToken;
+
+  const runtimeToken = readRuntimeToken();
+  if (runtimeToken) memorySessionToken = runtimeToken;
+
+  // 读取兼容：清除旧版本持久化的令牌；无运行时令牌时迁移进内存，之后不再回写。
+  try {
+    const legacyToken = window.localStorage.getItem(LEGACY_TOKEN_STORAGE_KEY);
+    if (legacyToken) {
+      window.localStorage.removeItem(LEGACY_TOKEN_STORAGE_KEY);
+      if (!memorySessionToken) memorySessionToken = legacyToken;
+    }
+  } catch {
+    // localStorage 不可用（隐私模式等）时忽略。
+  }
+
+  return memorySessionToken;
+}
+
+export function getSessionToken(): string {
+  const resolved = resolveSessionToken();
+  if (resolved) return resolved;
 
   // 生产环境由 /api/runtime-config.js 注入令牌，不再兜底硬编码令牌（BIZ-12）；
   // 本地 vite dev 经代理同样能拿到注入令牌，这里仅为 runtime-config.js 加载失败时
@@ -868,6 +899,12 @@ export function getSessionToken(): string {
   }
 
   return "";
+}
+
+/** 仅测试使用：清空内存令牌与 runtime 配置解析状态，恢复到未初始化形态。 */
+export function resetSessionTokenForTests(): void {
+  memorySessionToken = null;
+  runtimeTokenConsumed = false;
 }
 
 function apiHeaders(hasJsonBody = false): HeadersInit {

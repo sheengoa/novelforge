@@ -4,19 +4,35 @@ import {
   getCreationReadinessMessages,
   getSessionToken,
   mapLegacyChapter,
+  resetSessionTokenForTests,
 } from "./client";
 
 describe("runtime session configuration", () => {
   it("prefers the server-injected token over stale browser storage", () => {
+    resetSessionTokenForTests();
     window.localStorage.setItem("novelforge.sessionToken", "stale-token");
     (globalThis as { __NOVELFORGE_RUNTIME_CONFIG__?: { sessionToken?: string } })
       .__NOVELFORGE_RUNTIME_CONFIG__ = { sessionToken: "runtime-token" };
 
     expect(getSessionToken()).toBe("runtime-token");
+    // SEC-05：localStorage 中遗留的旧令牌应被清除，持久化存储不保留令牌。
+    expect(window.localStorage.getItem("novelforge.sessionToken")).toBeNull();
 
     window.localStorage.clear();
     delete (globalThis as { __NOVELFORGE_RUNTIME_CONFIG__?: unknown })
       .__NOVELFORGE_RUNTIME_CONFIG__;
+    resetSessionTokenForTests();
+  });
+
+  it("migrates a leftover localStorage token into memory and clears the key", () => {
+    resetSessionTokenForTests();
+    window.localStorage.setItem("novelforge.sessionToken", "legacy-token");
+
+    expect(getSessionToken()).toBe("legacy-token");
+    expect(window.localStorage.getItem("novelforge.sessionToken")).toBeNull();
+
+    window.localStorage.clear();
+    resetSessionTokenForTests();
   });
 });
 
