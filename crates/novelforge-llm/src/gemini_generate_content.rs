@@ -8,11 +8,12 @@ use tokio::time::{timeout, Duration};
 use crate::openai_compatible::read_stream_body;
 use crate::{
     config::{validate_provider_config, ProviderConfig},
-    openai_compatible::{repair_structured_json, retry_delay_ms, sanitize_provider_error_body},
+    openai_compatible::{repair_structured_json, sanitize_provider_error_body},
     provider::{
         LlmProvider, LlmRequest, LlmResponse, LlmStreamAccumulator, LlmStreamEvent, LlmStreamSink,
         LlmUsage,
     },
+    retry::{execute_with_retry, AttemptOutcome},
     stream_utils::{bail_if_error_value, parse_sse_events, SseDecoder, Utf8ChunkDecoder},
 };
 
@@ -122,9 +123,8 @@ impl GeminiGenerateContentProvider {
     async fn stream_events(&self, request: LlmRequest) -> Result<(u8, Vec<LlmStreamEvent>)> {
         let prepared = self.prepare_stream_request(&request)?;
         let api_key = self.api_key()?;
-        let mut last_error = None;
 
-        for attempt in 0..=prepared.max_retries {
+        execute_with_retry!(prepared.max_retries, |_attempt| {
             let mut builder = self.client.post(&prepared.url).json(&prepared.body);
             if let Some(api_key) = api_key.as_deref() {
                 builder = builder.header("x-goog-api-key", api_key);
@@ -140,36 +140,31 @@ impl GeminiGenerateContentProvider {
 
             match result {
                 Ok(Ok((status, body))) if status.is_success() => match parse_gemini_stream(&body) {
-                    Ok(events) => return Ok((attempt, events)),
-                    Err(error) => last_error = Some(error),
+                    Ok(events) => AttemptOutcome::Success(events),
+                    Err(error) => AttemptOutcome::Retry(error),
                 },
                 Ok(Ok((status, body))) => {
-                    last_error = Some(anyhow::anyhow!(
+                    let error = anyhow::anyhow!(
                         "provider HTTP {status}: {}",
                         sanitize_provider_error_body(&body)
-                    ));
+                    );
                     if status.is_client_error() {
-                        break;
+                        AttemptOutcome::Abort(error)
+                    } else {
+                        AttemptOutcome::Retry(error)
                     }
                 }
-                Ok(Err(error)) => last_error = Some(error),
-                Err(_) => last_error = Some(anyhow::anyhow!("provider stream timed out")),
+                Ok(Err(error)) => AttemptOutcome::Retry(error),
+                Err(_) => AttemptOutcome::Retry(anyhow::anyhow!("provider stream timed out")),
             }
-
-            if attempt < prepared.max_retries {
-                tokio::time::sleep(Duration::from_millis(retry_delay_ms(attempt))).await;
-            }
-        }
-
-        Err(last_error.unwrap_or_else(|| anyhow::anyhow!("provider request failed")))
+        })
     }
 
     async fn stream_into(&self, request: LlmRequest, sink: &mut dyn LlmStreamSink) -> Result<u8> {
         let prepared = self.prepare_stream_request(&request)?;
         let api_key = self.api_key()?;
-        let mut last_error = None;
 
-        for attempt in 0..=prepared.max_retries {
+        execute_with_retry!(prepared.max_retries, |_attempt| {
             let mut builder = self.client.post(&prepared.url).json(&prepared.body);
             if let Some(api_key) = api_key.as_deref() {
                 builder = builder.header("x-goog-api-key", api_key);
@@ -190,17 +185,12 @@ impl GeminiGenerateContentProvider {
             .await;
 
             match result {
-                Ok(Ok(())) => return Ok(attempt),
-                Ok(Err(error)) => last_error = Some(error),
-                Err(_) => last_error = Some(anyhow::anyhow!("provider stream timed out")),
+                Ok(Ok(())) => AttemptOutcome::Success(()),
+                Ok(Err(error)) => AttemptOutcome::Retry(error),
+                Err(_) => AttemptOutcome::Retry(anyhow::anyhow!("provider stream timed out")),
             }
-
-            if attempt < prepared.max_retries {
-                tokio::time::sleep(Duration::from_millis(retry_delay_ms(attempt))).await;
-            }
-        }
-
-        Err(last_error.unwrap_or_else(|| anyhow::anyhow!("provider request failed")))
+        })
+        .map(|(attempt, ())| attempt)
     }
 }
 

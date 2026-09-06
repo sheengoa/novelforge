@@ -12,13 +12,15 @@ use crate::{
         LlmCallStatus, LlmProvider, LlmRequest, LlmResponse, LlmStreamAccumulator, LlmStreamEvent,
         LlmStreamSink, LlmUsage,
     },
+    retry::{execute_with_retry, AttemptOutcome},
     stream_utils::{parse_sse_events_lossy_line_endings, SseDecoder, Utf8ChunkDecoder},
 };
 
+// retry_delay_ms 原先定义在本模块，re-export 保持公开路径不变。
+pub use crate::retry::retry_delay_ms;
+
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 const PROVIDER_ERROR_BODY_MAX_CHARS: usize = 500;
-const RETRY_BASE_DELAY_MS: u64 = 250;
-const RETRY_MAX_DELAY_MS: u64 = 2_000;
 
 /// 流式请求发送阶段的产物：HTTP 错误单独携带状态码与响应体供重试判定。
 enum SendOutcome {
@@ -179,9 +181,8 @@ impl OpenAiCompatibleProvider {
     pub async fn stream_events(&self, request: LlmRequest) -> Result<(u8, Vec<LlmStreamEvent>)> {
         let prepared = self.prepare_stream_request(&request)?;
         let api_key = self.api_key()?;
-        let mut last_error = None;
 
-        for attempt in 0..=prepared.max_retries {
+        execute_with_retry!(prepared.max_retries, |attempt| {
             let mut builder = self.client.post(&prepared.url).json(&prepared.body);
             if let Some(api_key) = api_key.as_deref() {
                 builder = builder.bearer_auth(api_key);
@@ -203,56 +204,39 @@ impl OpenAiCompatibleProvider {
                 Ok(Ok(SendOutcome::Response(response))) => {
                     match read_stream_body(response, prepared.timeout_ms).await {
                         Ok(body) => match parse_chat_completion_stream_events(&body) {
-                            Ok(events) => {
-                                let mut accumulator = LlmStreamAccumulator::new(0, attempt);
-                                for event in events.clone() {
-                                    accumulator.push(event);
-                                }
-                                if let Err(error) = accumulator.finish() {
-                                    last_error = Some(error);
-                                } else {
-                                    return Ok((attempt, events));
-                                }
-                            }
-                            Err(error) => last_error = Some(error),
+                            Ok(events) => match ensure_stream_has_text(&events) {
+                                Ok(()) => AttemptOutcome::Success(events),
+                                Err(error) => AttemptOutcome::Retry(error),
+                            },
+                            Err(error) => AttemptOutcome::Retry(error),
                         },
-                        Err(error) => last_error = Some(error),
+                        Err(error) => AttemptOutcome::Retry(error),
                     }
                 }
                 Ok(Ok(SendOutcome::HttpError(status, body))) => {
-                    let is_client_error = status.is_client_error();
-                    last_error = Some(anyhow!(
+                    let error = anyhow!(
                         "provider HTTP {status}: {}",
                         sanitize_provider_error_body(&body)
-                    ));
+                    );
                     // Do not retry client errors (4xx) — they indicate a
                     // permanent problem (bad auth, bad request, etc.)
-                    if is_client_error {
-                        break;
+                    if status.is_client_error() {
+                        AttemptOutcome::Abort(error)
+                    } else {
+                        AttemptOutcome::Retry(error)
                     }
                 }
-                Ok(Err(error)) => {
-                    last_error = Some(error);
-                }
-                Err(_) => {
-                    last_error = Some(anyhow!("provider stream timed out"));
-                }
+                Ok(Err(error)) => AttemptOutcome::Retry(error),
+                Err(_) => AttemptOutcome::Retry(anyhow!("provider stream timed out")),
             }
-
-            if attempt < prepared.max_retries {
-                tokio::time::sleep(Duration::from_millis(retry_delay_ms(attempt))).await;
-            }
-        }
-
-        Err(last_error.unwrap_or_else(|| anyhow!("provider request failed")))
+        })
     }
 
     async fn stream_into(&self, request: LlmRequest, sink: &mut dyn LlmStreamSink) -> Result<u8> {
         let prepared = self.prepare_stream_request(&request)?;
         let api_key = self.api_key()?;
-        let mut last_error = None;
 
-        for attempt in 0..=prepared.max_retries {
+        execute_with_retry!(prepared.max_retries, |_attempt| {
             let mut builder = self.client.post(&prepared.url).json(&prepared.body);
             if let Some(api_key) = api_key.as_deref() {
                 builder = builder.bearer_auth(api_key);
@@ -277,20 +261,29 @@ impl OpenAiCompatibleProvider {
             match send_result {
                 Ok(Ok(response)) => {
                     match stream_openai_sse_body(response, sink, prepared.timeout_ms).await {
-                        Ok(()) => return Ok(attempt),
-                        Err(error) => last_error = Some(error),
+                        Ok(()) => AttemptOutcome::Success(()),
+                        Err(error) => AttemptOutcome::Retry(error),
                     }
                 }
-                Ok(Err(error)) => last_error = Some(error),
-                Err(_) => last_error = Some(anyhow!("provider stream timed out")),
+                Ok(Err(error)) => AttemptOutcome::Retry(error),
+                Err(_) => AttemptOutcome::Retry(anyhow!("provider stream timed out")),
             }
+        })
+        .map(|(attempt, ())| attempt)
+    }
+}
 
-            if attempt < prepared.max_retries {
-                tokio::time::sleep(Duration::from_millis(retry_delay_ms(attempt))).await;
-            }
-        }
-
-        Err(last_error.unwrap_or_else(|| anyhow!("provider request failed")))
+/// 校验解析出的事件流包含可见文本。原实现先把全部事件 clone 进
+/// `LlmStreamAccumulator` 再 `finish()` 校验；`finish()` 仅在拼接文本
+/// 为空时报错，等价于"不存在非空的 TextDelta 事件"，据此消除 clone。
+fn ensure_stream_has_text(events: &[LlmStreamEvent]) -> Result<()> {
+    if events
+        .iter()
+        .any(|event| matches!(event, LlmStreamEvent::TextDelta(text) if !text.is_empty()))
+    {
+        Ok(())
+    } else {
+        bail!("provider stream did not include streamed content")
     }
 }
 
@@ -346,22 +339,6 @@ where
         Ok(None) => Ok(None),
         Err(_) => bail!("provider stream idle timeout after {idle_timeout_ms} ms"),
     }
-}
-
-pub fn retry_delay_ms(attempt: u8) -> u64 {
-    let multiplier = 1_u64.checked_shl(attempt as u32).unwrap_or(u64::MAX);
-    let base = RETRY_BASE_DELAY_MS
-        .saturating_mul(multiplier)
-        .min(RETRY_MAX_DELAY_MS);
-    // Add jitter: ±25% of base delay to avoid thundering herd
-    let jitter = (base as f64 * 0.25) as u64;
-    let min = base.saturating_sub(jitter).max(50);
-    let max = base.saturating_add(jitter);
-    // Use attempt and base as a deterministic-but-varied seed
-    let mixed = base
-        .wrapping_add(attempt as u64)
-        .wrapping_mul(6364136223846793005);
-    min + (mixed % (max - min + 1))
 }
 
 pub fn sanitize_provider_error_body(body: &str) -> String {
@@ -961,36 +938,6 @@ data: [DONE]
         assert_eq!(response.latency_ms, 123);
         assert_eq!(response.retry_count, 1);
         assert_eq!(response.status.as_str(), "ok");
-    }
-
-    #[test]
-    fn retry_delays_increase_and_are_bounded() {
-        // Delays include ±25% jitter, so we check approximate ranges
-        let d0 = retry_delay_ms(0);
-        assert!(
-            (180..=320).contains(&d0),
-            "attempt 0: {d0} not in [180, 320]"
-        );
-        let d1 = retry_delay_ms(1);
-        assert!(
-            (370..=630).contains(&d1),
-            "attempt 1: {d1} not in [370, 630]"
-        );
-        let d2 = retry_delay_ms(2);
-        assert!(
-            (750..=1_250).contains(&d2),
-            "attempt 2: {d2} not in [750, 1250]"
-        );
-        let d3 = retry_delay_ms(3);
-        assert!(
-            (1_500..=2_500).contains(&d3),
-            "attempt 3: {d3} not in [1500, 2500]"
-        );
-        let d8 = retry_delay_ms(8);
-        assert!(
-            (1_500..=2_500).contains(&d8),
-            "attempt 8: {d8} not in [1500, 2500]"
-        );
     }
 
     #[test]

@@ -7,6 +7,7 @@ pub mod mock;
 pub mod ollama_chat;
 pub mod openai_compatible;
 pub mod provider;
+pub mod retry;
 pub mod stream_utils;
 
 #[cfg(test)]
