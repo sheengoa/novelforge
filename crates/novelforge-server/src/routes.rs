@@ -2754,8 +2754,10 @@ pub async fn legacy_write_series(
         return bad_request("invalid_write_series_request");
     }
     let novel_id = NovelId(uuid);
+    // 幂等键来自迁移 0017 的生成列，由 idx_job_queue_novel_kind_idempotency_key
+    // 等值命中，替代原先 json_extract 的无索引过滤。
     let existing_job = sqlx::query_as::<_, (String, String, String)>(
-        "SELECT queue_job_id, status, payload_json FROM job_queue WHERE novel_id = ? AND job_kind = 'write_series' AND json_extract(payload_json, '$.idempotency_key') = ? ORDER BY created_at DESC LIMIT 1",
+        "SELECT queue_job_id, status, payload_json FROM job_queue WHERE novel_id = ? AND job_kind = 'write_series' AND idempotency_key = ? ORDER BY created_at DESC LIMIT 1",
     )
     .bind(novel_id.0.to_string())
     .bind(&request.idempotency_key)
@@ -7046,7 +7048,11 @@ struct PreviewEventSink {
     sequence: u64,
     full_text: String,
     provider_failed: bool,
+    pending_delta: String,
 }
+
+/// 流式 delta 聚合落盘阈值：避免每 token 一次 SQLite 写独占连接池。
+const PREVIEW_DELTA_FLUSH_BYTES: usize = 4096;
 
 impl PreviewEventSink {
     fn new(pool: SqlitePool, job_id: JobId, novel_id: NovelId, operation: String) -> Self {
@@ -7058,7 +7064,34 @@ impl PreviewEventSink {
             sequence: 0,
             full_text: String::new(),
             provider_failed: false,
+            pending_delta: String::new(),
         }
+    }
+
+    async fn flush_pending_delta(&mut self) -> anyhow::Result<()> {
+        if self.pending_delta.is_empty() {
+            return Ok(());
+        }
+        let job_key = self.job_id.0;
+        let delta = std::mem::take(&mut self.pending_delta);
+        self.sequence += 1;
+        novelforge_store::jobs::record_workflow_event_if_absent(
+            &self.pool,
+            &format!(
+                "{job_key}:preview-delta-{sequence:08}",
+                sequence = self.sequence
+            ),
+            self.novel_id,
+            self.job_id,
+            WorkflowEventType::ProviderTextDelta,
+            &serde_json::json!({
+                "job_id": self.job_id,
+                "operation": self.operation,
+                "sequence": self.sequence,
+                "delta": delta,
+            }),
+        )
+        .await
     }
 }
 
@@ -7071,27 +7104,14 @@ impl LlmStreamSink for PreviewEventSink {
             let job_key = self.job_id.0;
             match event {
                 LlmStreamEvent::TextDelta(delta) => {
-                    self.sequence += 1;
                     self.full_text.push_str(&delta);
-                    novelforge_store::jobs::record_workflow_event_if_absent(
-                        &self.pool,
-                        &format!(
-                            "{job_key}:preview-delta-{sequence:08}",
-                            sequence = self.sequence
-                        ),
-                        self.novel_id,
-                        self.job_id,
-                        WorkflowEventType::ProviderTextDelta,
-                        &serde_json::json!({
-                            "job_id": self.job_id,
-                            "operation": self.operation,
-                            "sequence": self.sequence,
-                            "delta": delta,
-                        }),
-                    )
-                    .await?;
+                    self.pending_delta.push_str(&delta);
+                    if self.pending_delta.len() >= PREVIEW_DELTA_FLUSH_BYTES {
+                        self.flush_pending_delta().await?;
+                    }
                 }
                 LlmStreamEvent::Finished { finish_reason } => {
+                    self.flush_pending_delta().await?;
                     novelforge_store::jobs::record_workflow_event_if_absent(
                         &self.pool,
                         &format!("{job_key}:preview-completed"),
@@ -9598,11 +9618,19 @@ async fn load_workbench_snapshot(
         outline
     } else if let Some(outline) = active_outline {
         let arcs = novelforge_store::master_outline::list_arcs(pool, outline.id).await?;
+        let arc_ids = arcs.iter().map(|arc| arc.id).collect::<Vec<_>>();
+        // 一条 IN 查询取回全部节拍后在内存按 arc 分组，替代循环内逐 arc 查询。
+        let mut beats_by_arc =
+            HashMap::<uuid::Uuid, Vec<novelforge_store::master_outline::MasterBeatRow>>::new();
+        for beat in novelforge_store::master_outline::list_beats_for_arcs(pool, &arc_ids).await? {
+            beats_by_arc.entry(beat.arc_id).or_default().push(beat);
+        }
         let mut arc_values = Vec::with_capacity(arcs.len());
         for arc in arcs {
-            let beats = novelforge_store::master_outline::list_master_beats(pool, arc.id).await?;
-            let beat_values = beats
+            let beat_values = beats_by_arc
+                .get(&arc.id)
                 .into_iter()
+                .flatten()
                 .map(|beat| {
                     serde_json::json!({
                         "id": beat.id,

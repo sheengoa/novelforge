@@ -272,15 +272,19 @@ pub async fn mark_interrupted_running_jobs(
     pool: &SqlitePool,
     older_than_nanos: i128,
 ) -> Result<u64> {
-    let cutoff = OffsetDateTime::now_utc().unix_timestamp_nanos() - older_than_nanos;
+    // updated_at 一律由 now_nanos() 写入：真实墙钟值 ≥ 10^18 纳秒（2001 年后）
+    // 恒为 19 位，与定长零填充形态字典序一致，因此 `updated_at < ?` 的字符串
+    // 比较与数值比较等价，无需再 CAST 阻断 idx_job_queue_status_updated 的
+    // 范围过滤。cutoff 同样按 19 位定长绑定。
+    let cutoff = format_nanos(OffsetDateTime::now_utc().unix_timestamp_nanos() - older_than_nanos);
     let job_ids = sqlx::query_scalar::<_, String>(
         r#"
         SELECT queue_job_id
         FROM job_queue
-        WHERE status = 'running' AND CAST(updated_at AS INTEGER) < ?
+        WHERE status = 'running' AND updated_at < ?
         "#,
     )
-    .bind(cutoff.to_string())
+    .bind(cutoff)
     .fetch_all(pool)
     .await?;
 
@@ -535,7 +539,15 @@ pub async fn record_attempt(
 }
 
 fn now_nanos() -> String {
-    OffsetDateTime::now_utc().unix_timestamp_nanos().to_string()
+    format_nanos(OffsetDateTime::now_utc().unix_timestamp_nanos())
+}
+
+/// 19 位零填充纳秒时间戳：定长保证字典序 == 数值序（PERF-05）。
+/// 宽度 19 覆盖 10^18（2001-09）到 10^19（2286 年）之间的全部真实墙钟值，
+/// 历史写入的未填充值同样是 19 位（应用运行期 ≥ 10^18），形态完全兼容；
+/// 早于 10^18 的值只能来自测试或手工数据。
+fn format_nanos(nanos: i128) -> String {
+    format!("{nanos:019}")
 }
 
 async fn record_job_queued_event(pool: &SqlitePool, job: &QueueJob) -> Result<()> {
@@ -932,8 +944,9 @@ mod tests {
         update_job_progress(&pool, &job.queue_job_id, "running", "drafting", 40)
             .await
             .unwrap();
+        // 去 CAST 后按定长字典序比较：绑定与 now_nanos 同形态的零填充值。
         sqlx::query("UPDATE job_queue SET updated_at = ? WHERE queue_job_id = ?")
-            .bind("1")
+            .bind(format_nanos(1))
             .bind(&job.queue_job_id)
             .execute(&pool)
             .await
@@ -966,7 +979,7 @@ mod tests {
             .await
             .unwrap();
         sqlx::query("UPDATE job_queue SET updated_at = ? WHERE queue_job_id = ?")
-            .bind("1")
+            .bind(format_nanos(1))
             .bind(&job.queue_job_id)
             .execute(&pool)
             .await
@@ -1060,5 +1073,114 @@ mod tests {
             serde_json::json!("running")
         );
         assert_eq!(job.job_kind, "write_series");
+    }
+
+    #[test]
+    fn nanos_strings_are_fixed_width_and_monotonic() {
+        // 跨 10^18 边界（2001-09-09 前后）：未填充时 18 位的 "9…" 在字典序上
+        // 反而大于 19 位的 "1…"；零填充后两者同为 19 位，字典序恢复数值序。
+        let below = format_nanos(999_999_999_999_999_999);
+        let at = format_nanos(1_000_000_000_000_000_000);
+        assert_eq!(below, "0999999999999999999");
+        assert_eq!(at, "1000000000000000000");
+        assert_eq!(below.len(), 19);
+        assert_eq!(at.len(), 19);
+        assert!(below < at);
+
+        // 升序样本（含 10^18 两侧与真实历史值），字典序必须与数值序逐对一致。
+        let samples = [
+            1i128,
+            99_999_999_999_999_999,
+            999_999_999_999_999_999,
+            1_000_000_000_000_000_000,
+            1_700_000_000_000_000_000,
+            OffsetDateTime::now_utc().unix_timestamp_nanos(),
+        ];
+        for pair in samples.windows(2) {
+            assert!(pair[0] < pair[1], "samples must be ascending");
+            assert_eq!(format_nanos(pair[0]).len(), 19);
+            assert_eq!(format_nanos(pair[1]).len(), 19);
+            assert_eq!(
+                format_nanos(pair[0]) < format_nanos(pair[1]),
+                pair[0] < pair[1]
+            );
+        }
+
+        // 宽度上界：10^19 纳秒 ≈ 2286 年，之前所有真实值都恰好 19 位。
+        assert_eq!(format_nanos(9_999_999_999_999_999_999).len(), 19);
+    }
+
+    #[tokio::test]
+    async fn interrupted_marker_compares_legacy_and_padded_timestamps_lexicographically() {
+        let pool = crate::db::connect_memory().await.unwrap();
+
+        // 历史形态：应用运行期（≥2023）写入的未填充纳秒值本就是 19 位，
+        // 与零填充 cutoff 字典序一致，必须继续命中。
+        let legacy = enqueue_job(&pool, None, "write_chapter", serde_json::json!({}))
+            .await
+            .unwrap();
+        update_job_progress(&pool, &legacy.queue_job_id, "running", "drafting", 40)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE job_queue SET updated_at = ? WHERE queue_job_id = ?")
+            .bind("1700000000000000000")
+            .bind(&legacy.queue_job_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // 新写入：updated_at 恒为 19 位零填充，晚于 cutoff，不应命中。
+        let fresh = enqueue_job(&pool, None, "write_chapter", serde_json::json!({}))
+            .await
+            .unwrap();
+        update_job_progress(&pool, &fresh.queue_job_id, "running", "drafting", 40)
+            .await
+            .unwrap();
+
+        // 变长短值（如 "1"）只能来自测试或手工数据：生产写入恒 19 位。
+        // 字典序下 "1" 是 '1' 开头的 19 位 cutoff 的前缀，故被视为更老而命中，
+        // 与原先 CAST 数值比较的"更旧则标记"方向一致，不会漏标停滞任务。
+        let short = enqueue_job(&pool, None, "write_chapter", serde_json::json!({}))
+            .await
+            .unwrap();
+        update_job_progress(&pool, &short.queue_job_id, "running", "drafting", 40)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE job_queue SET updated_at = ? WHERE queue_job_id = ?")
+            .bind("1")
+            .bind(&short.queue_job_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let interrupted = mark_interrupted_running_jobs(&pool, 1_000_000_000)
+            .await
+            .unwrap();
+
+        assert_eq!(interrupted, 2);
+        assert_eq!(
+            load_job(&pool, &legacy.queue_job_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            "retry_queued"
+        );
+        assert_eq!(
+            load_job(&pool, &fresh.queue_job_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            "running"
+        );
+        assert_eq!(
+            load_job(&pool, &short.queue_job_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            "retry_queued"
+        );
     }
 }

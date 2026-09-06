@@ -552,3 +552,234 @@ mod phase_2_schema_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod perf_schema_tests {
+    use sqlx::Row;
+
+    #[tokio::test]
+    async fn job_idempotency_generated_columns_and_indexes_exist_after_migration() {
+        let pool = crate::db::connect_memory().await.unwrap();
+
+        for (table, index_name, expected_columns) in [
+            (
+                "jobs",
+                "idx_jobs_novel_idempotency_key",
+                vec!["novel_id", "idempotency_key"],
+            ),
+            (
+                "job_queue",
+                "idx_job_queue_novel_kind_idempotency_key",
+                vec!["novel_id", "job_kind", "idempotency_key"],
+            ),
+        ] {
+            // 生成列是 hidden 列，PRAGMA table_info 不显示，须用 table_xinfo；
+            // hidden == 2 表示 VIRTUAL 生成列。
+            let columns = sqlx::query(&format!("PRAGMA table_xinfo({table})"))
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+            assert!(
+                columns.iter().any(|row| {
+                    row.get::<String, _>("name") == "idempotency_key"
+                        && row.get::<i64, _>("hidden") == 2
+                }),
+                "missing {table}.idempotency_key virtual generated column"
+            );
+
+            let index_columns = sqlx::query(&format!("PRAGMA index_info({index_name})"))
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+            let names = index_columns
+                .iter()
+                .map(|row| row.get::<String, _>("name"))
+                .collect::<Vec<_>>();
+            assert_eq!(names, expected_columns, "unexpected index {index_name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn jobs_idempotency_generated_column_serves_completed_lookup() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let novel_a = "aaaaaaaa-1111-1111-1111-111111111111";
+        let novel_b = "bbbbbbbb-2222-2222-2222-222222222222";
+
+        for (novel_id, job_id, payload) in [
+            (
+                novel_a,
+                "job-a-1",
+                r#"{"workflow":"phase_1b_submitted_write_chapter","idempotency_key":"key-1"}"#,
+            ),
+            (
+                novel_a,
+                "job-a-2",
+                r#"{"workflow":"phase_1b_submitted_write_chapter","idempotency_key":"key-2"}"#,
+            ),
+            // 非提交式工作流的行即使同键也不参与去重（与旧扫描语义一致）。
+            (
+                novel_a,
+                "job-a-3",
+                r#"{"workflow":"other","idempotency_key":"key-1"}"#,
+            ),
+            (
+                novel_b,
+                "job-b-1",
+                r#"{"workflow":"phase_1b_submitted_write_chapter","idempotency_key":"key-1"}"#,
+            ),
+        ] {
+            sqlx::query(
+                r#"
+                INSERT INTO jobs (job_id, novel_id, status, payload_json, created_at, updated_at)
+                VALUES (?, ?, 'completed', ?, '1', '1')
+                "#,
+            )
+            .bind(job_id)
+            .bind(novel_id)
+            .bind(payload)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let lookup = r#"
+            SELECT job_id, payload_json
+            FROM jobs
+            WHERE novel_id = ?
+              AND idempotency_key = ?
+              AND status = 'completed'
+              AND (
+                  json_extract(payload_json, '$.workflow') = 'phase_1b_submitted_write_chapter'
+                  OR json_extract(payload_json, '$.engine') = 'agent_team_primary_write_chapter'
+              )
+            ORDER BY created_at ASC
+            LIMIT 1
+        "#;
+
+        let (job_id, payload_json): (String, String) = sqlx::query_as(lookup)
+            .bind(novel_a)
+            .bind("key-1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(job_id, "job-a-1");
+        let payload: serde_json::Value = serde_json::from_str(&payload_json).unwrap();
+        assert_eq!(payload["idempotency_key"], "key-1");
+
+        let miss: Option<String> = sqlx::query_as::<_, (String, String)>(lookup)
+            .bind(novel_b)
+            .bind("missing-key")
+            .fetch_optional(&pool)
+            .await
+            .unwrap()
+            .map(|(job_id, _)| job_id);
+        assert!(miss.is_none());
+
+        let plan = sqlx::query(&format!("EXPLAIN QUERY PLAN {lookup}"))
+            .bind(novel_a)
+            .bind("key-1")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert!(
+            plan.iter().any(|row| row
+                .get::<String, _>("detail")
+                .contains("idx_jobs_novel_idempotency_key")),
+            "lookup must use the idempotency-key index"
+        );
+    }
+
+    #[tokio::test]
+    async fn job_queue_idempotency_generated_column_serves_write_series_lookup() {
+        use novelforge_core::ids::NovelId;
+
+        let pool = crate::db::connect_memory().await.unwrap();
+        let novel_id = uuid::Uuid::now_v7();
+
+        for (key, chapter_count) in [("series-key-1", 3), ("series-key-2", 5)] {
+            crate::job_queue::enqueue_job(
+                &pool,
+                Some(NovelId(novel_id)),
+                "write_series",
+                serde_json::json!({ "idempotency_key": key, "chapter_count": chapter_count }),
+            )
+            .await
+            .unwrap();
+        }
+
+        let lookup = "SELECT queue_job_id, status, payload_json \
+            FROM job_queue \
+            WHERE novel_id = ? AND job_kind = 'write_series' AND idempotency_key = ? \
+            ORDER BY created_at DESC LIMIT 1";
+
+        let (queue_job_id, status, payload_json): (String, String, String) = sqlx::query_as(lookup)
+            .bind(novel_id.to_string())
+            .bind("series-key-2")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(status, "queued");
+        let payload: serde_json::Value = serde_json::from_str(&payload_json).unwrap();
+        assert_eq!(payload["idempotency_key"], "series-key-2");
+        assert_eq!(payload["chapter_count"], 5);
+        assert!(uuid::Uuid::parse_str(&queue_job_id).is_ok());
+
+        let plan = sqlx::query(&format!("EXPLAIN QUERY PLAN {lookup}"))
+            .bind(novel_id.to_string())
+            .bind("series-key-2")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert!(
+            plan.iter().any(|row| row
+                .get::<String, _>("detail")
+                .contains("idx_job_queue_novel_kind_idempotency_key")),
+            "lookup must use the idempotency-key index"
+        );
+    }
+
+    #[tokio::test]
+    async fn job_idempotency_indexes_allow_duplicate_keys() {
+        // 同 novel 同键多行是真实形态（team 路径的运行中任务可被重复提交建行），
+        // 因此迁移只建普通索引，不引入会阻塞历史库升级的唯一约束。
+        let pool = crate::db::connect_memory().await.unwrap();
+
+        for job_id in ["dup-1", "dup-2"] {
+            sqlx::query(
+                r#"
+                INSERT INTO jobs (job_id, novel_id, status, payload_json, created_at, updated_at)
+                VALUES (?, 'dup-novel', 'completed', '{"workflow":"phase_1b_submitted_write_chapter","idempotency_key":"dup"}', '1', '1')
+                "#,
+            )
+            .bind(job_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let jobs_with_key: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM jobs WHERE idempotency_key = 'dup'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(jobs_with_key, 2);
+
+        use novelforge_core::ids::NovelId;
+        let novel_id = uuid::Uuid::now_v7();
+        for chapter_count in [1, 2] {
+            crate::job_queue::enqueue_job(
+                &pool,
+                Some(NovelId(novel_id)),
+                "write_series",
+                serde_json::json!({ "idempotency_key": "dup", "chapter_count": chapter_count }),
+            )
+            .await
+            .unwrap();
+        }
+        let queue_with_key: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM job_queue WHERE idempotency_key = 'dup'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(queue_with_key, 2);
+    }
+}

@@ -353,6 +353,34 @@ pub async fn list_master_beats(
     rows.into_iter().map(row_to_beat).collect()
 }
 
+/// 按 arc 集合批量加载节拍，替代快照聚合与导出中的逐 arc 查询（消除 N+1）。
+/// 每个 arc 内的顺序与 `list_master_beats` 一致：按 sort_order 升序。
+pub async fn list_beats_for_arcs(
+    pool: &SqlitePool,
+    arc_ids: &[uuid::Uuid],
+) -> Result<Vec<MasterBeatRow>> {
+    if arc_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = arc_ids.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
+    let sql = format!(
+        r#"
+        SELECT id, arc_id, beat_type, chapter_slot, anchored, intensity, summary,
+               constraints_json, foreshadowing_json, character_refs_json, plotlines_json,
+               dependencies_json, sort_order, created_at, updated_at
+        FROM master_beats
+        WHERE arc_id IN ({placeholders})
+        ORDER BY sort_order ASC
+        "#
+    );
+    let mut query = sqlx::query(&sql);
+    for arc_id in arc_ids {
+        query = query.bind(arc_id.to_string());
+    }
+    let rows = query.fetch_all(pool).await?;
+    rows.into_iter().map(row_to_beat).collect()
+}
+
 pub async fn insert_master_outline_snapshot(
     pool: &SqlitePool,
     row: &MasterOutlineSnapshotRow,
@@ -1333,6 +1361,51 @@ mod tests {
             vec![0, 2]
         );
         assert!(beats[0].anchored);
+    }
+
+    #[tokio::test]
+    async fn list_beats_for_arcs_batches_arcs_with_per_arc_sort_order() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let outline = outline(NovelId::new());
+        insert_master_outline(&pool, &outline).await.unwrap();
+        let arc_one = arc(outline.id, 1, "深渊觉醒");
+        let arc_two = arc(outline.id, 2, "逆命而行");
+        insert_arc(&pool, &arc_one).await.unwrap();
+        insert_arc(&pool, &arc_two).await.unwrap();
+        let one_climax = beat(arc_one.id, 2, "Climax");
+        let one_setup = beat(arc_one.id, 0, "Setup");
+        let two_confrontation = beat(arc_two.id, 1, "Confrontation");
+        for row in [&one_climax, &one_setup, &two_confrontation] {
+            insert_master_beat(&pool, row).await.unwrap();
+        }
+
+        let grouped = |rows: Vec<MasterBeatRow>| {
+            let mut by_arc = std::collections::HashMap::<uuid::Uuid, Vec<u32>>::new();
+            for row in rows {
+                by_arc.entry(row.arc_id).or_default().push(row.sort_order);
+            }
+            by_arc
+        };
+
+        // 批量查询一次取回全部，分组后各 arc 内保持 sort_order 升序。
+        let beats = list_beats_for_arcs(&pool, &[arc_one.id, arc_two.id])
+            .await
+            .unwrap();
+        assert_eq!(beats.len(), 3);
+        let by_arc = grouped(beats);
+        assert_eq!(by_arc.get(&arc_one.id), Some(&vec![0, 2]));
+        assert_eq!(by_arc.get(&arc_two.id), Some(&vec![1]));
+
+        // 单 arc 场景与 list_master_beats 输出完全一致。
+        let single = list_beats_for_arcs(&pool, &[arc_one.id]).await.unwrap();
+        assert_eq!(single, list_master_beats(&pool, arc_one.id).await.unwrap());
+
+        // 未命中的 arc 与空入参不产生查询错误。
+        assert!(list_beats_for_arcs(&pool, &[uuid::Uuid::now_v7()])
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(list_beats_for_arcs(&pool, &[]).await.unwrap().is_empty());
     }
 
     #[tokio::test]

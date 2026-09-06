@@ -294,6 +294,37 @@ pub async fn list_chapter_snapshots(
     rows.into_iter().map(row_to_snapshot).collect()
 }
 
+/// 批量加载多个章节的快照，替代导出路径的逐章查询（消除 N+1）。
+/// 全局按 created_at ASC, id ASC 排序，各章节内的相对顺序与
+/// `list_chapter_snapshots` 一致。
+pub async fn list_chapter_snapshots_for_chapters(
+    pool: &SqlitePool,
+    chapter_ids: &[ChapterId],
+) -> Result<Vec<ChapterSnapshotRow>> {
+    if chapter_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = chapter_ids
+        .iter()
+        .map(|_| "?")
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        r#"
+        SELECT id, chapter_id, snapshot_type, content, created_at
+        FROM chapter_snapshots
+        WHERE chapter_id IN ({placeholders})
+        ORDER BY created_at ASC, id ASC
+        "#
+    );
+    let mut query = sqlx::query(&sql);
+    for chapter_id in chapter_ids {
+        query = query.bind(chapter_id.0.to_string());
+    }
+    let rows = query.fetch_all(pool).await?;
+    rows.into_iter().map(row_to_snapshot).collect()
+}
+
 fn row_to_chapter(row: sqlx::sqlite::SqliteRow) -> Result<ChapterRow> {
     Ok(ChapterRow {
         chapter_id: ChapterId(uuid::Uuid::parse_str(
@@ -565,6 +596,62 @@ mod tests {
         assert_eq!(snapshots[0].content, "旧正文");
         assert_eq!(snapshots[1].snapshot_type, "post_revise");
         assert_eq!(snapshots[1].content, "新正文");
+    }
+
+    #[tokio::test]
+    async fn list_chapter_snapshots_for_chapters_batches_and_keeps_order() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let novel_id = NovelId::new();
+        let chapter_one = row(novel_id, 1, "一");
+        let chapter_two = row(novel_id, 2, "二");
+        upsert_chapter(&pool, &chapter_one).await.unwrap();
+        upsert_chapter(&pool, &chapter_two).await.unwrap();
+        let make_snapshot =
+            |chapter_id: ChapterId, snapshot_type: &str, created_at: &str| ChapterSnapshotRow {
+                id: uuid::Uuid::now_v7(),
+                chapter_id,
+                snapshot_type: snapshot_type.to_owned(),
+                content: "正文".to_owned(),
+                created_at: created_at.to_owned(),
+            };
+        let one_late = make_snapshot(
+            chapter_one.chapter_id,
+            "post_revise",
+            "2026-07-02T00:00:00Z",
+        );
+        let one_early = make_snapshot(chapter_one.chapter_id, "pre_revise", "2026-07-01T00:00:00Z");
+        let two_only = make_snapshot(chapter_two.chapter_id, "pre_revise", "2026-07-01T12:00:00Z");
+        // 乱序插入，验证查询仍按 created_at 升序返回。
+        for snapshot in [&one_late, &two_only, &one_early] {
+            insert_chapter_snapshot(&pool, snapshot).await.unwrap();
+        }
+
+        let snapshots = list_chapter_snapshots_for_chapters(
+            &pool,
+            &[
+                chapter_one.chapter_id,
+                chapter_two.chapter_id,
+                chapter_one.chapter_id,
+            ],
+        )
+        .await
+        .unwrap();
+
+        // 全量返回且按 created_at ASC 排序；重复章节 ID 不会重复取数。
+        let types: Vec<&str> = snapshots
+            .iter()
+            .map(|snapshot| snapshot.snapshot_type.as_str())
+            .collect();
+        assert_eq!(types, vec!["pre_revise", "pre_revise", "post_revise"]);
+        assert_eq!(snapshots[0].chapter_id, chapter_one.chapter_id);
+        assert_eq!(snapshots[1].chapter_id, chapter_two.chapter_id);
+        assert_eq!(snapshots[2].chapter_id, chapter_one.chapter_id);
+
+        // 空入参直接返回空结果。
+        assert!(list_chapter_snapshots_for_chapters(&pool, &[])
+            .await
+            .unwrap()
+            .is_empty());
     }
 
     #[tokio::test]

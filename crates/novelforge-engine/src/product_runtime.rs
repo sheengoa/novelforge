@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use anyhow::Result;
 use novelforge_core::{
@@ -14,10 +14,13 @@ use novelforge_core::{
     },
 };
 use novelforge_store::{
+    chapters::{ChapterRow, ChapterSnapshotRow},
+    master_outline::MasterBeatRow,
     novel_settings::{upsert_novel_settings, NovelSettingsRow},
     novels::{insert_novel, NewNovel},
+    plotlines::DeviationLogRow,
     projections::{
-        load_current_read_model, projection_is_current, record_projection_status,
+        latest_event_id, load_current_read_model, projection_is_current, record_projection_status,
         save_current_read_model,
     },
     EventStore,
@@ -220,8 +223,8 @@ fn initial_event(
 }
 
 async fn record_read_model_projection_status(pool: &SqlitePool, novel_id: NovelId) -> Result<()> {
-    let events = EventStore::new(pool.clone()).load_all(novel_id).await?;
-    let last_event_id = events.last().map(|event| event.event_id.0.to_string());
+    // 仅需 last_event_id：单行倒序查询，不再为它全量加载事件流。
+    let last_event_id = latest_event_id(pool, novel_id).await?;
 
     record_projection_status(
         pool,
@@ -487,6 +490,10 @@ pub async fn export_novel(
             .push(scene);
     }
 
+    // 同一次导出内复用一份章节列表，避免 chapter_records / snapshots / deviations
+    // 各自重复执行 list_chapters。
+    let stored_chapters = novelforge_store::chapters::list_chapters(pool, novel_id).await?;
+
     let export = NovelExportResponse {
         novel_id,
         title: read_model.novel.title,
@@ -500,14 +507,14 @@ pub async fn export_novel(
             .collect(),
         audit_records: read_model.latest_verdict.into_iter().collect(),
         plotlines: read_model.plotlines,
-        chapter_records: export_chapter_records(pool, novel_id).await?,
-        chapter_snapshots: export_chapter_snapshots(pool, novel_id).await?,
+        chapter_records: export_chapter_records(&stored_chapters),
+        chapter_snapshots: export_chapter_snapshots(pool, &stored_chapters).await?,
         series_state: export_series_state(pool, novel_id).await?,
         master_outline: export_master_outline(pool, novel_id).await?,
         world_bible: export_world_bible(pool, novel_id).await?,
         characters: export_characters(pool, novel_id).await?,
         plotline_records: export_plotline_records(pool, novel_id).await?,
-        deviations: export_deviations(pool, novel_id).await?,
+        deviations: export_deviations(pool, &stored_chapters).await?,
     };
 
     record_export_manifest(pool, novel_id, &export).await?;
@@ -516,37 +523,55 @@ pub async fn export_novel(
     Ok(Some(export))
 }
 
-async fn export_chapter_records(pool: &SqlitePool, novel_id: NovelId) -> Result<Vec<Value>> {
-    Ok(novelforge_store::chapters::list_chapters(pool, novel_id)
-        .await?
-        .into_iter()
+fn export_chapter_records(chapters: &[ChapterRow]) -> Vec<Value> {
+    chapters
+        .iter()
         .map(|chapter| {
             json!({
                 "chapter_id": chapter.chapter_id,
                 "novel_id": chapter.novel_id,
                 "chapter_index": chapter.chapter_index,
-                "title": chapter.title,
-                "status": chapter.status,
-                "plan_json": chapter.plan_json,
-                "body_json": chapter.body_json,
-                "final_verdict": chapter.final_verdict,
-                "draft": chapter.draft,
-                "content": chapter.content,
-                "annotations_json": chapter.annotations_json,
+                "title": chapter.title.clone(),
+                "status": chapter.status.clone(),
+                "plan_json": chapter.plan_json.clone(),
+                "body_json": chapter.body_json.clone(),
+                "final_verdict": chapter.final_verdict.clone(),
+                "draft": chapter.draft.clone(),
+                "content": chapter.content.clone(),
+                "annotations_json": chapter.annotations_json.clone(),
                 "word_count": chapter.word_count,
                 "length_target_min": chapter.length_target_min,
                 "length_target_max": chapter.length_target_max,
-                "published_at": chapter.published_at,
+                "published_at": chapter.published_at.clone(),
             })
         })
-        .collect())
+        .collect()
 }
 
-async fn export_chapter_snapshots(pool: &SqlitePool, novel_id: NovelId) -> Result<Vec<Value>> {
+async fn export_chapter_snapshots(
+    pool: &SqlitePool,
+    chapters: &[ChapterRow],
+) -> Result<Vec<Value>> {
+    let chapter_ids = chapters
+        .iter()
+        .map(|chapter| chapter.chapter_id)
+        .collect::<Vec<_>>();
+    // 一条 IN 查询取回全部快照后在内存按章节分组，替代逐章查询。
+    let mut snapshots_by_chapter = HashMap::<ChapterId, Vec<ChapterSnapshotRow>>::new();
+    for snapshot in
+        novelforge_store::chapters::list_chapter_snapshots_for_chapters(pool, &chapter_ids).await?
+    {
+        snapshots_by_chapter
+            .entry(snapshot.chapter_id)
+            .or_default()
+            .push(snapshot);
+    }
+
     let mut snapshots = Vec::new();
-    for chapter in novelforge_store::chapters::list_chapters(pool, novel_id).await? {
-        for snapshot in
-            novelforge_store::chapters::list_chapter_snapshots(pool, chapter.chapter_id).await?
+    for chapter in chapters {
+        for snapshot in snapshots_by_chapter
+            .remove(&chapter.chapter_id)
+            .unwrap_or_default()
         {
             snapshots.push(json!({
                 "id": snapshot.id,
@@ -583,10 +608,18 @@ async fn export_master_outline(pool: &SqlitePool, novel_id: NovelId) -> Result<V
     else {
         return Ok(Value::Null);
     };
+    let arcs = novelforge_store::master_outline::list_arcs(pool, outline.id).await?;
+    let arc_ids = arcs.iter().map(|arc| arc.id).collect::<Vec<_>>();
+    // 一条 IN 查询取回全部节拍后在内存按 arc 分组，替代循环内逐 arc 查询。
+    let mut beats_by_arc = HashMap::<Uuid, Vec<MasterBeatRow>>::new();
+    for beat in novelforge_store::master_outline::list_beats_for_arcs(pool, &arc_ids).await? {
+        beats_by_arc.entry(beat.arc_id).or_default().push(beat);
+    }
     let mut arcs_json = Vec::new();
-    for arc in novelforge_store::master_outline::list_arcs(pool, outline.id).await? {
-        let beats = novelforge_store::master_outline::list_master_beats(pool, arc.id)
-            .await?
+    for arc in arcs {
+        let beats = beats_by_arc
+            .remove(&arc.id)
+            .unwrap_or_default()
             .into_iter()
             .map(|beat| {
                 json!({
@@ -702,12 +735,27 @@ async fn export_plotline_records(pool: &SqlitePool, novel_id: NovelId) -> Result
         .collect())
 }
 
-async fn export_deviations(pool: &SqlitePool, novel_id: NovelId) -> Result<Vec<Value>> {
+async fn export_deviations(pool: &SqlitePool, chapters: &[ChapterRow]) -> Result<Vec<Value>> {
+    let chapter_ids = chapters
+        .iter()
+        .map(|chapter| chapter.chapter_id)
+        .collect::<Vec<_>>();
+    // 一条 IN 查询取回全部偏差后在内存按章节分组，替代逐章查询。
+    let mut deviations_by_chapter = HashMap::<ChapterId, Vec<DeviationLogRow>>::new();
+    for deviation in
+        novelforge_store::plotlines::list_deviations_for_chapters(pool, &chapter_ids).await?
+    {
+        deviations_by_chapter
+            .entry(deviation.chapter_id)
+            .or_default()
+            .push(deviation);
+    }
+
     let mut deviations = Vec::new();
-    for chapter in novelforge_store::chapters::list_chapters(pool, novel_id).await? {
-        for deviation in
-            novelforge_store::plotlines::list_deviations_for_chapter(pool, chapter.chapter_id)
-                .await?
+    for chapter in chapters {
+        for deviation in deviations_by_chapter
+            .remove(&chapter.chapter_id)
+            .unwrap_or_default()
         {
             deviations.push(json!({
                 "id": deviation.id,

@@ -255,6 +255,38 @@ pub async fn list_deviations_for_chapter(
     rows.into_iter().map(row_to_deviation).collect()
 }
 
+/// 批量加载多个章节的偏差记录，替代导出路径的逐章查询（消除 N+1）。
+/// 全局按 created_at ASC, id ASC 排序，各章节内的相对顺序与
+/// `list_deviations_for_chapter` 一致。
+pub async fn list_deviations_for_chapters(
+    pool: &SqlitePool,
+    chapter_ids: &[ChapterId],
+) -> Result<Vec<DeviationLogRow>> {
+    if chapter_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = chapter_ids
+        .iter()
+        .map(|_| "?")
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        r#"
+        SELECT id, chapter_id, beat_id, severity, category, description,
+               resolution, resolved_at, created_at
+        FROM deviation_log
+        WHERE chapter_id IN ({placeholders})
+        ORDER BY created_at ASC, id ASC
+        "#
+    );
+    let mut query = sqlx::query(&sql);
+    for chapter_id in chapter_ids {
+        query = query.bind(chapter_id.0.to_string());
+    }
+    let rows = query.fetch_all(pool).await?;
+    rows.into_iter().map(row_to_deviation).collect()
+}
+
 pub async fn list_deviations_for_novel(
     pool: &SqlitePool,
     novel_id: NovelId,
@@ -715,6 +747,140 @@ mod tests {
             list_deviations_for_novel(&pool, novel_id).await.unwrap(),
             vec![deviation]
         );
+    }
+
+    #[tokio::test]
+    async fn list_deviations_for_chapters_batches_and_keeps_order() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let novel_id = NovelId::new();
+        let chapter_one = ChapterId::new();
+        let chapter_two = ChapterId::new();
+        let outline = crate::master_outline::MasterOutlineRow {
+            id: uuid::Uuid::now_v7(),
+            novel_id,
+            branch_id: None,
+            version: 1,
+            title: "总纲".to_owned(),
+            premise: "前提".to_owned(),
+            ending_anchor: "结局".to_owned(),
+            status: "Active".to_owned(),
+            created_at: "2026-07-01T00:00:00Z".to_owned(),
+            updated_at: "2026-07-01T00:00:00Z".to_owned(),
+        };
+        crate::master_outline::insert_master_outline(&pool, &outline)
+            .await
+            .unwrap();
+        let arc = crate::master_outline::ArcRow {
+            id: uuid::Uuid::now_v7(),
+            outline_id: outline.id,
+            arc_index: 1,
+            title: "第一卷".to_owned(),
+            summary: "概要".to_owned(),
+            chapter_range_start: Some(1),
+            chapter_range_end: Some(10),
+            status: "Draft".to_owned(),
+            created_at: "2026-07-01T00:00:00Z".to_owned(),
+            updated_at: "2026-07-01T00:00:00Z".to_owned(),
+        };
+        crate::master_outline::insert_arc(&pool, &arc)
+            .await
+            .unwrap();
+        let beat = crate::master_outline::MasterBeatRow {
+            id: uuid::Uuid::now_v7(),
+            arc_id: arc.id,
+            beat_type: "Setup".to_owned(),
+            chapter_slot: Some(1),
+            anchored: true,
+            intensity: 0.3,
+            summary: "觉醒".to_owned(),
+            constraints_json: "[]".to_owned(),
+            foreshadowing_json: "[]".to_owned(),
+            character_refs_json: "[]".to_owned(),
+            plotlines_json: "[]".to_owned(),
+            dependencies_json: "[]".to_owned(),
+            sort_order: 0,
+            created_at: "2026-07-01T00:00:00Z".to_owned(),
+            updated_at: "2026-07-01T00:00:00Z".to_owned(),
+        };
+        crate::master_outline::insert_master_beat(&pool, &beat)
+            .await
+            .unwrap();
+        for (chapter_id, index) in [(chapter_one, 1), (chapter_two, 2)] {
+            crate::chapters::upsert_chapter(
+                &pool,
+                &crate::chapters::ChapterRow {
+                    chapter_id,
+                    novel_id,
+                    chapter_index: index,
+                    title: format!("第{index}章"),
+                    status: "published".to_owned(),
+                    plan_json: None,
+                    body_json: None,
+                    final_verdict: None,
+                    draft: None,
+                    content: Some("正文".to_owned()),
+                    annotations_json: "[]".to_owned(),
+                    word_count: 2,
+                    length_target_min: None,
+                    length_target_max: None,
+                    published_at: None,
+                },
+            )
+            .await
+            .unwrap();
+        }
+
+        let one_early = DeviationLogRow {
+            id: uuid::Uuid::now_v7(),
+            chapter_id: chapter_one,
+            beat_id: beat.id,
+            severity: "Major".to_owned(),
+            category: "BeatMissed".to_owned(),
+            description: "第一章早".to_owned(),
+            resolution: "None".to_owned(),
+            resolved_at: None,
+            created_at: "2026-07-01T00:01:00Z".to_owned(),
+        };
+        let one_late = DeviationLogRow {
+            id: uuid::Uuid::now_v7(),
+            chapter_id: chapter_one,
+            beat_id: beat.id,
+            severity: "Minor".to_owned(),
+            category: "PacingDrift".to_owned(),
+            description: "第一章晚".to_owned(),
+            resolution: "None".to_owned(),
+            resolved_at: None,
+            created_at: "2026-07-02T00:01:00Z".to_owned(),
+        };
+        let two_only = DeviationLogRow {
+            id: uuid::Uuid::now_v7(),
+            chapter_id: chapter_two,
+            beat_id: beat.id,
+            severity: "Major".to_owned(),
+            category: "BeatMissed".to_owned(),
+            description: "第二章".to_owned(),
+            resolution: "None".to_owned(),
+            resolved_at: None,
+            created_at: "2026-07-01T12:00:00Z".to_owned(),
+        };
+        // 乱序插入，验证批量查询仍按 created_at ASC, id ASC 排序。
+        for deviation in [&one_late, &two_only, &one_early] {
+            insert_deviation_log(&pool, deviation).await.unwrap();
+        }
+
+        let deviations =
+            list_deviations_for_chapters(&pool, &[chapter_one, chapter_two, chapter_one])
+                .await
+                .unwrap();
+
+        let ids: Vec<uuid::Uuid> = deviations.iter().map(|row| row.id).collect();
+        assert_eq!(ids, vec![one_early.id, two_only.id, one_late.id]);
+
+        // 空入参直接返回空结果。
+        assert!(list_deviations_for_chapters(&pool, &[])
+            .await
+            .unwrap()
+            .is_empty());
     }
 
     #[tokio::test]

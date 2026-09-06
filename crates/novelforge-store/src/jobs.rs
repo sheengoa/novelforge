@@ -192,7 +192,10 @@ pub async fn record_workflow_event_if_absent(
         .unwrap_or("unknown")
         .to_owned();
 
-    let result = sqlx::query(
+    // workflow_events 是面向实时流的技术日志：不再级联写领域事件。
+    // 级联曾把每条 delta 的 payload 原文复制进事件流，令事件存储体积
+    // 膨胀到业务数据的数倍，而投影层本就忽略 WorkflowEventRecorded。
+    sqlx::query(
         r#"
         INSERT OR IGNORE INTO workflow_events (
             workflow_event_id,
@@ -213,18 +216,6 @@ pub async fn record_workflow_event_if_absent(
     .bind(now_nanos())
     .execute(pool)
     .await?;
-
-    if result.rows_affected() > 0 {
-        record_workflow_event_recorded_event(
-            pool,
-            workflow_event_id,
-            novel_id,
-            job_id,
-            &event_type,
-            payload,
-        )
-        .await?;
-    }
 
     Ok(())
 }
@@ -334,37 +325,45 @@ pub async fn find_completed_submitted_job_by_idempotency_key(
     novel_id: NovelId,
     idempotency_key: &str,
 ) -> Result<Option<(JobId, Value)>> {
-    let rows = sqlx::query_as::<_, (String, String)>(
+    // 幂等键来自迁移 0017 的生成列（json_extract(payload_json, '$.idempotency_key')），
+    // 由 idx_jobs_novel_idempotency_key 等值命中，替代旧的 completed 全量扫描
+    // 加逐行 serde 解析。
+    // workflow/engine 残余过滤保持既有语义：只有提交式写作工作流的 job
+    // 参与幂等去重；等值命中的至多几行再过滤，成本可忽略。
+    let row = sqlx::query_as::<_, (String, String)>(
         r#"
         SELECT job_id, payload_json
         FROM jobs
-        WHERE novel_id = ? AND status = 'completed'
+        WHERE novel_id = ?
+          AND idempotency_key = ?
+          AND status = 'completed'
+          AND (
+              json_extract(payload_json, '$.workflow') = 'phase_1b_submitted_write_chapter'
+              OR json_extract(payload_json, '$.engine') = 'agent_team_primary_write_chapter'
+          )
         ORDER BY created_at ASC
+        LIMIT 1
         "#,
     )
     .bind(novel_id.0.to_string())
-    .fetch_all(pool)
+    .bind(idempotency_key)
+    .fetch_optional(pool)
     .await?;
 
-    for (job_id, payload_json) in rows {
-        let payload: Value = serde_json::from_str(&payload_json)?;
-        let matches_submitted_workflow = payload.get("workflow").and_then(Value::as_str)
-            == Some("phase_1b_submitted_write_chapter")
-            || payload.get("engine").and_then(Value::as_str)
-                == Some("agent_team_primary_write_chapter");
-        let matches_key =
-            payload.get("idempotency_key").and_then(Value::as_str) == Some(idempotency_key);
-
-        if matches_submitted_workflow && matches_key {
-            return Ok(Some((JobId(uuid::Uuid::parse_str(&job_id)?), payload)));
-        }
-    }
-
-    Ok(None)
+    row.map(|(job_id, payload_json)| {
+        Ok((
+            JobId(uuid::Uuid::parse_str(&job_id)?),
+            serde_json::from_str(&payload_json)?,
+        ))
+    })
+    .transpose()
 }
 
+/// 19 位零填充纳秒时间戳：定长保证字典序 == 数值序（PERF-05）。
+/// 真实墙钟值恒 ≥ 10^18（2001 年之后）且 < 10^19（2286 年之前），
+/// 本就是 19 位，因此对既有数据无形态变化。
 fn now_nanos() -> String {
-    OffsetDateTime::now_utc().unix_timestamp_nanos().to_string()
+    format!("{:019}", OffsetDateTime::now_utc().unix_timestamp_nanos())
 }
 
 async fn load_job_event_context(
@@ -500,42 +499,6 @@ async fn record_candidate_artifact_saved_event(
         idempotency_key: format!(
             "candidate-artifact-saved:{}:event-v{}",
             candidate_artifact_id.0, next_version
-        ),
-        created_at: OffsetDateTime::now_utc(),
-    };
-    event_store.append(&event, expected_version).await
-}
-
-async fn record_workflow_event_recorded_event(
-    pool: &SqlitePool,
-    workflow_event_id: &str,
-    novel_id: NovelId,
-    job_id: JobId,
-    event_type: &str,
-    payload: &Value,
-) -> Result<()> {
-    let aggregate_id = AggregateId(job_id.0);
-    let event_store = crate::EventStore::new(pool.clone());
-    let expected_version = event_store.aggregate_version(aggregate_id).await?;
-    let next_version = expected_version + 1;
-    let event = EventEnvelope {
-        event_id: EventId::new(),
-        novel_id,
-        aggregate_id,
-        aggregate_version: next_version,
-        event_type: DomainEventType::WorkflowEventRecorded,
-        payload_schema_version: 1,
-        payload_json: serde_json::json!({
-            "workflow_event_id": workflow_event_id,
-            "job_id": job_id,
-            "event_type": event_type,
-            "payload": payload,
-        }),
-        actor: Actor::System,
-        causation_id: None,
-        correlation_id: CorrelationId::new(),
-        idempotency_key: format!(
-            "workflow-event-recorded:{workflow_event_id}:event-v{next_version}"
         ),
         created_at: OffsetDateTime::now_utc(),
     };
@@ -713,7 +676,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn workflow_event_insert_records_domain_event_once() {
+    async fn workflow_event_insert_is_idempotent_without_domain_cascade() {
         let pool = crate::db::connect_memory().await.unwrap();
         let novel_id = NovelId(Uuid::now_v7());
         let job_id = JobId(Uuid::now_v7());
@@ -751,22 +714,13 @@ mod tests {
         .await
         .unwrap();
 
+        // 技术日志只写 workflow_events 表，不再级联膨胀领域事件流。
         let events = crate::EventStore::new(pool)
             .load_all(novel_id)
             .await
             .unwrap();
 
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].event_type, DomainEventType::WorkflowEventRecorded);
-        assert_eq!(events[0].aggregate_id.0, job_id.0);
-        assert_eq!(events[0].aggregate_version, 1);
-        assert_eq!(
-            events[0].payload_json["workflow_event_id"],
-            "workflow-event-1"
-        );
-        assert_eq!(events[0].payload_json["job_id"], job_id.0.to_string());
-        assert_eq!(events[0].payload_json["event_type"], "job_started");
-        assert_eq!(events[0].payload_json["payload"]["step"], "started");
+        assert_eq!(events.len(), 0);
         assert_eq!(workflow_event_count, 1);
     }
 

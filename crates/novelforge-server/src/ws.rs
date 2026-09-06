@@ -185,6 +185,10 @@ async fn send_job_events(mut socket: WebSocket, state: AppState, job_id: JobId) 
     let mut last_event_id = None;
     let mut first_poll = true;
     let mut current_stream_position = 0_u32;
+    // 空闲轮询指数退避：避免多观察页空转查询打满 SQLite；有新事件即复位。
+    const WS_POLL_BASE: Duration = Duration::from_millis(100);
+    const WS_POLL_MAX: Duration = Duration::from_secs(2);
+    let mut poll_interval = WS_POLL_BASE;
 
     loop {
         let Ok(events) =
@@ -192,6 +196,11 @@ async fn send_job_events(mut socket: WebSocket, state: AppState, job_id: JobId) 
         else {
             return;
         };
+        if events.is_empty() {
+            poll_interval = (poll_interval * 2).min(WS_POLL_MAX);
+        } else {
+            poll_interval = WS_POLL_BASE;
+        }
         let mut should_stop = false;
         let mut messages = events
             .into_iter()
@@ -245,7 +254,7 @@ async fn send_job_events(mut socket: WebSocket, state: AppState, job_id: JobId) 
         }
 
         tokio::select! {
-            _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+            _ = tokio::time::sleep(poll_interval) => {}
             event = intervention_events.recv() => {
                 let Ok(event) = event else {
                     continue;
