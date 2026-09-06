@@ -274,6 +274,22 @@ export async function cancelLegacyNovelJob(
   return response.json() as Promise<LegacyWorkbenchJob>;
 }
 
+export async function getLegacyNovelJob(
+  novelId: string,
+  jobId: string,
+): Promise<LegacyWorkbenchJob> {
+  const response = await fetch(
+    `/api/novel/v2/${encodeURIComponent(novelId)}/jobs/${encodeURIComponent(jobId)}`,
+    {
+      headers: apiHeaders(),
+    },
+  );
+  if (!response.ok) {
+    throw await readError(response, "Failed to load novel job status");
+  }
+  return response.json() as Promise<LegacyWorkbenchJob>;
+}
+
 export async function resetLegacyNovelProject(novelId: string): Promise<{ project_id: string; reset: true }> {
   const response = await fetch(`/api/novel/v2/${encodeURIComponent(novelId)}/reset`, {
     method: "POST",

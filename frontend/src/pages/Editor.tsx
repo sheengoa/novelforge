@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FolderOpen, Plus } from "lucide-react";
 import {
   WritingProgressHeader,
@@ -37,6 +37,7 @@ import {
   listLegacyChapters,
   listChapters,
   cancelLegacyNovelJob,
+  getLegacyNovelJob,
   resetLegacyNovelProject,
   sendLegacyAgentMessage,
   submitLegacyDecisionAction,
@@ -1158,6 +1159,11 @@ export function Editor() {
     },
   ]);
   const [serialStartPending, setSerialStartPending] = useState(false);
+  // write_series 提交后轮询任务状态；workbenchReloadKey 变化触发快照重载。
+  const serialJobPollRef = useRef<{ novelId: string; jobId: string; active: boolean } | null>(
+    null,
+  );
+  const [workbenchReloadKey, setWorkbenchReloadKey] = useState(0);
   const currentChapter = t(currentChapterKey);
   const selectedWorkbenchChapter = workbenchChapters.find(
     (chapter) => chapter.id === currentChapterId,
@@ -1665,6 +1671,7 @@ export function Editor() {
     setCurrentNovel,
     setCurrentJobStep,
     setCurrentTaskId,
+    workbenchReloadKey,
   ]);
 
   // 实时通道下发的聊天回执（如返修排队确认）合并进群聊记录，消费即清避免重放。
@@ -1935,6 +1942,7 @@ export function Editor() {
       setCurrentTaskId(result.job.id);
       setCurrentJobStep(`write_series:${result.status}`);
       setActionMessage("连续写作任务已排队。");
+      startSerialJobPolling(currentNovelId, result.job.id);
     } catch (error) {
       setSubmitError(
         error instanceof Error ? error.message : "无法启动连续写作任务。",
@@ -1943,6 +1951,54 @@ export function Editor() {
       setSerialStartPending(false);
     }
   }
+
+  function startSerialJobPolling(novelId: string, jobId: string) {
+    serialJobPollRef.current = { novelId, jobId, active: true };
+    void pollSerialJob(novelId, jobId);
+  }
+
+  async function pollSerialJob(novelId: string, jobId: string) {
+    const poll = serialJobPollRef.current;
+    while (poll?.active && serialJobPollRef.current === poll) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      if (!poll.active || serialJobPollRef.current !== poll) {
+        return;
+      }
+      let job;
+      try {
+        job = await getLegacyNovelJob(novelId, jobId);
+      } catch {
+        // 服务暂不可达时继续下一轮轮询；不中断进行中的写作任务。
+        continue;
+      }
+      setCurrentJobStep(`write_series:${job.status}`);
+      if (job.status === "succeeded") {
+        poll.active = false;
+        setCurrentTaskId(null);
+        setActionMessage("连续写作已完成，工作台已刷新。");
+        setWorkbenchReloadKey((key) => key + 1);
+        return;
+      }
+      if (job.status === "failed" || job.status === "cancelled") {
+        poll.active = false;
+        setCurrentTaskId(null);
+        setSubmitError(
+          job.status === "failed"
+            ? `连续写作任务失败：${job.error ?? "请查看任务详情。"}`
+            : "连续写作任务已取消。",
+        );
+        return;
+      }
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      if (serialJobPollRef.current) {
+        serialJobPollRef.current.active = false;
+      }
+    };
+  }, []);
 
   async function handleCancelSerialWriting() {
     if (!currentNovelId || !currentTaskId) {
