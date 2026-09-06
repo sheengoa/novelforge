@@ -34,12 +34,18 @@ export type ProviderTextFailedEvent = {
   message: string;
 };
 
+// ARCH-09：服务端广播队列溢出（Lagged）时的丢帧提示，由连接层触发重连补偿。
+export type EventsMissedEvent = {
+  kind: "events_missed";
+};
+
 export type JobEvent =
   | JobStepChangedEvent
   | RiskScoreChangedEvent
   | ProviderTextDeltaEvent
   | ProviderTextCompletedEvent
-  | ProviderTextFailedEvent;
+  | ProviderTextFailedEvent
+  | EventsMissedEvent;
 
 export type V2QuoteRef = {
   chapter_id: string;
@@ -208,6 +214,12 @@ export function parseJobEvent(raw: string): JobEvent | null {
       kind: "risk_score_changed",
       score: event.score,
       action: event.action,
+    };
+  }
+
+  if (event.kind === "events_missed") {
+    return {
+      kind: "events_missed",
     };
   }
 
@@ -443,9 +455,10 @@ export function connectJobEvents(
   options: JobEventConnectionOptions = {},
 ): JobEventConnection {
   // 游标语义：ws.rs 不支持断点续传，服务端每次新连接都以 last_event_id=None 全量重放
-  // 事件历史并附带风险快照（首帧行为），因此客户端重连后不发送任何游标，直接依赖
-  // 服务端重放；下游消费（appendLiveGeneratedText 按 sequence 去重、终态后拒绝写入）
-  // 已保证重放幂等。
+  // 事件历史并按 job 关联小说附带风险快照（首帧行为，无风险记录时不发），因此客户端
+  // 重连后不发送任何游标，直接依赖服务端重放；下游消费（appendLiveGeneratedText 按
+  // sequence 去重、终态后拒绝写入）已保证重放幂等。广播队列溢出时服务端会下发
+  // events_missed 提示（ARCH-09），客户端据此断开重连，以上述全量重放作为重新拉快照。
   let socket: WebSocket | null = null;
   // disposed：调用方已 disconnect()，此后不再重连；finished：作业已到终态，通道自然结束。
   let disposed = false;
@@ -574,6 +587,13 @@ export function connectJobEvents(
       const event = parseJobEvent(message.data) ?? parseV2Frame(message.data);
 
       if (!event) {
+        return;
+      }
+
+      // ARCH-09：events_missed 是连接层信号，不转发给 onEvent；主动断开走下方
+      // 既有重连路径，重连后服务端全量重放事件历史，完成"重新拉快照"补偿。
+      if ("kind" in event && event.kind === "events_missed") {
+        target.close();
         return;
       }
 

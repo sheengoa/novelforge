@@ -21,7 +21,7 @@ use novelforge_store::{
     plotlines::DeviationLogRow,
     projections::{
         latest_event_id, load_current_read_model, projection_is_current, record_projection_status,
-        save_current_read_model,
+        save_current_read_model, READ_MODEL_PROJECTION,
     },
     EventStore,
 };
@@ -32,8 +32,6 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::workflow::{build_chapter_draft, hydrate_chapter_outputs};
-
-const READ_MODEL_PROJECTION: &str = "read_model_current";
 
 pub async fn create_novel(
     pool: &SqlitePool,
@@ -222,7 +220,11 @@ fn initial_event(
     )
 }
 
-async fn record_read_model_projection_status(pool: &SqlitePool, novel_id: NovelId) -> Result<()> {
+/// 刷新读模型投影状态到最新事件（含 write_command 在内的共用入口）。
+pub(crate) async fn record_read_model_projection_status(
+    pool: &SqlitePool,
+    novel_id: NovelId,
+) -> Result<()> {
     // 仅需 last_event_id：单行倒序查询，不再为它全量加载事件流。
     let last_event_id = latest_event_id(pool, novel_id).await?;
 
@@ -1106,9 +1108,9 @@ mod tests {
         )
         .await
         .unwrap();
-        crate::demo_runtime::persist_submitted_write_chapter_command(
+        crate::write_command::persist_submitted_write_chapter_command(
             &pool,
-            crate::demo_runtime::SubmittedWriteChapterCommand {
+            crate::write_command::SubmittedWriteChapterCommand {
                 novel_id: Some(created.novel_id),
                 idempotency_key: Some("created-submitted-rebuild".to_owned()),
                 submissions: vec![crate::workflow::SubmittedSceneDraft {
@@ -1209,9 +1211,9 @@ mod tests {
         )
         .await
         .unwrap();
-        crate::demo_runtime::persist_submitted_write_chapter_command(
+        crate::write_command::persist_submitted_write_chapter_command(
             &pool,
-            crate::demo_runtime::SubmittedWriteChapterCommand {
+            crate::write_command::SubmittedWriteChapterCommand {
                 novel_id: Some(created.novel_id),
                 idempotency_key: Some("export-rebuild-submitted".to_owned()),
                 submissions: vec![crate::workflow::SubmittedSceneDraft {

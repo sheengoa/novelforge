@@ -106,6 +106,12 @@ describe("parseJobEvent", () => {
     });
   });
 
+  it("parses events_missed frame for lagged broadcast resync", () => {
+    expect(parseJobEvent(JSON.stringify({ kind: "events_missed" }))).toEqual({
+      kind: "events_missed",
+    });
+  });
+
   it("ignores malformed and unknown messages", () => {
     expect(parseJobEvent("not json")).toBeNull();
     expect(parseJobEvent(JSON.stringify({ kind: "job_step_changed" }))).toBeNull();
@@ -382,6 +388,48 @@ describe("connectJobEvents", () => {
     });
 
     connection.disconnect();
+  });
+
+  it("resyncs by closing and reconnecting after an events_missed frame", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 201,
+        statusText: "Created",
+        json: () => Promise.resolve({ ticket: `ticket-${fetchMock.mock.calls.length}` }),
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      vi.stubGlobal("WebSocket", MockWebSocket);
+      const onEvent = vi.fn();
+
+      const connection = connectJobEvents("job-123", onEvent);
+      await vi.advanceTimersByTimeAsync(0);
+
+      const socket = MockWebSocket.instances[0];
+      socket.readyState = MockWebSocket.OPEN;
+      socket.emit("open");
+
+      // ARCH-09：events_missed 不转发给 onEvent，而是主动断开走既有重连路径；
+      // 重连后服务端全量重放事件历史，完成"重新拉快照"补偿。
+      socket.emit("message", {
+        data: JSON.stringify({ kind: "events_missed" }),
+      });
+
+      expect(onEvent).not.toHaveBeenCalled();
+      expect(socket.readyState).toBe(3);
+
+      socket.emit("close");
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(MockWebSocket.instances).toHaveLength(2);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(MockWebSocket.instances[1].url).toContain("ticket=ticket-2");
+
+      connection.disconnect();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("sends V2 chat frames over the opened job socket", async () => {

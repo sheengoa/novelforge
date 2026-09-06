@@ -17,7 +17,9 @@ use novelforge_store::jobs::{
     record_workflow_event_if_absent, save_candidate_artifact_if_absent,
     update_job_status_and_payload, JobStatus,
 };
-use novelforge_store::projections::{record_projection_status, save_current_read_model};
+use novelforge_store::projections::{
+    record_projection_status, save_current_read_model, READ_MODEL_PROJECTION,
+};
 use serde_json::json;
 use sqlx::SqlitePool;
 use std::collections::HashMap;
@@ -26,7 +28,6 @@ use uuid::Uuid;
 
 use crate::demo_runtime::{
     demo_novel_id, ensure_demo_domain_events, load_or_rebuild_demo_read_model,
-    persist_submitted_write_chapter_command, SubmittedWriteChapterCommand, READ_MODEL_PROJECTION,
 };
 use crate::team::context::{SubmittedSceneDraft as TeamSceneDraft, DEFAULT_MAX_ROUNDS};
 use crate::team::pipelines::write_chapter::{
@@ -34,6 +35,7 @@ use crate::team::pipelines::write_chapter::{
 };
 use crate::team::router::RouterMode;
 use crate::workflow::{build_demo_read_model, SubmittedWorkflowResult};
+use crate::write_command::{persist_submitted_write_chapter_command, SubmittedWriteChapterCommand};
 
 /// 环境变量名：
 /// - 未设置：默认 `primary`。

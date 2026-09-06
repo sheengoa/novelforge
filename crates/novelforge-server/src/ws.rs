@@ -8,9 +8,9 @@ use axum::{
     Json,
 };
 use novelforge_core::{events::WorkflowEventType, ids::JobId, models::RiskAction};
-use novelforge_engine::demo_runtime::load_or_rebuild_demo_read_model;
 use novelforge_store::{
     jobs::{load_workflow_events_for_job_after, StoredWorkflowEvent},
+    projections::load_current_read_model_latest_risk,
     revision_requests::{insert_revision_request_with_event, RevisionRequestRow},
 };
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,7 @@ use serde_json::json;
 use sqlx::SqlitePool;
 use std::time::{Duration, Instant};
 use time::OffsetDateTime;
+use tokio::sync::broadcast::error::RecvError;
 use uuid::Uuid;
 
 use crate::app::{AppState, JobWsTicket};
@@ -227,8 +228,11 @@ async fn send_job_events(mut socket: WebSocket, state: AppState, job_id: JobId) 
             .collect::<Vec<_>>();
 
         if first_poll {
-            if let Ok(Some(read_model)) = load_or_rebuild_demo_read_model(&pool).await {
-                if let Some(risk) = read_model.latest_risk {
+            first_poll = false;
+            // ARCH-07：首帧风险取自该 job 关联小说自己的读模型投影（单行只读查询，
+            // 不触发重建），不再回落 demo 小说；查不到小说投影或尚无风险记录时不发送。
+            if let Ok(Some(novel_id)) = load_workflow_job_novel_id(&pool, job_id).await {
+                if let Ok(Some(risk)) = load_current_read_model_latest_risk(&pool, novel_id).await {
                     messages.push(json!({
                         "kind": "risk_score_changed",
                         "score": risk.score,
@@ -236,7 +240,6 @@ async fn send_job_events(mut socket: WebSocket, state: AppState, job_id: JobId) 
                     }));
                 }
             }
-            first_poll = false;
         }
 
         for message in messages {
@@ -256,14 +259,30 @@ async fn send_job_events(mut socket: WebSocket, state: AppState, job_id: JobId) 
         tokio::select! {
             _ = tokio::time::sleep(poll_interval) => {}
             event = intervention_events.recv() => {
-                let Ok(event) = event else {
-                    continue;
-                };
-                let Ok(text) = v2_frame_text(&event) else {
-                    continue;
-                };
-                if socket.send(Message::Text(text)).await.is_err() {
-                    return;
+                match event {
+                    Ok(event) => {
+                        let Ok(text) = v2_frame_text(&event) else {
+                            continue;
+                        };
+                        if socket.send(Message::Text(text)).await.is_err() {
+                            return;
+                        }
+                    }
+                    // ARCH-09：广播队列溢出（Lagged）意味着此前有广播帧被丢弃，
+                    // 显式发一帧 events_missed 提示客户端，由前端触发重连并依赖
+                    // 服务端全量重放补偿，而不是无感知地继续；通道关闭则暂无
+                    // 广播事件，回到轮询分支。
+                    Err(RecvError::Lagged(_)) => {
+                        let missed = json!({ "kind": "events_missed" });
+                        if socket
+                            .send(Message::Text(missed.to_string()))
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                    Err(RecvError::Closed) => continue,
                 }
             }
             message = socket.recv() => {

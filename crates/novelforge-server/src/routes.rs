@@ -38,9 +38,8 @@ use novelforge_core::models::{AuditSeverity, FinalVerdict, RiskAction};
 use novelforge_engine::{
     agent_runtime::{build_agent_request, record_agent_call, AgentCallTelemetry, AgentKind},
     demo_runtime::{
-        load_or_rebuild_demo_read_model, persist_submitted_write_chapter_command,
-        persist_write_chapter_with_provider_metadata_target, PersistedWriteChapterResult,
-        SubmittedWriteChapterCommand,
+        load_or_rebuild_demo_read_model, persist_write_chapter_with_provider_metadata_target,
+        PersistedWriteChapterResult,
     },
     series::{
         master_outline::{BeatType, Constraint, MasterBeat},
@@ -48,6 +47,7 @@ use novelforge_engine::{
     },
     team::context::KnowledgeFact,
     workflow::{SubmittedSceneDraft, WorkflowResult},
+    write_command::{persist_submitted_write_chapter_command, SubmittedWriteChapterCommand},
 };
 use novelforge_llm::{
     config::ProviderConfig,

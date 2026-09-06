@@ -149,6 +149,12 @@ export function App() {
           return;
         }
 
+        if (event.kind === "events_missed") {
+          // ARCH-09：丢帧提示由 websocket 连接层处理（断开重连 → 服务端全量重放），
+          // 应用层安全忽略，避免落入兜底分支误触 setRiskState。
+          return;
+        }
+
         setRiskState(event.score, event.action);
       },
       {

@@ -13,3 +13,4 @@ pub mod series;
 pub mod team;
 pub mod team_runtime;
 pub mod workflow;
+pub mod write_command;
