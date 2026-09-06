@@ -364,4 +364,221 @@ describe("sessionStore persistence", () => {
 
     expect(useSessionStore.getState().toasts).toEqual([]);
   });
+
+  it("keeps live generation state when setCurrentNovel is called again with the same novel id", async () => {
+    const { useSessionStore } = await importSessionStore();
+
+    useSessionStore.getState().setCurrentNovel("novel-1", "Ash Crown");
+    useSessionStore.getState().setCurrentTaskId("job-123");
+    useSessionStore.getState().resetLiveGeneration("job-123", "chapter-1");
+    useSessionStore.getState().appendLiveGeneratedText("job-123", 1, "夜色如墨", "chapter-1");
+    useSessionStore.getState().setAgentStatuses([{ kind: "Writer", status: "working" }]);
+
+    // 同一项目内的重复调用（路由导航、切语言）不得中断进行中的流式生成。
+    useSessionStore.getState().setCurrentNovel("novel-1", "Ash Crown");
+
+    const state = useSessionStore.getState();
+    expect(state.currentNovelId).toBe("novel-1");
+    expect(state.currentTaskId).toBe("job-123");
+    expect(state.liveGenerationStatus).toBe("streaming");
+    expect(state.liveGenerationJobId).toBe("job-123");
+    expect(state.liveGenerationChapterId).toBe("chapter-1");
+    expect(state.liveGeneratedText).toBe("夜色如墨");
+    expect(state.agentStatuses).toEqual([{ kind: "Writer", status: "working" }]);
+  });
+
+  it("only renames the novel when setCurrentNovel is called with the same id and a new name", async () => {
+    const { useSessionStore } = await importSessionStore();
+
+    useSessionStore.getState().setCurrentNovel("novel-1", "Ash Crown");
+    useSessionStore.getState().setCurrentTaskId("job-123");
+    useSessionStore.getState().resetLiveGeneration("job-123", "chapter-1");
+    useSessionStore.getState().appendLiveGeneratedText("job-123", 1, "夜色如墨", "chapter-1");
+
+    useSessionStore.getState().setCurrentNovel("novel-1", "Ash Crown II");
+
+    const state = useSessionStore.getState();
+    expect(state.currentNovelId).toBe("novel-1");
+    expect(state.currentNovelName).toBe("Ash Crown II");
+    expect(state.liveGenerationStatus).toBe("streaming");
+    expect(state.liveGeneratedText).toBe("夜色如墨");
+
+    const persisted = JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY) ?? "{}");
+    expect(persisted.currentNovelName).toBe("Ash Crown II");
+  });
+
+  it("clears realtime state when setCurrentNovel switches to a different novel id", async () => {
+    const { useSessionStore } = await importSessionStore();
+
+    useSessionStore.getState().setCurrentNovel("novel-1", "Ash Crown");
+    useSessionStore.getState().setCurrentTaskId("job-123");
+    useSessionStore.getState().setCurrentJobStep("drafting");
+    useSessionStore.getState().resetLiveGeneration("job-123", "chapter-1");
+    useSessionStore.getState().appendLiveGeneratedText("job-123", 1, "夜色如墨", "chapter-1");
+    useSessionStore.getState().setAgentStatuses([{ kind: "Writer", status: "working" }]);
+    useSessionStore.getState().recordRevisionHunk({
+      chapterId: "chapter-1",
+      hunkId: "hunk-1",
+      before: "自己还有退路",
+      after: "自己已经没有退路",
+      status: "created",
+      action: null,
+    });
+    useSessionStore.getState().recordStreamAnnotation({
+      id: "ann-1",
+      start: 0,
+      end: 4,
+      severity: "important",
+      agent: "Auditor",
+      message: "战斗描写与前文不一致",
+    });
+    useSessionStore.getState().recordIncomingChatMessage({
+      id: "msg-1",
+      text: "返修请求已排队",
+      command: "/revise",
+      timestamp: "2026-07-01T12:01:00Z",
+    });
+    useSessionStore.getState().setRiskState(3, "blocked");
+
+    useSessionStore.getState().setCurrentNovel("novel-2", "Iron Bloom");
+
+    const state = useSessionStore.getState();
+    expect(state.currentNovelId).toBe("novel-2");
+    expect(state.currentNovelName).toBe("Iron Bloom");
+    expect(state.currentTaskId).toBeNull();
+    expect(state.currentJobStep).toBeNull();
+    expect(state.agentStatuses).toEqual([]);
+    expect(state.revisionHunks).toEqual([]);
+    expect(state.incomingChatMessage).toBeNull();
+    expect(state.riskScore).toBe(0);
+    expect(state.riskAction).toBeNull();
+    expect(state.streamAnnotations).toEqual([]);
+    expect(state.liveGenerationJobId).toBeNull();
+    expect(state.liveGenerationChapterId).toBeNull();
+    expect(state.liveGenerationStatus).toBe("idle");
+    expect(state.liveGeneratedText).toBe("");
+    expect(state.liveGenerationSequence).toBe(0);
+  });
+
+  it("scopes live generation to the chapter passed to resetLiveGeneration", async () => {
+    const { useSessionStore } = await importSessionStore();
+
+    useSessionStore.getState().resetLiveGeneration("job-1", "chapter-1");
+
+    expect(useSessionStore.getState().liveGenerationChapterId).toBe("chapter-1");
+    expect(useSessionStore.getState().liveGenerationStatus).toBe("streaming");
+
+    useSessionStore.getState().resetLiveGeneration("job-2");
+
+    expect(useSessionStore.getState().liveGenerationChapterId).toBeNull();
+    expect(useSessionStore.getState().liveGenerationJobId).toBe("job-2");
+  });
+
+  it("accepts chapter-scoped live tokens when no chapter scope is set yet", async () => {
+    const { useSessionStore } = await importSessionStore();
+
+    useSessionStore.getState().resetLiveGeneration("job-1");
+    useSessionStore.getState().appendLiveGeneratedText("job-1", 1, "夜色如墨", "chapter-1");
+
+    const state = useSessionStore.getState();
+    expect(state.liveGeneratedText).toBe("夜色如墨");
+    expect(state.liveGenerationSequence).toBe(1);
+    expect(state.liveGenerationChapterId).toBe("chapter-1");
+  });
+
+  it("accepts live tokens scoped to the same chapter and rejects other chapters", async () => {
+    const { useSessionStore } = await importSessionStore();
+
+    useSessionStore.getState().resetLiveGeneration("job-1", "chapter-1");
+    useSessionStore.getState().appendLiveGeneratedText("job-1", 1, "夜色如墨", "chapter-1");
+    useSessionStore.getState().appendLiveGeneratedText("job-1", 2, "旧章节串入", "chapter-9");
+
+    expect(useSessionStore.getState().liveGeneratedText).toBe("夜色如墨");
+    expect(useSessionStore.getState().liveGenerationSequence).toBe(1);
+    expect(useSessionStore.getState().liveGenerationStatus).toBe("streaming");
+  });
+
+  it("keeps accepting live tokens without a chapter id while a chapter scope is set", async () => {
+    const { useSessionStore } = await importSessionStore();
+
+    useSessionStore.getState().resetLiveGeneration("job-1", "chapter-1");
+    useSessionStore.getState().appendLiveGeneratedText("job-1", 1, "夜色如墨");
+
+    expect(useSessionStore.getState().liveGeneratedText).toBe("夜色如墨");
+    expect(useSessionStore.getState().liveGenerationSequence).toBe(1);
+    expect(useSessionStore.getState().liveGenerationChapterId).toBe("chapter-1");
+  });
+
+  it("rejects a completion frame from a different chapter", async () => {
+    const { useSessionStore } = await importSessionStore();
+
+    useSessionStore.getState().resetLiveGeneration("job-1", "chapter-1");
+    useSessionStore.getState().appendLiveGeneratedText("job-1", 1, "夜色如墨", "chapter-1");
+    useSessionStore.getState().completeLiveGeneration("job-1", "他章终稿", null, "chapter-9");
+
+    expect(useSessionStore.getState().liveGeneratedText).toBe("夜色如墨");
+    expect(useSessionStore.getState().liveGenerationStatus).toBe("streaming");
+  });
+
+  it("completes live generation when the completion frame matches the scoped chapter", async () => {
+    const { useSessionStore } = await importSessionStore();
+
+    useSessionStore.getState().resetLiveGeneration("job-1", "chapter-1");
+    useSessionStore.getState().completeLiveGeneration("job-1", "终稿正文", null, "chapter-1");
+
+    const state = useSessionStore.getState();
+    expect(state.liveGenerationStatus).toBe("completed");
+    expect(state.liveGeneratedText).toBe("终稿正文");
+  });
+
+  it("rejects an interruption frame from a different chapter", async () => {
+    const { useSessionStore } = await importSessionStore();
+
+    useSessionStore.getState().resetLiveGeneration("job-1", "chapter-1");
+    useSessionStore.getState().appendLiveGeneratedText("job-1", 1, "夜色如墨", "chapter-1");
+    useSessionStore.getState().interruptLiveGeneration("job-1", "user_quote_revise", 4, "chapter-9");
+
+    const state = useSessionStore.getState();
+    expect(state.liveGeneratedText).toBe("夜色如墨");
+    expect(state.liveGenerationStatus).toBe("streaming");
+    expect(state.liveGenerationInterruption).toBeNull();
+  });
+
+  it("interrupts live generation when the interruption frame matches the scoped chapter", async () => {
+    const { useSessionStore } = await importSessionStore();
+
+    useSessionStore.getState().resetLiveGeneration("job-1", "chapter-1");
+    useSessionStore.getState().appendLiveGeneratedText("job-1", 1, "夜色如墨", "chapter-1");
+    useSessionStore.getState().interruptLiveGeneration("job-1", "user_quote_revise", 4, "chapter-1");
+
+    const state = useSessionStore.getState();
+    expect(state.liveGeneratedText).toBe("夜色如墨");
+    expect(state.liveGenerationStatus).toBe("interrupted");
+    expect(state.liveGenerationInterruption).toEqual({
+      reason: "user_quote_revise",
+      position: 4,
+    });
+  });
+
+  it("records and clears the incoming realtime chat message", async () => {
+    const { useSessionStore } = await importSessionStore();
+
+    useSessionStore.getState().recordIncomingChatMessage({
+      id: "msg-1",
+      text: "返修请求已排队",
+      command: "/revise",
+      timestamp: "2026-07-01T12:01:00Z",
+    });
+
+    expect(useSessionStore.getState().incomingChatMessage).toEqual({
+      id: "msg-1",
+      text: "返修请求已排队",
+      command: "/revise",
+      timestamp: "2026-07-01T12:01:00Z",
+    });
+
+    useSessionStore.getState().clearIncomingChatMessage();
+
+    expect(useSessionStore.getState().incomingChatMessage).toBeNull();
+  });
 });

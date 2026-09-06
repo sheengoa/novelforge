@@ -478,24 +478,34 @@ describe("App job stream", () => {
   });
 
   it("renders the independent character change detail page", async () => {
-    useSessionStore.setState({
-      currentPage: "character-change-detail",
-      characterChangeDetailContext: {
-        interventionId: "019f1b5a-0000-7000-8000-000000000003",
-        description: '审阅人物库更新建议：{"name":"林越","traits":["沉默"]}',
-      },
-    });
+    // AppShell 挂载时会把路由路径同步回 currentPage（未知路径会重置为 dashboard），
+    // 因此先让应用落在 /dashboard，再通过 store action 打开独立详情页。
+    window.history.pushState({}, "", "/dashboard");
 
     render(<App />);
+
+    await screen.findByText("Dashboard page");
+
+    act(() => {
+      useSessionStore.getState().openCharacterChangeDetail({
+        interventionId: "019f1b5a-0000-7000-8000-000000000003",
+        description: '审阅人物库更新建议：{"name":"林越","traits":["沉默"]}',
+      });
+    });
 
     expect(await screen.findByRole("heading", { name: "人物变更详情页" })).toBeTruthy();
     expect(screen.getByText("目标人物：林越")).toBeTruthy();
   });
 
   it("renders the independent master outline branch detail page", async () => {
-    useSessionStore.setState({
-      currentPage: "master-outline-branch-detail",
-      masterOutlineBranchDetailContext: {
+    window.history.pushState({}, "", "/dashboard");
+
+    render(<App />);
+
+    await screen.findByText("Dashboard page");
+
+    act(() => {
+      useSessionStore.getState().openMasterOutlineBranchDetail({
         id: "branch-1",
         label: "主角黑化线",
         status: "Active",
@@ -510,10 +520,8 @@ describe("App job stream", () => {
             after: "九霄之巅：黑化线",
           },
         ],
-      },
+      });
     });
-
-    render(<App />);
 
     expect(await screen.findByRole("heading", { name: "总纲分支详情页" })).toBeTruthy();
     expect(screen.getByText("分支：主角黑化线")).toBeTruthy();

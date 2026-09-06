@@ -21,27 +21,31 @@ describe("runtime session configuration", () => {
 });
 
 describe("creation readiness", () => {
-  it("uses the frozen database, redis, object storage order regardless of JSON key order", () => {
+  it("uses the frozen database, provider, worker queue order regardless of JSON key order", () => {
     expect(
       getCreationReadinessMessages({
         checks: {
-          object_storage: { ready: false, message: "MINIO_ENDPOINT is not configured" },
-          provider: { ready: false, message: "模型服务未配置" },
+          worker_queue: { ready: false, message: "WORKER_QUEUE_URL is not configured" },
           cache: { ready: false, message: "REDIS_URL is not configured" },
           database: { ready: false, message: "DATABASE_URL is not configured" },
+          object_storage: { ready: false, message: "MINIO_ENDPOINT is not configured" },
+          provider: { ready: false, message: "模型服务未配置" },
         },
       }),
     ).toEqual([
       "DATABASE_URL is not configured",
-      "REDIS_URL is not configured",
-      "MINIO_ENDPOINT is not configured",
+      "模型服务未配置",
+      "WORKER_QUEUE_URL is not configured",
     ]);
   });
 
-  it("does not expose optional provider checks as infrastructure warnings", () => {
+  it("does not expose optional checks outside the frozen order as infrastructure warnings", () => {
     expect(
       getCreationReadinessMessages({
-        checks: { provider: { ready: false, message: "模型服务未配置" } },
+        checks: {
+          cache: { ready: false, message: "REDIS_URL is not configured" },
+          object_storage: { ready: false, message: "MINIO_ENDPOINT is not configured" },
+        },
       }),
     ).toEqual([]);
   });

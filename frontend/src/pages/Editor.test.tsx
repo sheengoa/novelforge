@@ -313,7 +313,7 @@ describe("Editor", () => {
     render(<Editor />);
 
     expect(screen.getByTestId("novel-empty-editor")).toBeTruthy();
-    expect(screen.getByText("请先创建或选择一部小说。")).toBeTruthy();
+    expect(screen.getByText("请先创建或选择一部小说，再打开工作台。")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "请求写作" })).toBeNull();
     expect(screen.queryByText("场景草稿")).toBeNull();
   });
