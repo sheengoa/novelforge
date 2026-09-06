@@ -2,7 +2,7 @@ use anyhow::Result;
 use novelforge_core::events::{Actor, DomainEventType, EventEnvelope};
 use novelforge_core::ids::{AggregateId, CorrelationId, EventId};
 use novelforge_core::ids::{ChapterId, NovelId};
-use sqlx::{Row, SqlitePool};
+use sqlx::{Row, SqliteConnection, SqlitePool};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct MasterOutlineRow {
@@ -96,6 +96,14 @@ pub struct BranchMergeSelection {
 }
 
 pub async fn insert_master_outline(pool: &SqlitePool, row: &MasterOutlineRow) -> Result<()> {
+    let mut conn = pool.acquire().await?;
+    insert_master_outline_in_tx(&mut conn, row).await
+}
+
+async fn insert_master_outline_in_tx(
+    conn: &mut SqliteConnection,
+    row: &MasterOutlineRow,
+) -> Result<()> {
     sqlx::query(
         r#"
         INSERT INTO master_outline (
@@ -115,7 +123,7 @@ pub async fn insert_master_outline(pool: &SqlitePool, row: &MasterOutlineRow) ->
     .bind(&row.status)
     .bind(&row.created_at)
     .bind(&row.updated_at)
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
     Ok(())
 }
@@ -155,6 +163,11 @@ pub async fn archive_active_master_outlines(pool: &SqlitePool, novel_id: NovelId
 }
 
 pub async fn insert_arc(pool: &SqlitePool, row: &ArcRow) -> Result<()> {
+    let mut conn = pool.acquire().await?;
+    insert_arc_in_tx(&mut conn, row).await
+}
+
+async fn insert_arc_in_tx(conn: &mut SqliteConnection, row: &ArcRow) -> Result<()> {
     sqlx::query(
         r#"
         INSERT INTO arcs (
@@ -174,12 +187,20 @@ pub async fn insert_arc(pool: &SqlitePool, row: &ArcRow) -> Result<()> {
     .bind(&row.status)
     .bind(&row.created_at)
     .bind(&row.updated_at)
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
     Ok(())
 }
 
 pub async fn list_arcs(pool: &SqlitePool, outline_id: uuid::Uuid) -> Result<Vec<ArcRow>> {
+    let mut conn = pool.acquire().await?;
+    list_arcs_in_tx(&mut conn, outline_id).await
+}
+
+async fn list_arcs_in_tx(
+    conn: &mut SqliteConnection,
+    outline_id: uuid::Uuid,
+) -> Result<Vec<ArcRow>> {
     let rows = sqlx::query(
         r#"
         SELECT id, outline_id, arc_index, title, summary, chapter_range_start,
@@ -190,12 +211,17 @@ pub async fn list_arcs(pool: &SqlitePool, outline_id: uuid::Uuid) -> Result<Vec<
         "#,
     )
     .bind(outline_id.to_string())
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
     rows.into_iter().map(row_to_arc).collect()
 }
 
 pub async fn insert_master_beat(pool: &SqlitePool, row: &MasterBeatRow) -> Result<()> {
+    let mut conn = pool.acquire().await?;
+    insert_master_beat_in_tx(&mut conn, row).await
+}
+
+async fn insert_master_beat_in_tx(conn: &mut SqliteConnection, row: &MasterBeatRow) -> Result<()> {
     sqlx::query(
         r#"
         INSERT INTO master_beats (
@@ -221,25 +247,39 @@ pub async fn insert_master_beat(pool: &SqlitePool, row: &MasterBeatRow) -> Resul
     .bind(row.sort_order as i64)
     .bind(&row.created_at)
     .bind(&row.updated_at)
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
     Ok(())
 }
 
+/// 业务行写入与事件追加共享同一个 SQLite 事务（ARCH-04）。
 pub async fn insert_master_outline_tree_with_event(
     pool: &SqlitePool,
     outline: &MasterOutlineRow,
     arcs_with_beats: &[(ArcRow, Vec<MasterBeatRow>)],
 ) -> Result<()> {
-    insert_master_outline(pool, outline).await?;
+    let mut tx = pool.begin().await?;
+    let result =
+        insert_master_outline_tree_with_event_in_tx(&mut tx, outline, arcs_with_beats).await;
+    crate::db::commit_or_rollback(tx, result).await
+}
+
+/// [`insert_master_outline_tree_with_event`] 的事务内实现：传入已开启事务的
+/// 连接（`&mut *tx`），不在内部提交。
+pub async fn insert_master_outline_tree_with_event_in_tx(
+    conn: &mut SqliteConnection,
+    outline: &MasterOutlineRow,
+    arcs_with_beats: &[(ArcRow, Vec<MasterBeatRow>)],
+) -> Result<()> {
+    insert_master_outline_in_tx(conn, outline).await?;
     for (arc, beats) in arcs_with_beats {
-        insert_arc(pool, arc).await?;
+        insert_arc_in_tx(conn, arc).await?;
         for beat in beats {
-            insert_master_beat(pool, beat).await?;
+            insert_master_beat_in_tx(conn, beat).await?;
         }
     }
 
-    record_master_outline_tree_event(pool, outline, arcs_with_beats).await
+    record_master_outline_tree_event_in_tx(conn, outline, arcs_with_beats).await
 }
 
 pub async fn record_master_outline_tree_event(
@@ -251,8 +291,28 @@ pub async fn record_master_outline_tree_event(
     let expected_version = event_store
         .aggregate_version(AggregateId(outline.novel_id.0))
         .await?;
+    let event = master_outline_tree_envelope(outline, arcs_with_beats, expected_version)?;
+    event_store.append(&event, expected_version).await
+}
+
+async fn record_master_outline_tree_event_in_tx(
+    conn: &mut SqliteConnection,
+    outline: &MasterOutlineRow,
+    arcs_with_beats: &[(ArcRow, Vec<MasterBeatRow>)],
+) -> Result<()> {
+    let expected_version =
+        crate::EventStore::aggregate_version_in_tx(conn, AggregateId(outline.novel_id.0)).await?;
+    let event = master_outline_tree_envelope(outline, arcs_with_beats, expected_version)?;
+    crate::EventStore::append_in_tx(conn, &event, expected_version).await
+}
+
+fn master_outline_tree_envelope(
+    outline: &MasterOutlineRow,
+    arcs_with_beats: &[(ArcRow, Vec<MasterBeatRow>)],
+    expected_version: u64,
+) -> Result<EventEnvelope> {
     let next_version = expected_version + 1;
-    let event = EventEnvelope {
+    Ok(EventEnvelope {
         event_id: EventId::new(),
         novel_id: outline.novel_id,
         aggregate_id: AggregateId(outline.novel_id.0),
@@ -268,8 +328,7 @@ pub async fn record_master_outline_tree_event(
             outline.novel_id.0, outline.id, outline.version, next_version
         ),
         created_at: time::OffsetDateTime::now_utc(),
-    };
-    event_store.append(&event, expected_version).await
+    })
 }
 
 fn master_outline_tree_payload(
@@ -337,6 +396,14 @@ pub async fn list_master_beats(
     pool: &SqlitePool,
     arc_id: uuid::Uuid,
 ) -> Result<Vec<MasterBeatRow>> {
+    let mut conn = pool.acquire().await?;
+    list_master_beats_in_tx(&mut conn, arc_id).await
+}
+
+async fn list_master_beats_in_tx(
+    conn: &mut SqliteConnection,
+    arc_id: uuid::Uuid,
+) -> Result<Vec<MasterBeatRow>> {
     let rows = sqlx::query(
         r#"
         SELECT id, arc_id, beat_type, chapter_slot, anchored, intensity, summary,
@@ -348,7 +415,7 @@ pub async fn list_master_beats(
         "#,
     )
     .bind(arc_id.to_string())
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
     rows.into_iter().map(row_to_beat).collect()
 }
@@ -385,6 +452,14 @@ pub async fn insert_master_outline_snapshot(
     pool: &SqlitePool,
     row: &MasterOutlineSnapshotRow,
 ) -> Result<()> {
+    let mut conn = pool.acquire().await?;
+    insert_master_outline_snapshot_in_tx(&mut conn, row).await
+}
+
+async fn insert_master_outline_snapshot_in_tx(
+    conn: &mut SqliteConnection,
+    row: &MasterOutlineSnapshotRow,
+) -> Result<()> {
     sqlx::query(
         r#"
         INSERT INTO master_outline_snapshots (
@@ -399,22 +474,33 @@ pub async fn insert_master_outline_snapshot(
     .bind(row.triggered_by_chapter.map(|id| id.0.to_string()))
     .bind(&row.outline_json)
     .bind(&row.created_at)
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
     Ok(())
 }
 
+/// 业务行写入与事件追加共享同一个 SQLite 事务（ARCH-04）。
 pub async fn insert_master_outline_snapshot_with_event(
     pool: &SqlitePool,
     novel_id: NovelId,
     row: &MasterOutlineSnapshotRow,
 ) -> Result<()> {
-    insert_master_outline_snapshot(pool, row).await?;
+    let mut tx = pool.begin().await?;
+    let result = insert_master_outline_snapshot_with_event_in_tx(&mut tx, novel_id, row).await;
+    crate::db::commit_or_rollback(tx, result).await
+}
 
-    let event_store = crate::EventStore::new(pool.clone());
-    let expected_version = event_store
-        .aggregate_version(AggregateId(novel_id.0))
-        .await?;
+/// [`insert_master_outline_snapshot_with_event`] 的事务内实现：传入已开启
+/// 事务的连接（`&mut *tx`），不在内部提交。
+pub async fn insert_master_outline_snapshot_with_event_in_tx(
+    conn: &mut SqliteConnection,
+    novel_id: NovelId,
+    row: &MasterOutlineSnapshotRow,
+) -> Result<()> {
+    insert_master_outline_snapshot_in_tx(conn, row).await?;
+
+    let expected_version =
+        crate::EventStore::aggregate_version_in_tx(conn, AggregateId(novel_id.0)).await?;
     let next_version = expected_version + 1;
     let event = EventEnvelope {
         event_id: EventId::new(),
@@ -440,7 +526,7 @@ pub async fn insert_master_outline_snapshot_with_event(
         ),
         created_at: time::OffsetDateTime::now_utc(),
     };
-    event_store.append(&event, expected_version).await
+    crate::EventStore::append_in_tx(conn, &event, expected_version).await
 }
 
 pub async fn list_master_outline_snapshots(
@@ -483,6 +569,14 @@ pub async fn insert_master_outline_branch(
     pool: &SqlitePool,
     row: &MasterOutlineBranchRow,
 ) -> Result<()> {
+    let mut conn = pool.acquire().await?;
+    insert_master_outline_branch_in_tx(&mut conn, row).await
+}
+
+async fn insert_master_outline_branch_in_tx(
+    conn: &mut SqliteConnection,
+    row: &MasterOutlineBranchRow,
+) -> Result<()> {
     sqlx::query(
         r#"
         INSERT INTO master_outline_branches (
@@ -497,22 +591,57 @@ pub async fn insert_master_outline_branch(
     .bind(&row.status)
     .bind(row.merged_from_branch_id.map(|id| id.to_string()))
     .bind(&row.created_at)
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
     Ok(())
 }
 
+/// 业务行写入与事件追加共享同一个 SQLite 事务（ARCH-04）。
 pub async fn insert_master_outline_branch_with_event(
     pool: &SqlitePool,
     novel_id: NovelId,
     row: &MasterOutlineBranchRow,
 ) -> Result<()> {
-    insert_master_outline_branch(pool, row).await?;
-    record_master_outline_branch_event(pool, novel_id, row).await
+    let mut tx = pool.begin().await?;
+    let result = insert_master_outline_branch_with_event_in_tx(&mut tx, novel_id, row).await;
+    crate::db::commit_or_rollback(tx, result).await
 }
 
+/// [`insert_master_outline_branch_with_event`] 的事务内实现：传入已开启
+/// 事务的连接（`&mut *tx`），不在内部提交。
+pub async fn insert_master_outline_branch_with_event_in_tx(
+    conn: &mut SqliteConnection,
+    novel_id: NovelId,
+    row: &MasterOutlineBranchRow,
+) -> Result<()> {
+    insert_master_outline_branch_in_tx(conn, row).await?;
+    record_master_outline_branch_event_in_tx(conn, novel_id, row).await
+}
+
+/// 业务行更新与事件追加共享同一个 SQLite 事务（ARCH-04）。
 pub async fn update_master_outline_branch_status_with_event(
     pool: &SqlitePool,
+    novel_id: NovelId,
+    branch_id: uuid::Uuid,
+    status: &str,
+    merged_from_branch_id: Option<uuid::Uuid>,
+) -> Result<MasterOutlineBranchRow> {
+    let mut tx = pool.begin().await?;
+    let result = update_master_outline_branch_status_with_event_in_tx(
+        &mut tx,
+        novel_id,
+        branch_id,
+        status,
+        merged_from_branch_id,
+    )
+    .await;
+    crate::db::commit_or_rollback(tx, result).await
+}
+
+/// [`update_master_outline_branch_status_with_event`] 的事务内实现：传入已
+/// 开启事务的连接（`&mut *tx`），不在内部提交。
+pub async fn update_master_outline_branch_status_with_event_in_tx(
+    conn: &mut SqliteConnection,
     novel_id: NovelId,
     branch_id: uuid::Uuid,
     status: &str,
@@ -528,11 +657,11 @@ pub async fn update_master_outline_branch_status_with_event(
     .bind(status)
     .bind(merged_from_branch_id.map(|id| id.to_string()))
     .bind(branch_id.to_string())
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
 
-    let row = load_master_outline_branch(pool, branch_id).await?;
-    record_master_outline_branch_event(pool, novel_id, &row).await?;
+    let row = load_master_outline_branch_in_tx(conn, branch_id).await?;
+    record_master_outline_branch_event_in_tx(conn, novel_id, &row).await?;
     Ok(row)
 }
 
@@ -541,8 +670,20 @@ pub async fn merge_master_outline_branch_with_event(
     novel_id: NovelId,
     branch_id: uuid::Uuid,
 ) -> Result<MasterOutlineBranchRow> {
-    let branch = load_master_outline_branch(pool, branch_id).await?;
-    let branch_outline = load_master_outline_by_branch_id(pool, novel_id, branch_id).await?;
+    let mut tx = pool.begin().await?;
+    let result = merge_master_outline_branch_with_event_in_tx(&mut tx, novel_id, branch_id).await;
+    crate::db::commit_or_rollback(tx, result).await
+}
+
+/// [`merge_master_outline_branch_with_event`] 的事务内实现：传入已开启事务
+/// 的连接（`&mut *tx`），不在内部提交。
+pub async fn merge_master_outline_branch_with_event_in_tx(
+    conn: &mut SqliteConnection,
+    novel_id: NovelId,
+    branch_id: uuid::Uuid,
+) -> Result<MasterOutlineBranchRow> {
+    let branch = load_master_outline_branch_in_tx(conn, branch_id).await?;
+    let branch_outline = load_master_outline_by_branch_id_in_tx(conn, novel_id, branch_id).await?;
 
     sqlx::query(
         r#"
@@ -554,7 +695,7 @@ pub async fn merge_master_outline_branch_with_event(
     .bind(time::OffsetDateTime::now_utc().to_string())
     .bind(novel_id.0.to_string())
     .bind(branch_outline.id.to_string())
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
 
     sqlx::query(
@@ -566,20 +707,20 @@ pub async fn merge_master_outline_branch_with_event(
     )
     .bind(time::OffsetDateTime::now_utc().to_string())
     .bind(branch_outline.id.to_string())
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
 
-    let promoted = load_master_outline_by_id(pool, branch_outline.id).await?;
-    let arcs = list_arcs(pool, promoted.id).await?;
+    let promoted = load_master_outline_by_id_in_tx(conn, branch_outline.id).await?;
+    let arcs = list_arcs_in_tx(conn, promoted.id).await?;
     let mut arcs_with_beats = Vec::with_capacity(arcs.len());
     for arc in arcs {
-        let beats = list_master_beats(pool, arc.id).await?;
+        let beats = list_master_beats_in_tx(conn, arc.id).await?;
         arcs_with_beats.push((arc, beats));
     }
-    record_master_outline_tree_event(pool, &promoted, &arcs_with_beats).await?;
+    record_master_outline_tree_event_in_tx(conn, &promoted, &arcs_with_beats).await?;
 
-    update_master_outline_branch_status_with_event(
-        pool,
+    update_master_outline_branch_status_with_event_in_tx(
+        conn,
         novel_id,
         branch.id,
         "Merged",
@@ -594,11 +735,27 @@ pub async fn merge_master_outline_branch_with_selection_with_event(
     branch_id: uuid::Uuid,
     selections: &[BranchMergeSelection],
 ) -> Result<MasterOutlineBranchRow> {
-    let branch = load_master_outline_branch(pool, branch_id).await?;
-    let main_outline = load_master_outline_by_id(pool, branch.parent_outline_id).await?;
-    let branch_outline = load_master_outline_by_branch_id(pool, novel_id, branch_id).await?;
-    let main_arcs = list_arcs(pool, main_outline.id).await?;
-    let branch_arcs = list_arcs(pool, branch_outline.id).await?;
+    let mut tx = pool.begin().await?;
+    let result = merge_master_outline_branch_with_selection_with_event_in_tx(
+        &mut tx, novel_id, branch_id, selections,
+    )
+    .await;
+    crate::db::commit_or_rollback(tx, result).await
+}
+
+/// [`merge_master_outline_branch_with_selection_with_event`] 的事务内实现：
+/// 传入已开启事务的连接（`&mut *tx`），不在内部提交。
+pub async fn merge_master_outline_branch_with_selection_with_event_in_tx(
+    conn: &mut SqliteConnection,
+    novel_id: NovelId,
+    branch_id: uuid::Uuid,
+    selections: &[BranchMergeSelection],
+) -> Result<MasterOutlineBranchRow> {
+    let branch = load_master_outline_branch_in_tx(conn, branch_id).await?;
+    let main_outline = load_master_outline_by_id_in_tx(conn, branch.parent_outline_id).await?;
+    let branch_outline = load_master_outline_by_branch_id_in_tx(conn, novel_id, branch_id).await?;
+    let main_arcs = list_arcs_in_tx(conn, main_outline.id).await?;
+    let branch_arcs = list_arcs_in_tx(conn, branch_outline.id).await?;
     let now = time::OffsetDateTime::now_utc().to_string();
     let merged_outline = MasterOutlineRow {
         id: uuid::Uuid::now_v7(),
@@ -626,10 +783,10 @@ pub async fn merge_master_outline_branch_with_selection_with_event(
     )
     .bind(&now)
     .bind(novel_id.0.to_string())
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
 
-    insert_master_outline(pool, &merged_outline).await?;
+    insert_master_outline_in_tx(conn, &merged_outline).await?;
     let max_len = main_arcs.len().max(branch_arcs.len());
     let mut arcs_with_beats = Vec::new();
     for index in 0..max_len {
@@ -661,14 +818,14 @@ pub async fn merge_master_outline_branch_with_selection_with_event(
             created_at: now.clone(),
             updated_at: now.clone(),
         };
-        insert_arc(pool, &merged_arc).await?;
+        insert_arc_in_tx(conn, &merged_arc).await?;
         let main_beats = if let Some(main_arc) = main_arc {
-            list_master_beats(pool, main_arc.id).await?
+            list_master_beats_in_tx(conn, main_arc.id).await?
         } else {
             Vec::new()
         };
         let branch_beats = if let Some(branch_arc) = branch_arc {
-            list_master_beats(pool, branch_arc.id).await?
+            list_master_beats_in_tx(conn, branch_arc.id).await?
         } else {
             Vec::new()
         };
@@ -764,15 +921,15 @@ pub async fn merge_master_outline_branch_with_selection_with_event(
                 created_at: now.clone(),
                 updated_at: now.clone(),
             };
-            insert_master_beat(pool, &merged_beat).await?;
+            insert_master_beat_in_tx(conn, &merged_beat).await?;
             merged_beats.push(merged_beat);
         }
         arcs_with_beats.push((merged_arc, merged_beats));
     }
-    record_master_outline_tree_event(pool, &merged_outline, &arcs_with_beats).await?;
+    record_master_outline_tree_event_in_tx(conn, &merged_outline, &arcs_with_beats).await?;
 
-    update_master_outline_branch_status_with_event(
-        pool,
+    update_master_outline_branch_status_with_event_in_tx(
+        conn,
         novel_id,
         branch.id,
         "Merged",
@@ -939,6 +1096,15 @@ pub async fn load_master_outline_by_branch_id(
     novel_id: NovelId,
     branch_id: uuid::Uuid,
 ) -> Result<MasterOutlineRow> {
+    let mut conn = pool.acquire().await?;
+    load_master_outline_by_branch_id_in_tx(&mut conn, novel_id, branch_id).await
+}
+
+async fn load_master_outline_by_branch_id_in_tx(
+    conn: &mut SqliteConnection,
+    novel_id: NovelId,
+    branch_id: uuid::Uuid,
+) -> Result<MasterOutlineRow> {
     let row = sqlx::query(
         r#"
         SELECT id, novel_id, branch_id, version, title, premise, ending_anchor,
@@ -951,13 +1117,21 @@ pub async fn load_master_outline_by_branch_id(
     )
     .bind(novel_id.0.to_string())
     .bind(branch_id.to_string())
-    .fetch_one(pool)
+    .fetch_one(&mut *conn)
     .await?;
     row_to_outline(row)
 }
 
 pub async fn load_master_outline_by_id(
     pool: &SqlitePool,
+    outline_id: uuid::Uuid,
+) -> Result<MasterOutlineRow> {
+    let mut conn = pool.acquire().await?;
+    load_master_outline_by_id_in_tx(&mut conn, outline_id).await
+}
+
+async fn load_master_outline_by_id_in_tx(
+    conn: &mut SqliteConnection,
     outline_id: uuid::Uuid,
 ) -> Result<MasterOutlineRow> {
     let row = sqlx::query(
@@ -969,13 +1143,21 @@ pub async fn load_master_outline_by_id(
         "#,
     )
     .bind(outline_id.to_string())
-    .fetch_one(pool)
+    .fetch_one(&mut *conn)
     .await?;
     row_to_outline(row)
 }
 
 pub async fn load_master_outline_branch(
     pool: &SqlitePool,
+    branch_id: uuid::Uuid,
+) -> Result<MasterOutlineBranchRow> {
+    let mut conn = pool.acquire().await?;
+    load_master_outline_branch_in_tx(&mut conn, branch_id).await
+}
+
+async fn load_master_outline_branch_in_tx(
+    conn: &mut SqliteConnection,
     branch_id: uuid::Uuid,
 ) -> Result<MasterOutlineBranchRow> {
     let row = sqlx::query(
@@ -986,20 +1168,18 @@ pub async fn load_master_outline_branch(
         "#,
     )
     .bind(branch_id.to_string())
-    .fetch_one(pool)
+    .fetch_one(&mut *conn)
     .await?;
     row_to_branch(row)
 }
 
-async fn record_master_outline_branch_event(
-    pool: &SqlitePool,
+async fn record_master_outline_branch_event_in_tx(
+    conn: &mut SqliteConnection,
     novel_id: NovelId,
     row: &MasterOutlineBranchRow,
 ) -> Result<()> {
-    let event_store = crate::EventStore::new(pool.clone());
-    let expected_version = event_store
-        .aggregate_version(AggregateId(novel_id.0))
-        .await?;
+    let expected_version =
+        crate::EventStore::aggregate_version_in_tx(conn, AggregateId(novel_id.0)).await?;
     let next_version = expected_version + 1;
     let event = EventEnvelope {
         event_id: EventId::new(),
@@ -1025,7 +1205,7 @@ async fn record_master_outline_branch_event(
         ),
         created_at: time::OffsetDateTime::now_utc(),
     };
-    event_store.append(&event, expected_version).await
+    crate::EventStore::append_in_tx(conn, &event, expected_version).await
 }
 
 pub async fn list_master_outline_branches(
@@ -1072,6 +1252,14 @@ pub async fn insert_chapter_anchor(pool: &SqlitePool, row: &ChapterAnchorRow) ->
 }
 
 pub async fn upsert_chapter_anchor(pool: &SqlitePool, row: &ChapterAnchorRow) -> Result<()> {
+    let mut conn = pool.acquire().await?;
+    upsert_chapter_anchor_in_tx(&mut conn, row).await
+}
+
+async fn upsert_chapter_anchor_in_tx(
+    conn: &mut SqliteConnection,
+    row: &ChapterAnchorRow,
+) -> Result<()> {
     sqlx::query(
         r#"
         INSERT INTO chapter_anchor (
@@ -1095,22 +1283,33 @@ pub async fn upsert_chapter_anchor(pool: &SqlitePool, row: &ChapterAnchorRow) ->
     )
     .bind(row.fidelity_score)
     .bind(&row.created_at)
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
     Ok(())
 }
 
+/// 业务行写入与事件追加共享同一个 SQLite 事务（ARCH-04）。
 pub async fn insert_chapter_anchor_with_event(
     pool: &SqlitePool,
     novel_id: NovelId,
     row: &ChapterAnchorRow,
 ) -> Result<()> {
-    upsert_chapter_anchor(pool, row).await?;
+    let mut tx = pool.begin().await?;
+    let result = insert_chapter_anchor_with_event_in_tx(&mut tx, novel_id, row).await;
+    crate::db::commit_or_rollback(tx, result).await
+}
 
-    let event_store = crate::EventStore::new(pool.clone());
-    let expected_version = event_store
-        .aggregate_version(AggregateId(novel_id.0))
-        .await?;
+/// [`insert_chapter_anchor_with_event`] 的事务内实现：传入已开启事务的连接
+/// （`&mut *tx`），不在内部提交。
+pub async fn insert_chapter_anchor_with_event_in_tx(
+    conn: &mut SqliteConnection,
+    novel_id: NovelId,
+    row: &ChapterAnchorRow,
+) -> Result<()> {
+    upsert_chapter_anchor_in_tx(conn, row).await?;
+
+    let expected_version =
+        crate::EventStore::aggregate_version_in_tx(conn, AggregateId(novel_id.0)).await?;
     let next_version = expected_version + 1;
     let event = EventEnvelope {
         event_id: EventId::new(),
@@ -1137,7 +1336,7 @@ pub async fn insert_chapter_anchor_with_event(
         ),
         created_at: time::OffsetDateTime::now_utc(),
     };
-    event_store.append(&event, expected_version).await
+    crate::EventStore::append_in_tx(conn, &event, expected_version).await
 }
 
 pub async fn list_chapter_anchors(

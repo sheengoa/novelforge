@@ -2,7 +2,7 @@ use anyhow::{ensure, Result};
 use novelforge_core::events::{Actor, DomainEventType, EventEnvelope};
 use novelforge_core::ids::{AggregateId, CorrelationId, EventId};
 use novelforge_core::ids::{ChapterId, NovelId};
-use sqlx::{Row, SqlitePool};
+use sqlx::{Row, SqliteConnection, SqlitePool};
 use time::OffsetDateTime;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +23,14 @@ pub struct InterventionRow {
 }
 
 pub async fn insert_intervention(pool: &SqlitePool, row: &InterventionRow) -> Result<()> {
+    let mut conn = pool.acquire().await?;
+    insert_intervention_in_tx(&mut conn, row).await
+}
+
+async fn insert_intervention_in_tx(
+    conn: &mut SqliteConnection,
+    row: &InterventionRow,
+) -> Result<()> {
     sqlx::query(
         r#"
         INSERT INTO interventions (
@@ -45,25 +53,38 @@ pub async fn insert_intervention(pool: &SqlitePool, row: &InterventionRow) -> Re
     .bind(&row.created_at)
     .bind(&row.updated_at)
     .bind(&row.resolved_at)
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
 
     Ok(())
 }
 
+/// 业务行写入与事件追加共享同一个 SQLite 事务（ARCH-04）。
 pub async fn insert_intervention_with_event(
     pool: &SqlitePool,
     row: &InterventionRow,
 ) -> Result<()> {
-    insert_intervention(pool, row).await?;
-    record_intervention_event(pool, row).await
+    let mut tx = pool.begin().await?;
+    let result = insert_intervention_with_event_in_tx(&mut tx, row).await;
+    crate::db::commit_or_rollback(tx, result).await
 }
 
-async fn record_intervention_event(pool: &SqlitePool, row: &InterventionRow) -> Result<()> {
-    let event_store = crate::EventStore::new(pool.clone());
-    let expected_version = event_store
-        .aggregate_version(AggregateId(row.novel_id.0))
-        .await?;
+/// [`insert_intervention_with_event`] 的事务内实现：传入已开启事务的连接
+/// （`&mut *tx`），不在内部提交。
+pub async fn insert_intervention_with_event_in_tx(
+    conn: &mut SqliteConnection,
+    row: &InterventionRow,
+) -> Result<()> {
+    insert_intervention_in_tx(conn, row).await?;
+    record_intervention_event_in_tx(conn, row).await
+}
+
+async fn record_intervention_event_in_tx(
+    conn: &mut SqliteConnection,
+    row: &InterventionRow,
+) -> Result<()> {
+    let expected_version =
+        crate::EventStore::aggregate_version_in_tx(conn, AggregateId(row.novel_id.0)).await?;
     let next_version = expected_version + 1;
     let event = EventEnvelope {
         event_id: EventId::new(),
@@ -96,7 +117,7 @@ async fn record_intervention_event(pool: &SqlitePool, row: &InterventionRow) -> 
         ),
         created_at: OffsetDateTime::now_utc(),
     };
-    event_store.append(&event, expected_version).await
+    crate::EventStore::append_in_tx(conn, &event, expected_version).await
 }
 
 pub async fn list_interventions_for_novel(
@@ -129,6 +150,16 @@ pub async fn resolve_intervention_with_note(
     decision: &str,
     decision_note: Option<&str>,
 ) -> Result<()> {
+    let mut conn = pool.acquire().await?;
+    resolve_intervention_with_note_in_tx(&mut conn, id, decision, decision_note).await
+}
+
+async fn resolve_intervention_with_note_in_tx(
+    conn: &mut SqliteConnection,
+    id: uuid::Uuid,
+    decision: &str,
+    decision_note: Option<&str>,
+) -> Result<()> {
     let now = now_timestamp();
     sqlx::query(
         r#"
@@ -142,12 +173,13 @@ pub async fn resolve_intervention_with_note(
     .bind(&now)
     .bind(&now)
     .bind(id.to_string())
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
 
     Ok(())
 }
 
+/// 业务行更新与事件追加共享同一个 SQLite 事务（ARCH-04）。
 pub async fn resolve_intervention_with_event(
     pool: &SqlitePool,
     novel_id: NovelId,
@@ -155,18 +187,36 @@ pub async fn resolve_intervention_with_event(
     decision: &str,
     decision_note: Option<&str>,
 ) -> Result<()> {
-    resolve_intervention_with_note(pool, id, decision, decision_note).await?;
-    let row = load_intervention(pool, id).await?;
+    let mut tx = pool.begin().await?;
+    let result =
+        resolve_intervention_with_event_in_tx(&mut tx, novel_id, id, decision, decision_note).await;
+    crate::db::commit_or_rollback(tx, result).await
+}
+
+/// [`resolve_intervention_with_event`] 的事务内实现：传入已开启事务的连接
+/// （`&mut *tx`），不在内部提交。
+pub async fn resolve_intervention_with_event_in_tx(
+    conn: &mut SqliteConnection,
+    novel_id: NovelId,
+    id: uuid::Uuid,
+    decision: &str,
+    decision_note: Option<&str>,
+) -> Result<()> {
+    resolve_intervention_with_note_in_tx(conn, id, decision, decision_note).await?;
+    let row = load_intervention_in_tx(conn, id).await?;
     ensure!(
         row.novel_id == novel_id,
         "intervention {id} does not belong to novel {}",
         novel_id.0
     );
-    record_intervention_event(pool, &row).await?;
+    record_intervention_event_in_tx(conn, &row).await?;
     Ok(())
 }
 
-async fn load_intervention(pool: &SqlitePool, id: uuid::Uuid) -> Result<InterventionRow> {
+async fn load_intervention_in_tx(
+    conn: &mut SqliteConnection,
+    id: uuid::Uuid,
+) -> Result<InterventionRow> {
     let row = sqlx::query(
         r#"
         SELECT id, novel_id, chapter_id, point, label, description, actions_json,
@@ -176,7 +226,7 @@ async fn load_intervention(pool: &SqlitePool, id: uuid::Uuid) -> Result<Interven
         "#,
     )
     .bind(id.to_string())
-    .fetch_one(pool)
+    .fetch_one(&mut *conn)
     .await?;
     row_to_intervention(row)
 }

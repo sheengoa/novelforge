@@ -4,7 +4,7 @@ use novelforge_core::{
     ids::{AggregateId, CandidateArtifactId, CorrelationId, EventId, JobId, NovelId},
 };
 use serde_json::Value;
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 use time::OffsetDateTime;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,8 +26,24 @@ impl JobStatus {
     }
 }
 
+/// 业务行写入与事件追加共享同一个 SQLite 事务：事件追加失败时任务行写入
+/// 一并回滚（ARCH-04）。INSERT OR IGNORE 未命中（幂等重放）则不写事件。
 pub async fn create_job_if_absent(
     pool: &SqlitePool,
+    job_id: JobId,
+    novel_id: NovelId,
+    status: JobStatus,
+    payload: &Value,
+) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    let result = create_job_if_absent_in_tx(&mut tx, job_id, novel_id, status, payload).await;
+    crate::db::commit_or_rollback(tx, result).await
+}
+
+/// [`create_job_if_absent`] 的事务内实现：传入已开启事务的连接（`&mut *tx`），
+/// 不在内部提交。
+pub async fn create_job_if_absent_in_tx(
+    conn: &mut SqliteConnection,
     job_id: JobId,
     novel_id: NovelId,
     status: JobStatus,
@@ -47,17 +63,30 @@ pub async fn create_job_if_absent(
     .bind(serde_json::to_string(payload)?)
     .bind(now.clone())
     .bind(now)
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
 
     if result.rows_affected() > 0 {
-        record_workflow_job_created_event(pool, job_id, novel_id, status, payload).await?;
+        record_workflow_job_created_event_in_tx(conn, job_id, novel_id, status, payload).await?;
     }
 
     Ok(())
 }
 
+/// 业务行更新与事件追加共享同一个 SQLite 事务（ARCH-04）。
 pub async fn update_job_status(pool: &SqlitePool, job_id: JobId, status: JobStatus) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    let result = update_job_status_in_tx(&mut tx, job_id, status).await;
+    crate::db::commit_or_rollback(tx, result).await
+}
+
+/// [`update_job_status`] 的事务内实现：传入已开启事务的连接（`&mut *tx`），
+/// 不在内部提交。
+pub async fn update_job_status_in_tx(
+    conn: &mut SqliteConnection,
+    job_id: JobId,
+    status: JobStatus,
+) -> Result<()> {
     let result = sqlx::query(
         r#"
         UPDATE jobs
@@ -68,21 +97,37 @@ pub async fn update_job_status(pool: &SqlitePool, job_id: JobId, status: JobStat
     .bind(status.as_str())
     .bind(now_nanos())
     .bind(job_id.0.to_string())
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
 
     if result.rows_affected() > 0 {
-        if let Some((novel_id, payload)) = load_job_event_context(pool, job_id).await? {
-            record_workflow_job_status_updated_event(pool, job_id, novel_id, status, &payload)
-                .await?;
+        if let Some((novel_id, payload)) = load_job_event_context_in_tx(conn, job_id).await? {
+            record_workflow_job_status_updated_event_in_tx(
+                conn, job_id, novel_id, status, &payload,
+            )
+            .await?;
         }
     }
 
     Ok(())
 }
 
+/// 业务行更新与事件追加共享同一个 SQLite 事务（ARCH-04）。
 pub async fn update_job_status_and_payload(
     pool: &SqlitePool,
+    job_id: JobId,
+    status: JobStatus,
+    payload: &Value,
+) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    let result = update_job_status_and_payload_in_tx(&mut tx, job_id, status, payload).await;
+    crate::db::commit_or_rollback(tx, result).await
+}
+
+/// [`update_job_status_and_payload`] 的事务内实现：传入已开启事务的连接
+/// （`&mut *tx`），不在内部提交。
+pub async fn update_job_status_and_payload_in_tx(
+    conn: &mut SqliteConnection,
     job_id: JobId,
     status: JobStatus,
     payload: &Value,
@@ -98,12 +143,12 @@ pub async fn update_job_status_and_payload(
     .bind(serde_json::to_string(payload)?)
     .bind(now_nanos())
     .bind(job_id.0.to_string())
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
 
     if result.rows_affected() > 0 {
-        if let Some((novel_id, _)) = load_job_event_context(pool, job_id).await? {
-            record_workflow_job_status_updated_event(pool, job_id, novel_id, status, payload)
+        if let Some((novel_id, _)) = load_job_event_context_in_tx(conn, job_id).await? {
+            record_workflow_job_status_updated_event_in_tx(conn, job_id, novel_id, status, payload)
                 .await?;
         }
     }
@@ -125,8 +170,34 @@ pub async fn load_job_status(pool: &SqlitePool, job_id: JobId) -> Result<Option<
     .map_err(Into::into)
 }
 
+/// 业务行写入与事件追加共享同一个 SQLite 事务（ARCH-04）。
 pub async fn save_candidate_artifact_if_absent(
     pool: &SqlitePool,
+    candidate_artifact_id: CandidateArtifactId,
+    novel_id: NovelId,
+    job_id: JobId,
+    artifact_type: &str,
+    payload: &Value,
+    status: &str,
+) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    let result = save_candidate_artifact_if_absent_in_tx(
+        &mut tx,
+        candidate_artifact_id,
+        novel_id,
+        job_id,
+        artifact_type,
+        payload,
+        status,
+    )
+    .await;
+    crate::db::commit_or_rollback(tx, result).await
+}
+
+/// [`save_candidate_artifact_if_absent`] 的事务内实现：传入已开启事务的
+/// 连接（`&mut *tx`），不在内部提交。
+pub async fn save_candidate_artifact_if_absent_in_tx(
+    conn: &mut SqliteConnection,
     candidate_artifact_id: CandidateArtifactId,
     novel_id: NovelId,
     job_id: JobId,
@@ -160,12 +231,12 @@ pub async fn save_candidate_artifact_if_absent(
     .bind(status)
     .bind(now.clone())
     .bind(now)
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
 
     if result.rows_affected() > 0 {
-        record_candidate_artifact_saved_event(
-            pool,
+        record_candidate_artifact_saved_event_in_tx(
+            conn,
             candidate_artifact_id,
             novel_id,
             job_id,
@@ -366,8 +437,8 @@ fn now_nanos() -> String {
     format!("{:019}", OffsetDateTime::now_utc().unix_timestamp_nanos())
 }
 
-async fn load_job_event_context(
-    pool: &SqlitePool,
+async fn load_job_event_context_in_tx(
+    conn: &mut SqliteConnection,
     job_id: JobId,
 ) -> Result<Option<(NovelId, Value)>> {
     let row = sqlx::query_as::<_, (String, Option<String>)>(
@@ -378,7 +449,7 @@ async fn load_job_event_context(
         "#,
     )
     .bind(job_id.0.to_string())
-    .fetch_optional(pool)
+    .fetch_optional(&mut *conn)
     .await?;
 
     row.map(|(novel_id, payload_json)| {
@@ -393,15 +464,15 @@ async fn load_job_event_context(
     .transpose()
 }
 
-async fn record_workflow_job_created_event(
-    pool: &SqlitePool,
+async fn record_workflow_job_created_event_in_tx(
+    conn: &mut SqliteConnection,
     job_id: JobId,
     novel_id: NovelId,
     status: JobStatus,
     payload: &Value,
 ) -> Result<()> {
-    record_workflow_job_event(
-        pool,
+    record_workflow_job_event_in_tx(
+        conn,
         job_id,
         novel_id,
         DomainEventType::WorkflowJobCreated,
@@ -415,15 +486,15 @@ async fn record_workflow_job_created_event(
     .await
 }
 
-async fn record_workflow_job_status_updated_event(
-    pool: &SqlitePool,
+async fn record_workflow_job_status_updated_event_in_tx(
+    conn: &mut SqliteConnection,
     job_id: JobId,
     novel_id: NovelId,
     status: JobStatus,
     payload: &Value,
 ) -> Result<()> {
-    record_workflow_job_event(
-        pool,
+    record_workflow_job_event_in_tx(
+        conn,
         job_id,
         novel_id,
         DomainEventType::WorkflowJobStatusUpdated,
@@ -437,8 +508,8 @@ async fn record_workflow_job_status_updated_event(
     .await
 }
 
-async fn record_workflow_job_event(
-    pool: &SqlitePool,
+async fn record_workflow_job_event_in_tx(
+    conn: &mut SqliteConnection,
     job_id: JobId,
     novel_id: NovelId,
     event_type: DomainEventType,
@@ -446,8 +517,7 @@ async fn record_workflow_job_event(
     idempotency_prefix: &str,
 ) -> Result<()> {
     let aggregate_id = AggregateId(job_id.0);
-    let event_store = crate::EventStore::new(pool.clone());
-    let expected_version = event_store.aggregate_version(aggregate_id).await?;
+    let expected_version = crate::EventStore::aggregate_version_in_tx(conn, aggregate_id).await?;
     let next_version = expected_version + 1;
     let event = EventEnvelope {
         event_id: EventId::new(),
@@ -463,11 +533,11 @@ async fn record_workflow_job_event(
         idempotency_key: format!("{idempotency_prefix}:{}:event-v{}", job_id.0, next_version),
         created_at: OffsetDateTime::now_utc(),
     };
-    event_store.append(&event, expected_version).await
+    crate::EventStore::append_in_tx(conn, &event, expected_version).await
 }
 
-async fn record_candidate_artifact_saved_event(
-    pool: &SqlitePool,
+async fn record_candidate_artifact_saved_event_in_tx(
+    conn: &mut SqliteConnection,
     candidate_artifact_id: CandidateArtifactId,
     novel_id: NovelId,
     job_id: JobId,
@@ -476,8 +546,7 @@ async fn record_candidate_artifact_saved_event(
     status: &str,
 ) -> Result<()> {
     let aggregate_id = AggregateId(candidate_artifact_id.0);
-    let event_store = crate::EventStore::new(pool.clone());
-    let expected_version = event_store.aggregate_version(aggregate_id).await?;
+    let expected_version = crate::EventStore::aggregate_version_in_tx(conn, aggregate_id).await?;
     let next_version = expected_version + 1;
     let event = EventEnvelope {
         event_id: EventId::new(),
@@ -502,7 +571,7 @@ async fn record_candidate_artifact_saved_event(
         ),
         created_at: OffsetDateTime::now_utc(),
     };
-    event_store.append(&event, expected_version).await
+    crate::EventStore::append_in_tx(conn, &event, expected_version).await
 }
 
 #[cfg(test)]

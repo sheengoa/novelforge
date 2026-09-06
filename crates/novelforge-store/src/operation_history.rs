@@ -3,7 +3,7 @@ use novelforge_core::{
     events::{Actor, DomainEventType, EventEnvelope},
     ids::{AggregateId, CorrelationId, EventId, NovelId},
 };
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -29,6 +29,7 @@ pub async fn record_operation(
         .map(|_| ())
 }
 
+/// 业务行写入与事件追加共享同一个 SQLite 事务（ARCH-04）。
 pub async fn record_operation_for_novel(
     pool: &SqlitePool,
     novel_id: NovelId,
@@ -37,12 +38,39 @@ pub async fn record_operation_for_novel(
     message: &str,
     payload: serde_json::Value,
 ) -> Result<()> {
-    let operation_id = insert_operation(pool, kind, status, message, payload.clone()).await?;
-    record_operation_event(pool, novel_id, operation_id, kind, status, message, payload).await
+    let mut tx = pool.begin().await?;
+    let result =
+        record_operation_for_novel_in_tx(&mut tx, novel_id, kind, status, message, payload).await;
+    crate::db::commit_or_rollback(tx, result).await
+}
+
+/// [`record_operation_for_novel`] 的事务内实现：传入已开启事务的连接
+/// （`&mut *tx`），不在内部提交。
+pub async fn record_operation_for_novel_in_tx(
+    conn: &mut SqliteConnection,
+    novel_id: NovelId,
+    kind: &str,
+    status: &str,
+    message: &str,
+    payload: serde_json::Value,
+) -> Result<()> {
+    let operation_id = insert_operation_in_tx(conn, kind, status, message, payload.clone()).await?;
+    record_operation_event_in_tx(conn, novel_id, operation_id, kind, status, message, payload).await
 }
 
 async fn insert_operation(
     pool: &SqlitePool,
+    kind: &str,
+    status: &str,
+    message: &str,
+    payload: serde_json::Value,
+) -> Result<Uuid> {
+    let mut conn = pool.acquire().await?;
+    insert_operation_in_tx(&mut conn, kind, status, message, payload).await
+}
+
+async fn insert_operation_in_tx(
+    conn: &mut SqliteConnection,
     kind: &str,
     status: &str,
     message: &str,
@@ -70,14 +98,14 @@ async fn insert_operation(
     .bind(message)
     .bind(serde_json::to_string(&payload)?)
     .bind(now)
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
 
     Ok(operation_id)
 }
 
-async fn record_operation_event(
-    pool: &SqlitePool,
+async fn record_operation_event_in_tx(
+    conn: &mut SqliteConnection,
     novel_id: NovelId,
     operation_id: Uuid,
     kind: &str,
@@ -86,8 +114,7 @@ async fn record_operation_event(
     payload: serde_json::Value,
 ) -> Result<()> {
     let aggregate_id = AggregateId(operation_id);
-    let event_store = crate::EventStore::new(pool.clone());
-    let expected_version = event_store.aggregate_version(aggregate_id).await?;
+    let expected_version = crate::EventStore::aggregate_version_in_tx(conn, aggregate_id).await?;
     let next_version = expected_version + 1;
     let event = EventEnvelope {
         event_id: EventId::new(),
@@ -109,7 +136,7 @@ async fn record_operation_event(
         idempotency_key: format!("operation-recorded:{operation_id}:event-v{next_version}"),
         created_at: OffsetDateTime::now_utc(),
     };
-    event_store.append(&event, expected_version).await
+    crate::EventStore::append_in_tx(conn, &event, expected_version).await
 }
 
 pub async fn list_operations(pool: &SqlitePool, limit: u32) -> Result<Vec<OperationHistoryRow>> {

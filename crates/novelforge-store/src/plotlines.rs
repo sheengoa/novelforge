@@ -2,7 +2,7 @@ use anyhow::Result;
 use novelforge_core::events::{Actor, DomainEventType, EventEnvelope};
 use novelforge_core::ids::{AggregateId, CorrelationId, EventId};
 use novelforge_core::ids::{ChapterId, NovelId};
-use sqlx::{Row, SqlitePool};
+use sqlx::{Row, SqliteConnection, SqlitePool};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlotLineRow {
@@ -31,6 +31,11 @@ pub struct DeviationLogRow {
 }
 
 pub async fn upsert_plot_line(pool: &SqlitePool, row: &PlotLineRow) -> Result<()> {
+    let mut conn = pool.acquire().await?;
+    upsert_plot_line_in_tx(&mut conn, row).await
+}
+
+async fn upsert_plot_line_in_tx(conn: &mut SqliteConnection, row: &PlotLineRow) -> Result<()> {
     sqlx::query(
         r#"
         INSERT INTO plot_lines (
@@ -57,18 +62,28 @@ pub async fn upsert_plot_line(pool: &SqlitePool, row: &PlotLineRow) -> Result<()
     .bind(row.last_chapter_progressed.map(|value| value as i64))
     .bind(row.forget_risk_score)
     .bind(&row.notes_json)
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
     Ok(())
 }
 
+/// 业务行写入与事件追加共享同一个 SQLite 事务（ARCH-04）。
 pub async fn upsert_plot_line_with_event(pool: &SqlitePool, row: &PlotLineRow) -> Result<()> {
-    upsert_plot_line(pool, row).await?;
+    let mut tx = pool.begin().await?;
+    let result = upsert_plot_line_with_event_in_tx(&mut tx, row).await;
+    crate::db::commit_or_rollback(tx, result).await
+}
 
-    let event_store = crate::EventStore::new(pool.clone());
-    let expected_version = event_store
-        .aggregate_version(AggregateId(row.novel_id.0))
-        .await?;
+/// [`upsert_plot_line_with_event`] 的事务内实现：传入已开启事务的连接
+/// （`&mut *tx`），不在内部提交。
+pub async fn upsert_plot_line_with_event_in_tx(
+    conn: &mut SqliteConnection,
+    row: &PlotLineRow,
+) -> Result<()> {
+    upsert_plot_line_in_tx(conn, row).await?;
+
+    let expected_version =
+        crate::EventStore::aggregate_version_in_tx(conn, AggregateId(row.novel_id.0)).await?;
     let next_version = expected_version + 1;
     let event = EventEnvelope {
         event_id: EventId::new(),
@@ -97,7 +112,7 @@ pub async fn upsert_plot_line_with_event(pool: &SqlitePool, row: &PlotLineRow) -
         ),
         created_at: time::OffsetDateTime::now_utc(),
     };
-    event_store.append(&event, expected_version).await
+    crate::EventStore::append_in_tx(conn, &event, expected_version).await
 }
 
 pub async fn list_plot_lines(pool: &SqlitePool, novel_id: NovelId) -> Result<Vec<PlotLineRow>> {
@@ -117,6 +132,14 @@ pub async fn list_plot_lines(pool: &SqlitePool, novel_id: NovelId) -> Result<Vec
 }
 
 pub async fn insert_deviation_log(pool: &SqlitePool, row: &DeviationLogRow) -> Result<()> {
+    let mut conn = pool.acquire().await?;
+    insert_deviation_log_in_tx(&mut conn, row).await
+}
+
+async fn insert_deviation_log_in_tx(
+    conn: &mut SqliteConnection,
+    row: &DeviationLogRow,
+) -> Result<()> {
     sqlx::query(
         r#"
         INSERT INTO deviation_log (
@@ -135,29 +158,40 @@ pub async fn insert_deviation_log(pool: &SqlitePool, row: &DeviationLogRow) -> R
     .bind(&row.resolution)
     .bind(&row.resolved_at)
     .bind(&row.created_at)
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
     Ok(())
 }
 
+/// 业务行写入与事件追加共享同一个 SQLite 事务（ARCH-04）。
 pub async fn insert_deviation_log_with_event(
     pool: &SqlitePool,
     novel_id: NovelId,
     row: &DeviationLogRow,
 ) -> Result<()> {
-    insert_deviation_log(pool, row).await?;
-    record_deviation_log_event(pool, novel_id, row).await
+    let mut tx = pool.begin().await?;
+    let result = insert_deviation_log_with_event_in_tx(&mut tx, novel_id, row).await;
+    crate::db::commit_or_rollback(tx, result).await
 }
 
-async fn record_deviation_log_event(
-    pool: &SqlitePool,
+/// [`insert_deviation_log_with_event`] 的事务内实现：传入已开启事务的连接
+/// （`&mut *tx`），不在内部提交。
+pub async fn insert_deviation_log_with_event_in_tx(
+    conn: &mut SqliteConnection,
     novel_id: NovelId,
     row: &DeviationLogRow,
 ) -> Result<()> {
-    let event_store = crate::EventStore::new(pool.clone());
-    let expected_version = event_store
-        .aggregate_version(AggregateId(novel_id.0))
-        .await?;
+    insert_deviation_log_in_tx(conn, row).await?;
+    record_deviation_log_event_in_tx(conn, novel_id, row).await
+}
+
+async fn record_deviation_log_event_in_tx(
+    conn: &mut SqliteConnection,
+    novel_id: NovelId,
+    row: &DeviationLogRow,
+) -> Result<()> {
+    let expected_version =
+        crate::EventStore::aggregate_version_in_tx(conn, AggregateId(novel_id.0)).await?;
     let next_version = expected_version + 1;
     let event = EventEnvelope {
         event_id: EventId::new(),
@@ -186,11 +220,20 @@ async fn record_deviation_log_event(
         ),
         created_at: time::OffsetDateTime::now_utc(),
     };
-    event_store.append(&event, expected_version).await
+    crate::EventStore::append_in_tx(conn, &event, expected_version).await
 }
 
 pub async fn resolve_deviation_log(
     pool: &SqlitePool,
+    id: uuid::Uuid,
+    resolution: &str,
+) -> Result<()> {
+    let mut conn = pool.acquire().await?;
+    resolve_deviation_log_in_tx(&mut conn, id, resolution).await
+}
+
+async fn resolve_deviation_log_in_tx(
+    conn: &mut SqliteConnection,
     id: uuid::Uuid,
     resolution: &str,
 ) -> Result<()> {
@@ -205,23 +248,40 @@ pub async fn resolve_deviation_log(
     .bind(resolution)
     .bind(now)
     .bind(id.to_string())
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
     Ok(())
 }
 
+/// 业务行更新与事件追加共享同一个 SQLite 事务（ARCH-04）。
 pub async fn resolve_deviation_log_with_event(
     pool: &SqlitePool,
     novel_id: NovelId,
     id: uuid::Uuid,
     resolution: &str,
 ) -> Result<()> {
-    resolve_deviation_log(pool, id, resolution).await?;
-    let row = load_deviation_log(pool, id).await?;
-    record_deviation_log_event(pool, novel_id, &row).await
+    let mut tx = pool.begin().await?;
+    let result = resolve_deviation_log_with_event_in_tx(&mut tx, novel_id, id, resolution).await;
+    crate::db::commit_or_rollback(tx, result).await
 }
 
-async fn load_deviation_log(pool: &SqlitePool, id: uuid::Uuid) -> Result<DeviationLogRow> {
+/// [`resolve_deviation_log_with_event`] 的事务内实现：传入已开启事务的
+/// 连接（`&mut *tx`），不在内部提交。
+pub async fn resolve_deviation_log_with_event_in_tx(
+    conn: &mut SqliteConnection,
+    novel_id: NovelId,
+    id: uuid::Uuid,
+    resolution: &str,
+) -> Result<()> {
+    resolve_deviation_log_in_tx(conn, id, resolution).await?;
+    let row = load_deviation_log_in_tx(conn, id).await?;
+    record_deviation_log_event_in_tx(conn, novel_id, &row).await
+}
+
+async fn load_deviation_log_in_tx(
+    conn: &mut SqliteConnection,
+    id: uuid::Uuid,
+) -> Result<DeviationLogRow> {
     let row = sqlx::query(
         r#"
         SELECT id, chapter_id, beat_id, severity, category, description,
@@ -231,7 +291,7 @@ async fn load_deviation_log(pool: &SqlitePool, id: uuid::Uuid) -> Result<Deviati
         "#,
     )
     .bind(id.to_string())
-    .fetch_one(pool)
+    .fetch_one(&mut *conn)
     .await?;
     row_to_deviation(row)
 }

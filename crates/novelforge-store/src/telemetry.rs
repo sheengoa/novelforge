@@ -9,7 +9,7 @@ use novelforge_core::{
     events::{Actor, DomainEventType, EventEnvelope},
     ids::{AggregateId, CorrelationId, EventId, NovelId},
 };
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -26,7 +26,16 @@ pub struct NewLlmCall {
     pub error_kind: Option<String>,
 }
 
+/// 业务行写入与事件追加共享同一个 SQLite 事务（ARCH-04）。
 pub async fn record_llm_call(pool: &SqlitePool, call: NewLlmCall) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    let result = record_llm_call_in_tx(&mut tx, call).await;
+    crate::db::commit_or_rollback(tx, result).await
+}
+
+/// [`record_llm_call`] 的事务内实现：传入已开启事务的连接（`&mut *tx`），
+/// 不在内部提交。
+pub async fn record_llm_call_in_tx(conn: &mut SqliteConnection, call: NewLlmCall) -> Result<()> {
     let total_tokens = call.prompt_tokens + call.completion_tokens;
     let call_id = Uuid::now_v7();
     let trace_id = Uuid::now_v7().to_string();
@@ -67,29 +76,27 @@ pub async fn record_llm_call(pool: &SqlitePool, call: NewLlmCall) -> Result<()> 
     .bind(&call.error_kind)
     .bind(&trace_id)
     .bind(now)
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
 
-    if call.novel_id.is_some() {
-        record_llm_call_event(pool, &call, call_id, total_tokens, &trace_id).await?;
+    if let Some(novel_id) = call.novel_id {
+        record_llm_call_event_in_tx(conn, novel_id, &call, call_id, total_tokens, &trace_id)
+            .await?;
     }
 
     Ok(())
 }
 
-async fn record_llm_call_event(
-    pool: &SqlitePool,
+async fn record_llm_call_event_in_tx(
+    conn: &mut SqliteConnection,
+    novel_id: NovelId,
     call: &NewLlmCall,
     call_id: Uuid,
     total_tokens: u64,
     trace_id: &str,
 ) -> Result<()> {
-    let novel_id = call
-        .novel_id
-        .expect("novel_id checked before recording event");
     let aggregate_id = AggregateId(call_id);
-    let event_store = crate::EventStore::new(pool.clone());
-    let expected_version = event_store.aggregate_version(aggregate_id).await?;
+    let expected_version = crate::EventStore::aggregate_version_in_tx(conn, aggregate_id).await?;
     let next_version = expected_version + 1;
     let event = EventEnvelope {
         event_id: EventId::new(),
@@ -118,7 +125,7 @@ async fn record_llm_call_event(
         idempotency_key: format!("llm-call-recorded:{call_id}:event-v{next_version}"),
         created_at: OffsetDateTime::now_utc(),
     };
-    event_store.append(&event, expected_version).await
+    crate::EventStore::append_in_tx(conn, &event, expected_version).await
 }
 
 pub async fn load_diagnostics(pool: &SqlitePool) -> Result<DiagnosticsResponse> {

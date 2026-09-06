@@ -97,6 +97,28 @@ pub async fn connect_memory() -> Result<SqlitePool> {
     connect("sqlite::memory:").await
 }
 
+/// 提交事务；任一内部步骤已失败时先尽力回滚，再透传原错误。
+///
+/// 供"业务行写入 + 事件追加"同事务的 store 函数统一收口（ARCH-04）：
+/// 整个函数要么两表都提交、要么都不提交。
+pub(crate) async fn commit_or_rollback<T>(
+    tx: sqlx::Transaction<'_, sqlx::Sqlite>,
+    result: Result<T>,
+) -> Result<T> {
+    match result {
+        Ok(value) => {
+            tx.commit().await?;
+            Ok(value)
+        }
+        Err(error) => {
+            if let Err(rollback_error) = tx.rollback().await {
+                tracing::warn!(error = %rollback_error, "事务回滚失败");
+            }
+            Err(error)
+        }
+    }
+}
+
 fn create_sqlite_parent_dir(database_url: &str) -> Result<()> {
     let Some(path) = sqlite_file_path(database_url) else {
         return Ok(());

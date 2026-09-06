@@ -3,7 +3,7 @@ use novelforge_core::{
     events::{Actor, DomainEventType, EventEnvelope},
     ids::{AggregateId, CorrelationId, EventId, NovelId},
 };
-use sqlx::{sqlite::SqliteRow, Row, SqlitePool};
+use sqlx::{sqlite::SqliteRow, Row, SqliteConnection, SqlitePool};
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -17,21 +17,41 @@ impl EventStore {
     }
 
     pub async fn append(&self, envelope: &EventEnvelope, expected_version: u64) -> Result<()> {
+        // Single-writer assumption: this store uses one SQLite connection; DB uniqueness
+        // constraints are still the backstop for duplicate aggregate/idempotency writes.
+        let mut tx = self.pool.begin().await?;
+        match Self::append_in_tx(&mut tx, envelope, expected_version).await {
+            Ok(()) => tx.commit().await?,
+            Err(error) => {
+                if let Err(rollback_error) = tx.rollback().await {
+                    tracing::warn!(error = %rollback_error, "event append rollback failed");
+                }
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    /// 在调用方持有的事务所在连接上追加领域事件（传入 `&mut *tx`）。
+    ///
+    /// 校验逻辑与 [`EventStore::append`] 完全一致：幂等键查重、聚合版本
+    /// 连续性、唯一约束兜底；区别在于不在内部开启/提交事务。这样业务行
+    /// 写入与事件追加可以共享同一个 SQLite 事务——事件追加失败时业务行
+    /// 写入一并回滚，消除"业务行已写、事件缺失"的不一致窗口（ARCH-04）。
+    pub async fn append_in_tx(
+        conn: &mut SqliteConnection,
+        envelope: &EventEnvelope,
+        expected_version: u64,
+    ) -> Result<()> {
         if envelope.idempotency_key.trim().is_empty() {
             return Err(anyhow!("idempotency key is required"));
         }
 
-        // Single-writer assumption: this store uses one SQLite connection; DB uniqueness
-        // constraints are still the backstop for duplicate aggregate/idempotency writes.
-        let mut tx = self.pool.begin().await?;
-
-        if let Some(stored) = load_by_idempotency_key(&mut tx, envelope).await? {
+        if let Some(stored) = load_by_idempotency_key(conn, envelope).await? {
             if envelopes_match(&stored, envelope) {
-                tx.commit().await?;
                 return Ok(());
             }
 
-            tx.rollback().await?;
             return Err(anyhow!(
                 "idempotency key already used for a different event"
             ));
@@ -41,11 +61,10 @@ impl EventStore {
             "SELECT COALESCE(MAX(aggregate_version), 0) FROM event_store WHERE aggregate_id = ?",
         )
         .bind(envelope.aggregate_id.0.to_string())
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut *conn)
         .await?;
 
         if current_version as u64 != expected_version {
-            tx.rollback().await?;
             return Err(anyhow!(
                 "expected aggregate version {}, found {}",
                 expected_version,
@@ -57,7 +76,6 @@ impl EventStore {
             .checked_add(1)
             .ok_or_else(|| anyhow!("expected aggregate version overflow"))?;
         if envelope.aggregate_version != next_version {
-            tx.rollback().await?;
             return Err(anyhow!(
                 "event aggregate version {} must be next version {}",
                 envelope.aggregate_version,
@@ -101,24 +119,19 @@ impl EventStore {
         .bind(envelope.correlation_id.0.to_string())
         .bind(envelope.idempotency_key.as_str())
         .bind(created_at)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await;
 
         match insert_result {
-            Ok(_) => {
-                tx.commit().await?;
-                Ok(())
-            }
+            Ok(_) => Ok(()),
             Err(error) => {
                 if is_unique_violation(&error)
-                    && load_by_idempotency_key(&mut tx, envelope)
+                    && load_by_idempotency_key(conn, envelope)
                         .await?
                         .is_some_and(|stored| envelopes_match(&stored, envelope))
                 {
-                    tx.commit().await?;
                     Ok(())
                 } else {
-                    tx.rollback().await?;
                     Err(error.into())
                 }
             }
@@ -178,11 +191,23 @@ impl EventStore {
     }
 
     pub async fn aggregate_version(&self, aggregate_id: AggregateId) -> Result<u64> {
+        let mut conn = self.pool.acquire().await?;
+        Self::aggregate_version_in_tx(&mut conn, aggregate_id).await
+    }
+
+    /// 在调用方持有的事务所在连接上读取聚合当前版本（`MAX(aggregate_version)`）。
+    ///
+    /// 供"业务行写入 + 事件追加"同事务的函数使用：版本读取与事件追加落在
+    /// 同一事务内，避免读到事务外的旧版本快照。
+    pub async fn aggregate_version_in_tx(
+        conn: &mut SqliteConnection,
+        aggregate_id: AggregateId,
+    ) -> Result<u64> {
         let version: i64 = sqlx::query_scalar(
             "SELECT COALESCE(MAX(aggregate_version), 0) FROM event_store WHERE aggregate_id = ?",
         )
         .bind(aggregate_id.0.to_string())
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *conn)
         .await?;
 
         Ok(version as u64)
@@ -190,7 +215,7 @@ impl EventStore {
 }
 
 async fn load_by_idempotency_key(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    conn: &mut SqliteConnection,
     envelope: &EventEnvelope,
 ) -> Result<Option<EventEnvelope>> {
     let row = sqlx::query(
@@ -214,7 +239,7 @@ async fn load_by_idempotency_key(
     )
     .bind(envelope.novel_id.0.to_string())
     .bind(envelope.idempotency_key.as_str())
-    .fetch_optional(&mut **tx)
+    .fetch_optional(&mut *conn)
     .await?;
 
     row.map(row_to_envelope).transpose()

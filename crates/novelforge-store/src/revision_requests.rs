@@ -1,7 +1,7 @@
 use anyhow::Result;
 use novelforge_core::events::{Actor, DomainEventType, EventEnvelope};
 use novelforge_core::ids::{AggregateId, ChapterId, CorrelationId, EventId, JobId, NovelId};
-use sqlx::{Row, SqlitePool};
+use sqlx::{Row, SqliteConnection, SqlitePool};
 use time::OffsetDateTime;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,6 +21,14 @@ pub struct RevisionRequestRow {
 }
 
 pub async fn insert_revision_request(pool: &SqlitePool, row: &RevisionRequestRow) -> Result<()> {
+    let mut conn = pool.acquire().await?;
+    insert_revision_request_in_tx(&mut conn, row).await
+}
+
+async fn insert_revision_request_in_tx(
+    conn: &mut SqliteConnection,
+    row: &RevisionRequestRow,
+) -> Result<()> {
     sqlx::query(
         r#"
         INSERT OR IGNORE INTO revision_requests (
@@ -42,19 +50,32 @@ pub async fn insert_revision_request(pool: &SqlitePool, row: &RevisionRequestRow
     .bind(row.quote_end_char as i64)
     .bind(&row.created_at)
     .bind(&row.updated_at)
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
 
     Ok(())
 }
 
+/// 业务行写入与事件追加共享同一个 SQLite 事务（ARCH-04）。
 pub async fn insert_revision_request_with_event(
     pool: &SqlitePool,
     novel_id: NovelId,
     row: &RevisionRequestRow,
 ) -> Result<()> {
-    insert_revision_request(pool, row).await?;
-    record_revision_request_event(pool, novel_id, row).await
+    let mut tx = pool.begin().await?;
+    let result = insert_revision_request_with_event_in_tx(&mut tx, novel_id, row).await;
+    crate::db::commit_or_rollback(tx, result).await
+}
+
+/// [`insert_revision_request_with_event`] 的事务内实现：传入已开启事务的
+/// 连接（`&mut *tx`），不在内部提交。
+pub async fn insert_revision_request_with_event_in_tx(
+    conn: &mut SqliteConnection,
+    novel_id: NovelId,
+    row: &RevisionRequestRow,
+) -> Result<()> {
+    insert_revision_request_in_tx(conn, row).await?;
+    record_revision_request_event_in_tx(conn, novel_id, row).await
 }
 
 pub async fn list_revision_requests_for_job(
@@ -81,6 +102,17 @@ pub async fn claim_next_revision_request(
     pool: &SqlitePool,
     job_id: JobId,
 ) -> Result<Option<RevisionRequestRow>> {
+    let mut tx = pool.begin().await?;
+    let result = claim_next_revision_request_in_tx(&mut tx, job_id).await;
+    crate::db::commit_or_rollback(tx, result).await
+}
+
+/// [`claim_next_revision_request`] 的事务内实现：SELECT、条件 UPDATE 与
+/// 回读都在给定连接（`&mut *tx`）上执行，不在内部提交。
+async fn claim_next_revision_request_in_tx(
+    conn: &mut SqliteConnection,
+    job_id: JobId,
+) -> Result<Option<RevisionRequestRow>> {
     let Some(id) = sqlx::query_scalar::<_, String>(
         r#"
         SELECT id
@@ -91,7 +123,7 @@ pub async fn claim_next_revision_request(
         "#,
     )
     .bind(job_id.0.to_string())
-    .fetch_optional(pool)
+    .fetch_optional(&mut *conn)
     .await?
     else {
         return Ok(None);
@@ -107,30 +139,52 @@ pub async fn claim_next_revision_request(
     )
     .bind(&now)
     .bind(&id)
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
 
     if result.rows_affected() == 0 {
         return Ok(None);
     }
 
-    load_revision_request(pool, uuid::Uuid::parse_str(&id)?).await
+    load_revision_request_in_tx(conn, uuid::Uuid::parse_str(&id)?).await
 }
 
+/// 业务行领取与事件追加共享同一个 SQLite 事务（ARCH-04）。
 pub async fn claim_next_revision_request_with_event(
     pool: &SqlitePool,
     novel_id: NovelId,
     job_id: JobId,
 ) -> Result<Option<RevisionRequestRow>> {
-    let Some(row) = claim_next_revision_request(pool, job_id).await? else {
+    let mut tx = pool.begin().await?;
+    let result = claim_next_revision_request_with_event_in_tx(&mut tx, novel_id, job_id).await;
+    crate::db::commit_or_rollback(tx, result).await
+}
+
+/// [`claim_next_revision_request_with_event`] 的事务内实现：传入已开启事务
+/// 的连接（`&mut *tx`），不在内部提交。
+pub async fn claim_next_revision_request_with_event_in_tx(
+    conn: &mut SqliteConnection,
+    novel_id: NovelId,
+    job_id: JobId,
+) -> Result<Option<RevisionRequestRow>> {
+    let Some(row) = claim_next_revision_request_in_tx(conn, job_id).await? else {
         return Ok(None);
     };
-    record_revision_request_event(pool, novel_id, &row).await?;
+    record_revision_request_event_in_tx(conn, novel_id, &row).await?;
     Ok(Some(row))
 }
 
 pub async fn complete_revision_request(
     pool: &SqlitePool,
+    id: uuid::Uuid,
+    revision_hunk_id: &str,
+) -> Result<()> {
+    let mut conn = pool.acquire().await?;
+    complete_revision_request_in_tx(&mut conn, id, revision_hunk_id).await
+}
+
+async fn complete_revision_request_in_tx(
+    conn: &mut SqliteConnection,
     id: uuid::Uuid,
     revision_hunk_id: &str,
 ) -> Result<()> {
@@ -144,27 +198,42 @@ pub async fn complete_revision_request(
     .bind(revision_hunk_id)
     .bind(now_timestamp())
     .bind(id.to_string())
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
 
     Ok(())
 }
 
+/// 业务行更新与事件追加共享同一个 SQLite 事务（ARCH-04）。
 pub async fn complete_revision_request_with_event(
     pool: &SqlitePool,
     novel_id: NovelId,
     id: uuid::Uuid,
     revision_hunk_id: &str,
 ) -> Result<()> {
-    complete_revision_request(pool, id, revision_hunk_id).await?;
-    if let Some(row) = load_revision_request(pool, id).await? {
-        record_revision_request_event(pool, novel_id, &row).await?;
+    let mut tx = pool.begin().await?;
+    let result =
+        complete_revision_request_with_event_in_tx(&mut tx, novel_id, id, revision_hunk_id).await;
+    crate::db::commit_or_rollback(tx, result).await
+}
+
+/// [`complete_revision_request_with_event`] 的事务内实现：传入已开启事务的
+/// 连接（`&mut *tx`），不在内部提交。
+pub async fn complete_revision_request_with_event_in_tx(
+    conn: &mut SqliteConnection,
+    novel_id: NovelId,
+    id: uuid::Uuid,
+    revision_hunk_id: &str,
+) -> Result<()> {
+    complete_revision_request_in_tx(conn, id, revision_hunk_id).await?;
+    if let Some(row) = load_revision_request_in_tx(conn, id).await? {
+        record_revision_request_event_in_tx(conn, novel_id, &row).await?;
     }
     Ok(())
 }
 
-async fn load_revision_request(
-    pool: &SqlitePool,
+async fn load_revision_request_in_tx(
+    conn: &mut SqliteConnection,
     id: uuid::Uuid,
 ) -> Result<Option<RevisionRequestRow>> {
     let row = sqlx::query(
@@ -176,7 +245,7 @@ async fn load_revision_request(
         "#,
     )
     .bind(id.to_string())
-    .fetch_optional(pool)
+    .fetch_optional(&mut *conn)
     .await?;
 
     row.map(row_to_revision_request).transpose()
@@ -191,8 +260,28 @@ pub async fn record_revision_request_event(
     let expected_version = event_store
         .aggregate_version(AggregateId(novel_id.0))
         .await?;
+    let event = revision_request_envelope(novel_id, row, expected_version)?;
+    event_store.append(&event, expected_version).await
+}
+
+async fn record_revision_request_event_in_tx(
+    conn: &mut SqliteConnection,
+    novel_id: NovelId,
+    row: &RevisionRequestRow,
+) -> Result<()> {
+    let expected_version =
+        crate::EventStore::aggregate_version_in_tx(conn, AggregateId(novel_id.0)).await?;
+    let event = revision_request_envelope(novel_id, row, expected_version)?;
+    crate::EventStore::append_in_tx(conn, &event, expected_version).await
+}
+
+fn revision_request_envelope(
+    novel_id: NovelId,
+    row: &RevisionRequestRow,
+    expected_version: u64,
+) -> Result<EventEnvelope> {
     let next_version = expected_version + 1;
-    let event = EventEnvelope {
+    Ok(EventEnvelope {
         event_id: EventId::new(),
         novel_id,
         aggregate_id: AggregateId(novel_id.0),
@@ -221,8 +310,7 @@ pub async fn record_revision_request_event(
             novel_id.0, row.job_id.0, row.id, next_version
         ),
         created_at: OffsetDateTime::now_utc(),
-    };
-    event_store.append(&event, expected_version).await
+    })
 }
 
 fn row_to_revision_request(row: sqlx::sqlite::SqliteRow) -> Result<RevisionRequestRow> {

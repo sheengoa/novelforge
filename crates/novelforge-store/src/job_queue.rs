@@ -6,7 +6,7 @@ use novelforge_core::{
     ids::{AggregateId, CorrelationId, EventId, NovelId},
 };
 use serde_json::Value;
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -76,8 +76,22 @@ impl JobStatus {
     }
 }
 
+/// 业务行写入与事件追加共享同一个 SQLite 事务（ARCH-04）。
 pub async fn enqueue_job(
     pool: &SqlitePool,
+    novel_id: Option<NovelId>,
+    job_kind: &str,
+    payload: Value,
+) -> Result<QueueJob> {
+    let mut tx = pool.begin().await?;
+    let result = enqueue_job_in_tx(&mut tx, novel_id, job_kind, payload).await;
+    crate::db::commit_or_rollback(tx, result).await
+}
+
+/// [`enqueue_job`] 的事务内实现：传入已开启事务的连接（`&mut *tx`），
+/// 不在内部提交。
+pub async fn enqueue_job_in_tx(
+    conn: &mut SqliteConnection,
     novel_id: Option<NovelId>,
     job_kind: &str,
     payload: Value,
@@ -119,14 +133,15 @@ pub async fn enqueue_job(
     .bind(serde_json::to_string(&job.payload_json)?)
     .bind(&now)
     .bind(&now)
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
 
-    record_job_queued_event(pool, &job).await?;
+    record_job_queued_event_in_tx(conn, &job).await?;
 
     Ok(job)
 }
 
+/// 业务行更新与事件追加共享同一个 SQLite 事务（ARCH-04）。
 pub async fn update_job_progress(
     pool: &SqlitePool,
     queue_job_id: &str,
@@ -134,7 +149,28 @@ pub async fn update_job_progress(
     progress_step: &str,
     progress_percent: u8,
 ) -> Result<()> {
-    let current_status = load_job_status(pool, queue_job_id).await?;
+    let mut tx = pool.begin().await?;
+    let result = update_job_progress_in_tx(
+        &mut tx,
+        queue_job_id,
+        status,
+        progress_step,
+        progress_percent,
+    )
+    .await;
+    crate::db::commit_or_rollback(tx, result).await
+}
+
+/// [`update_job_progress`] 的事务内实现：传入已开启事务的连接（`&mut *tx`），
+/// 不在内部提交。
+pub async fn update_job_progress_in_tx(
+    conn: &mut SqliteConnection,
+    queue_job_id: &str,
+    status: &str,
+    progress_step: &str,
+    progress_percent: u8,
+) -> Result<()> {
+    let current_status = load_job_status_in_tx(conn, queue_job_id).await?;
     let next_status = JobStatus::parse(status)?;
 
     if !current_status.can_transition_to(next_status) {
@@ -145,8 +181,8 @@ pub async fn update_job_progress(
         );
     }
 
-    let applied = transition_job_row(
-        pool,
+    let applied = transition_job_row_in_tx(
+        conn,
         queue_job_id,
         &[current_status],
         next_status,
@@ -157,7 +193,7 @@ pub async fn update_job_progress(
 
     if !applied {
         // 并发修改导致当前状态不再是读取时的值；以最新状态报告冲突。
-        let latest_status = load_job_status(pool, queue_job_id).await?;
+        let latest_status = load_job_status_in_tx(conn, queue_job_id).await?;
         bail!(
             "invalid job transition: {} -> {}",
             latest_status.as_str(),
@@ -165,16 +201,16 @@ pub async fn update_job_progress(
         );
     }
 
-    if let Some(job) = load_job(pool, queue_job_id).await? {
-        record_job_progress_updated_event(pool, &job).await?;
+    if let Some(job) = load_job_in_tx(conn, queue_job_id).await? {
+        record_job_progress_updated_event_in_tx(conn, &job).await?;
     }
 
     Ok(())
 }
 
 /// 仅当行当前状态命中期望集合时才原子更新，返回是否发生了更新。
-async fn transition_job_row(
-    pool: &SqlitePool,
+async fn transition_job_row_in_tx(
+    conn: &mut SqliteConnection,
     queue_job_id: &str,
     expected_statuses: &[JobStatus],
     next_status: JobStatus,
@@ -199,7 +235,7 @@ async fn transition_job_row(
     for status in &expected {
         query = query.bind(status);
     }
-    let result = query.execute(pool).await?;
+    let result = query.execute(&mut *conn).await?;
 
     Ok(result.rows_affected() > 0)
 }
@@ -211,8 +247,17 @@ const CANCELLABLE_STATUSES: [JobStatus; 4] = [
     JobStatus::CancelRequested,
 ];
 
+/// 业务行更新与事件追加共享同一个 SQLite 事务（ARCH-04）。
 pub async fn cancel_job(pool: &SqlitePool, queue_job_id: &str) -> Result<()> {
-    let Some(job) = load_job(pool, queue_job_id).await? else {
+    let mut tx = pool.begin().await?;
+    let result = cancel_job_in_tx(&mut tx, queue_job_id).await;
+    crate::db::commit_or_rollback(tx, result).await
+}
+
+/// [`cancel_job`] 的事务内实现：传入已开启事务的连接（`&mut *tx`），
+/// 不在内部提交。
+pub async fn cancel_job_in_tx(conn: &mut SqliteConnection, queue_job_id: &str) -> Result<()> {
+    let Some(job) = load_job_in_tx(conn, queue_job_id).await? else {
         bail!("job not found: {queue_job_id}");
     };
     let current_status = JobStatus::parse(&job.status)?;
@@ -227,8 +272,8 @@ pub async fn cancel_job(pool: &SqlitePool, queue_job_id: &str) -> Result<()> {
 
     // 单条条件 UPDATE 原子完成到 cancelled 的转换；
     // 未命中说明并发下已进入终态，同样按幂等处理。
-    let applied = transition_job_row(
-        pool,
+    let applied = transition_job_row_in_tx(
+        conn,
         queue_job_id,
         &CANCELLABLE_STATUSES,
         JobStatus::Cancelled,
@@ -238,8 +283,8 @@ pub async fn cancel_job(pool: &SqlitePool, queue_job_id: &str) -> Result<()> {
     .await?;
 
     if applied {
-        if let Some(job) = load_job(pool, queue_job_id).await? {
-            record_job_progress_updated_event(pool, &job).await?;
+        if let Some(job) = load_job_in_tx(conn, queue_job_id).await? {
+            record_job_progress_updated_event_in_tx(conn, &job).await?;
         }
     }
 
@@ -303,11 +348,14 @@ pub async fn mark_interrupted_running_jobs(
     Ok(job_ids.len() as u64)
 }
 
-async fn load_job_status(pool: &SqlitePool, queue_job_id: &str) -> Result<JobStatus> {
+async fn load_job_status_in_tx(
+    conn: &mut SqliteConnection,
+    queue_job_id: &str,
+) -> Result<JobStatus> {
     let Some(status) =
         sqlx::query_scalar::<_, String>("SELECT status FROM job_queue WHERE queue_job_id = ?")
             .bind(queue_job_id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *conn)
             .await?
     else {
         bail!("job not found: {queue_job_id}");
@@ -317,6 +365,14 @@ async fn load_job_status(pool: &SqlitePool, queue_job_id: &str) -> Result<JobSta
 }
 
 pub async fn load_job(pool: &SqlitePool, queue_job_id: &str) -> Result<Option<QueueJob>> {
+    let mut conn = pool.acquire().await?;
+    load_job_in_tx(&mut conn, queue_job_id).await
+}
+
+async fn load_job_in_tx(
+    conn: &mut SqliteConnection,
+    queue_job_id: &str,
+) -> Result<Option<QueueJob>> {
     let row = sqlx::query_as::<_, (String, Option<String>, String, String, String, i64, String)>(
         r#"
         SELECT queue_job_id, novel_id, job_kind, status, progress_step, progress_percent, payload_json
@@ -325,7 +381,7 @@ pub async fn load_job(pool: &SqlitePool, queue_job_id: &str) -> Result<Option<Qu
         "#,
     )
     .bind(queue_job_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *conn)
     .await?;
 
     row.map(
@@ -465,6 +521,9 @@ pub async fn claim_next_job(pool: &SqlitePool, job_kinds: &[&str]) -> Result<Opt
     };
     if let Some(job) = &job {
         // 事件记录失败不能让已领取的任务失联；记录告警后照常执行。
+        // 注：此处刻意不做事务化——回滚领取会让调用方在"以为已领取"的
+        // 情况下继续执行，与其他执行方重复消费同一任务；因此 claim 事件
+        // 是唯一允许"行已写、事件缺失"的容忍点。
         if let Err(error) = record_job_progress_updated_event(pool, job).await {
             tracing::warn!(
                 error = %error,
@@ -477,8 +536,22 @@ pub async fn claim_next_job(pool: &SqlitePool, job_kinds: &[&str]) -> Result<Opt
     Ok(job)
 }
 
+/// 业务行写入与事件追加共享同一个 SQLite 事务（ARCH-04）。
 pub async fn record_attempt(
     pool: &SqlitePool,
+    queue_job_id: &str,
+    status: &str,
+    error_kind: Option<&str>,
+) -> Result<u64> {
+    let mut tx = pool.begin().await?;
+    let result = record_attempt_in_tx(&mut tx, queue_job_id, status, error_kind).await;
+    crate::db::commit_or_rollback(tx, result).await
+}
+
+/// [`record_attempt`] 的事务内实现：传入已开启事务的连接（`&mut *tx`），
+/// 不在内部提交。
+pub async fn record_attempt_in_tx(
+    conn: &mut SqliteConnection,
     queue_job_id: &str,
     status: &str,
     error_kind: Option<&str>,
@@ -487,7 +560,7 @@ pub async fn record_attempt(
         "SELECT MAX(attempt_number) FROM job_attempts WHERE queue_job_id = ?",
     )
     .bind(queue_job_id)
-    .fetch_one(pool)
+    .fetch_one(&mut *conn)
     .await?
     .unwrap_or(0)
         + 1;
@@ -520,12 +593,12 @@ pub async fn record_attempt(
     .bind(error_kind)
     .bind(now_nanos())
     .bind(finished_at)
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
 
-    if let Some(job) = load_job(pool, queue_job_id).await? {
-        record_job_attempt_recorded_event(
-            pool,
+    if let Some(job) = load_job_in_tx(conn, queue_job_id).await? {
+        record_job_attempt_recorded_event_in_tx(
+            conn,
             &job,
             &attempt_id,
             next_attempt as u64,
@@ -550,9 +623,9 @@ fn format_nanos(nanos: i128) -> String {
     format!("{nanos:019}")
 }
 
-async fn record_job_queued_event(pool: &SqlitePool, job: &QueueJob) -> Result<()> {
-    record_job_event(
-        pool,
+async fn record_job_queued_event_in_tx(conn: &mut SqliteConnection, job: &QueueJob) -> Result<()> {
+    record_job_event_in_tx(
+        conn,
         job,
         DomainEventType::JobQueued,
         serde_json::json!({
@@ -568,9 +641,12 @@ async fn record_job_queued_event(pool: &SqlitePool, job: &QueueJob) -> Result<()
     .await
 }
 
-async fn record_job_progress_updated_event(pool: &SqlitePool, job: &QueueJob) -> Result<()> {
-    record_job_event(
-        pool,
+async fn record_job_progress_updated_event_in_tx(
+    conn: &mut SqliteConnection,
+    job: &QueueJob,
+) -> Result<()> {
+    record_job_event_in_tx(
+        conn,
         job,
         DomainEventType::JobProgressUpdated,
         serde_json::json!({
@@ -585,16 +661,43 @@ async fn record_job_progress_updated_event(pool: &SqlitePool, job: &QueueJob) ->
     .await
 }
 
-async fn record_job_attempt_recorded_event(
-    pool: &SqlitePool,
+/// 仅由 `claim_next_job` 使用：领取动作刻意容忍事件记录失败（见调用点注释），
+/// 因此走独立的 pool 路径而不是事务内核。
+async fn record_job_progress_updated_event(pool: &SqlitePool, job: &QueueJob) -> Result<()> {
+    let Some(novel_id) = job.novel_id else {
+        return Ok(());
+    };
+    let aggregate_id = AggregateId(Uuid::parse_str(&job.queue_job_id)?);
+    let event_store = crate::EventStore::new(pool.clone());
+    let expected_version = event_store.aggregate_version(aggregate_id).await?;
+    let event = job_event_envelope(
+        novel_id,
+        aggregate_id,
+        job,
+        DomainEventType::JobProgressUpdated,
+        serde_json::json!({
+            "queue_job_id": job.queue_job_id,
+            "job_kind": job.job_kind,
+            "status": job.status,
+            "progress_step": job.progress_step,
+            "progress_percent": job.progress_percent,
+        }),
+        "job-progress-updated",
+        expected_version,
+    )?;
+    event_store.append(&event, expected_version).await
+}
+
+async fn record_job_attempt_recorded_event_in_tx(
+    conn: &mut SqliteConnection,
     job: &QueueJob,
     attempt_id: &str,
     attempt_number: u64,
     status: &str,
     error_kind: Option<&str>,
 ) -> Result<()> {
-    record_job_event(
-        pool,
+    record_job_event_in_tx(
+        conn,
         job,
         DomainEventType::JobAttemptRecorded,
         serde_json::json!({
@@ -610,8 +713,8 @@ async fn record_job_attempt_recorded_event(
     .await
 }
 
-async fn record_job_event(
-    pool: &SqlitePool,
+async fn record_job_event_in_tx(
+    conn: &mut SqliteConnection,
     job: &QueueJob,
     event_type: DomainEventType,
     payload_json: Value,
@@ -621,10 +724,30 @@ async fn record_job_event(
         return Ok(());
     };
     let aggregate_id = AggregateId(Uuid::parse_str(&job.queue_job_id)?);
-    let event_store = crate::EventStore::new(pool.clone());
-    let expected_version = event_store.aggregate_version(aggregate_id).await?;
+    let expected_version = crate::EventStore::aggregate_version_in_tx(conn, aggregate_id).await?;
+    let event = job_event_envelope(
+        novel_id,
+        aggregate_id,
+        job,
+        event_type,
+        payload_json,
+        idempotency_prefix,
+        expected_version,
+    )?;
+    crate::EventStore::append_in_tx(conn, &event, expected_version).await
+}
+
+fn job_event_envelope(
+    novel_id: NovelId,
+    aggregate_id: AggregateId,
+    job: &QueueJob,
+    event_type: DomainEventType,
+    payload_json: Value,
+    idempotency_prefix: &str,
+    expected_version: u64,
+) -> Result<EventEnvelope> {
     let next_version = expected_version + 1;
-    let event = EventEnvelope {
+    Ok(EventEnvelope {
         event_id: EventId::new(),
         novel_id,
         aggregate_id,
@@ -640,8 +763,7 @@ async fn record_job_event(
             job.queue_job_id, next_version
         ),
         created_at: OffsetDateTime::now_utc(),
-    };
-    event_store.append(&event, expected_version).await
+    })
 }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@ use novelforge_core::{
     events::{Actor, DomainEventType, EventEnvelope},
     ids::{AggregateId, CorrelationId, EventId, NovelId, SceneId},
 };
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -50,9 +50,23 @@ pub async fn save_scene_draft(
         return Err(novelforge_core::errors::CoreError::Validation(error.code().to_owned()).into());
     }
 
-    // Wrap read-check-write in a transaction to close the TOCTOU window
+    // 业务行写入与事件追加共享同一个事务：读-查-写（TOCTOU 防护）与事件追加
+    // 都在同一连接上，事件追加失败时整个事务回滚（ARCH-04）。
     let mut tx = pool.begin().await?;
+    let result =
+        save_scene_draft_in_tx(&mut tx, novel_id, scene_id, base_revision, draft_text).await;
+    crate::db::commit_or_rollback(tx, result).await
+}
 
+/// [`save_scene_draft`] 的事务内实现：传入已开启事务的连接（`&mut *tx`），
+/// 不在内部提交。
+pub async fn save_scene_draft_in_tx(
+    conn: &mut SqliteConnection,
+    novel_id: NovelId,
+    scene_id: SceneId,
+    base_revision: Option<u64>,
+    draft_text: String,
+) -> Result<SceneDraftResponse> {
     let current_revision: Option<i64> = sqlx::query_scalar(
         r#"
         SELECT MAX(revision)
@@ -62,7 +76,7 @@ pub async fn save_scene_draft(
     )
     .bind(novel_id.0.to_string())
     .bind(scene_id.0.to_string())
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut *conn)
     .await?;
     let current_revision = current_revision.unwrap_or(0) as u64;
 
@@ -99,13 +113,11 @@ pub async fn save_scene_draft(
     .bind(&draft_text)
     .bind(base_revision.map(|revision| revision as i64))
     .bind(created_at)
-    .execute(&mut *tx)
+    .execute(&mut *conn)
     .await?;
 
-    tx.commit().await?;
-
-    record_scene_draft_revision_saved_event(
-        pool,
+    record_scene_draft_revision_saved_event_in_tx(
+        conn,
         novel_id,
         scene_id,
         next_revision,
@@ -121,17 +133,16 @@ pub async fn save_scene_draft(
     })
 }
 
-async fn record_scene_draft_revision_saved_event(
-    pool: &SqlitePool,
+async fn record_scene_draft_revision_saved_event_in_tx(
+    conn: &mut SqliteConnection,
     novel_id: NovelId,
     scene_id: SceneId,
     revision: u64,
     base_revision: Option<u64>,
     draft_text: &str,
 ) -> Result<()> {
-    let event_store = crate::EventStore::new(pool.clone());
     let aggregate_id = AggregateId(scene_draft_aggregate_id(novel_id, scene_id));
-    let expected_version = event_store.aggregate_version(aggregate_id).await?;
+    let expected_version = crate::EventStore::aggregate_version_in_tx(conn, aggregate_id).await?;
     let next_version = expected_version + 1;
     let event = EventEnvelope {
         event_id: EventId::new(),
@@ -153,7 +164,7 @@ async fn record_scene_draft_revision_saved_event(
         idempotency_key: format!("scene-draft:{}:revision-{}", scene_id.0, revision),
         created_at: OffsetDateTime::now_utc(),
     };
-    event_store.append(&event, expected_version).await
+    crate::EventStore::append_in_tx(conn, &event, expected_version).await
 }
 
 fn scene_draft_aggregate_id(novel_id: NovelId, scene_id: SceneId) -> uuid::Uuid {

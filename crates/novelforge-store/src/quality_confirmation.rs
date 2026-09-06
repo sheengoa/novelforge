@@ -3,7 +3,7 @@ use novelforge_core::{
     events::{Actor, DomainEventType, EventEnvelope},
     ids::{AggregateId, CorrelationId, EventId, NovelId},
 };
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -13,8 +13,21 @@ pub struct QualityConfirmationState {
     pub human_confirmation_state: String,
 }
 
+/// 业务行写入与事件追加共享同一个 SQLite 事务（ARCH-04）。
 pub async fn save_quality_confirmation(
     pool: &SqlitePool,
+    novel_id: NovelId,
+    action: &str,
+) -> Result<QualityConfirmationState> {
+    let mut tx = pool.begin().await?;
+    let result = save_quality_confirmation_in_tx(&mut tx, novel_id, action).await;
+    crate::db::commit_or_rollback(tx, result).await
+}
+
+/// [`save_quality_confirmation`] 的事务内实现：传入已开启事务的连接
+/// （`&mut *tx`），不在内部提交。
+pub async fn save_quality_confirmation_in_tx(
+    conn: &mut SqliteConnection,
     novel_id: NovelId,
     action: &str,
 ) -> Result<QualityConfirmationState> {
@@ -39,23 +52,22 @@ pub async fn save_quality_confirmation(
     .bind(&state.human_confirmation_state)
     .bind(action)
     .bind(OffsetDateTime::now_utc().unix_timestamp_nanos().to_string())
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
 
-    record_quality_confirmation_saved_event(pool, novel_id, action, &state).await?;
+    record_quality_confirmation_saved_event_in_tx(conn, novel_id, action, &state).await?;
 
     Ok(state)
 }
 
-async fn record_quality_confirmation_saved_event(
-    pool: &SqlitePool,
+async fn record_quality_confirmation_saved_event_in_tx(
+    conn: &mut SqliteConnection,
     novel_id: NovelId,
     action: &str,
     state: &QualityConfirmationState,
 ) -> Result<()> {
-    let event_store = crate::EventStore::new(pool.clone());
     let aggregate_id = AggregateId(novel_id.0);
-    let expected_version = event_store.aggregate_version(aggregate_id).await?;
+    let expected_version = crate::EventStore::aggregate_version_in_tx(conn, aggregate_id).await?;
     let next_version = expected_version + 1;
     let event = EventEnvelope {
         event_id: EventId::new(),
@@ -78,7 +90,7 @@ async fn record_quality_confirmation_saved_event(
         ),
         created_at: OffsetDateTime::now_utc(),
     };
-    event_store.append(&event, expected_version).await
+    crate::EventStore::append_in_tx(conn, &event, expected_version).await
 }
 
 pub async fn load_quality_confirmation(
