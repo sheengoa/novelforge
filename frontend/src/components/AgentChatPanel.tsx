@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { AgentRosterPopover } from "./AgentRosterPopover";
 import { RevisionDiffPanel, type RevisionDiffHunk } from "./RevisionDiffPanel";
@@ -37,6 +37,8 @@ export type AgentDecisionCard = {
 export type NovelStartMode =
   "from_scratch" | "continue_existing" | "import_material";
 export type SetupMode = "focused" | "detailed";
+
+const noop = () => undefined;
 
 type AgentChatPanelProps = {
   novelTitle?: string | null;
@@ -117,6 +119,9 @@ function splitMessageBody(message: AgentMessage) {
   return groups;
 }
 function visibleMessages(messages: AgentMessage[]) {
+  // PERF-12：key 使用稳定 id（消息 id 已含分段序号）；对潜在重复的源 id
+  // 追加后缀保证唯一，避免 index key 导致的气泡失稳重挂载。
+  const seenIds = new Set<string>();
   return messages
     .filter(
       (message) =>
@@ -127,15 +132,22 @@ function visibleMessages(messages: AgentMessage[]) {
     )
     .flatMap((message) => {
       const parts = splitMessageBody(message);
-      return parts.map((text, index) => ({
-        message: { ...message, id: `${message.id}-part-${index}`, text },
-        sourceId: message.id,
-        isLastPart: index === parts.length - 1,
-      }));
+      return parts.map((text, index) => {
+        let partId = `${message.id}-part-${index}`;
+        while (seenIds.has(partId)) {
+          partId = `${partId}~`;
+        }
+        seenIds.add(partId);
+        return {
+          message: { ...message, id: partId, text },
+          sourceId: message.id,
+          isLastPart: index === parts.length - 1,
+        };
+      });
     });
 }
 
-function MessageBubble({
+const MessageBubble = memo(function MessageBubble({
   message,
   hideTimestamp,
   showQuickReplies,
@@ -220,7 +232,7 @@ function MessageBubble({
       </div>
     </article>
   );
-}
+});
 
 function OpeningChoiceShell({
   stage,
@@ -372,7 +384,7 @@ function OpeningSetupMessage({
   );
 }
 
-export function AgentChatPanel({
+export const AgentChatPanel = memo(function AgentChatPanel({
   agents = [],
   messages,
   hideTimestamps = false,
@@ -393,8 +405,8 @@ export function AgentChatPanel({
   onStartChoiceSelect,
   onSetupChoiceSelect,
   revisionDiffHunks = [],
-  onAcceptRevisionHunk = () => undefined,
-  onRevertRevisionHunk = () => undefined,
+  onAcceptRevisionHunk = noop,
+  onRevertRevisionHunk = noop,
   onClearQuote,
   onSendMessage,
 }: AgentChatPanelProps) {
@@ -404,9 +416,15 @@ export function AgentChatPanel({
     useState<SetupMode | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const latestAgentMessageId = [...messages]
-    .reverse()
-    .find((message) => message.role.toLowerCase() !== "user")?.id;
+  // PERF-12：过滤 + 正文分段只在消息列表变化时重算，不随面板每渲染全量正则切分。
+  const messageParts = useMemo(() => visibleMessages(messages), [messages]);
+  const latestAgentMessageId = useMemo(
+    () =>
+      [...messages]
+        .reverse()
+        .find((message) => message.role.toLowerCase() !== "user")?.id,
+    [messages],
+  );
   const agentExecutionPending =
     isThinking || jobStatus === "queued" || jobStatus === "running";
   const openingFlowEnabled = onStartChoiceSelect !== undefined;
@@ -444,7 +462,8 @@ export function AgentChatPanel({
     if (messages.some((message) => message.role.toLowerCase() === "user"))
       endRef.current?.scrollIntoView?.({ block: "end", behavior: "smooth" });
   }, [messages.length, isThinking]);
-  function submitMessage() {
+  // 传给 memo 化 MessageBubble 的回调保持稳定引用（PERF-12）。
+  const submitMessage = useCallback(() => {
     const parsed = parseMessageInput(input);
     if (!parsed.text || inputDisabled) return;
     onSendMessage({
@@ -453,12 +472,15 @@ export function AgentChatPanel({
       command: parsed.command,
     });
     setInput("");
-  }
-  function submitQuickReply(reply: string) {
-    if (!reply.trim() || inputDisabled) return;
-    onSendMessage({ text: reply.trim(), quote: pendingQuote, command: null });
-    setInput("");
-  }
+  }, [input, inputDisabled, onSendMessage, pendingQuote]);
+  const submitQuickReply = useCallback(
+    (reply: string) => {
+      if (!reply.trim() || inputDisabled) return;
+      onSendMessage({ text: reply.trim(), quote: pendingQuote, command: null });
+      setInput("");
+    },
+    [inputDisabled, onSendMessage, pendingQuote],
+  );
   function selectSetupChoice(choice: SetupMode) {
     if (setupChoiceSelected || exitingSetupChoice) return;
     setExitingSetupChoice(choice);
@@ -565,10 +587,10 @@ export function AgentChatPanel({
             ))}
           </div>
         ) : (
-          visibleMessages(messages).map(
-            ({ message, sourceId, isLastPart }, index) => (
+          messageParts.map(
+            ({ message, sourceId, isLastPart }) => (
               <MessageBubble
-                key={`${message.id}-${index}`}
+                key={message.id}
                 message={message}
                 hideTimestamp={hideTimestamps}
                 showQuickReplies={Boolean(
@@ -747,4 +769,4 @@ export function AgentChatPanel({
       </div>
     </section>
   );
-}
+});

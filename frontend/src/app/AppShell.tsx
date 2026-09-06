@@ -282,9 +282,26 @@ export function AppShell({ children }: AppShellProps) {
       canvas.style.height = `${window.innerHeight}px`;
     };
 
+    // PERF-14：resize 高频触发时以 rAF 合并为每帧最多一次绘制。
+    let resizeFrame: number | null = null;
+    const handleResize = () => {
+      if (resizeFrame !== null) {
+        return;
+      }
+      resizeFrame = window.requestAnimationFrame(() => {
+        resizeFrame = null;
+        resize();
+      });
+    };
+
     resize();
-    window.addEventListener("resize", resize);
-    return () => window.removeEventListener("resize", resize);
+    window.addEventListener("resize", handleResize);
+    return () => {
+      window.removeEventListener("resize", handleResize);
+      if (resizeFrame !== null) {
+        window.cancelAnimationFrame(resizeFrame);
+      }
+    };
   }, []);
 
   async function handleCreateNovel(event: React.FormEvent<HTMLFormElement>) {

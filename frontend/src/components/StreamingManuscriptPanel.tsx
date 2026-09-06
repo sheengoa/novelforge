@@ -1,5 +1,15 @@
-import { type MouseEvent, useEffect, useMemo, useState } from "react";
+import {
+  type MouseEvent,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { clsx } from "clsx";
+
+import { useSessionStore } from "../stores/sessionStore";
 
 export type ManuscriptAnnotationSeverity =
   | "fatal"
@@ -37,7 +47,16 @@ type WordCountTarget = {
 
 type StreamingManuscriptPanelProps = {
   chapterTitle: string;
-  text: string;
+  /**
+   * 非流式回退正文（章节预览/草稿合并值），变化频率低。
+   * 流式正文不再通过 props 传递，由组件内部直接订阅 sessionStore（PERF-09）。
+   */
+  fallbackText?: string;
+  /**
+   * 当前章节 id：传入时对流式正文做章节门控（null 表示当前无章节，不显示流式正文）；
+   * 未传入（undefined，独立使用/测试场景）则不做门控。
+   */
+  chapterId?: string | null;
   annotations: ManuscriptAnnotation[];
   wordCountTarget: WordCountTarget;
   onQuoteSelection: (quote: ManuscriptQuoteRef) => void;
@@ -80,34 +99,43 @@ function countWords(text: string): number {
   return Array.from(text).filter((char) => !/\s/.test(char)).length;
 }
 
-function renderAnnotatedText(
-  text: string,
-  annotations: ManuscriptAnnotation[],
-  highlightedQuote: string | null,
-  onActivateAnnotation: (annotation: ManuscriptAnnotation, quoteText: string) => void,
-) {
-  if (annotations.length === 0 && !highlightedQuote) {
-    return text;
-  }
+/**
+ * 按 annotation / 引用高亮边界预切分的分段结构。
+ * 仅在 annotations 引用或引用高亮范围变化时重建（PERF-10），
+ * 打字机步进只做可见范围内的轻量拼装，不再每帧重排边界。
+ */
+type ManuscriptSegment = {
+  key: string;
+  start: number;
+  end: number;
+  annotation: ManuscriptAnnotation | null;
+  isQuote: boolean;
+};
 
+function buildManuscriptSegments(
+  annotations: ManuscriptAnnotation[],
+  quoteRange: { start: number; end: number } | null,
+): ManuscriptSegment[] {
   const sorted = [...annotations]
     .filter((annotation) => annotation.end > annotation.start)
     .sort((left, right) => left.start - right.start);
-  const nodes: React.ReactNode[] = [];
-  const quoteStart = highlightedQuote ? text.indexOf(highlightedQuote) : -1;
-  const quoteEnd = quoteStart >= 0 && highlightedQuote ? quoteStart + highlightedQuote.length : -1;
-  const boundaries = new Set([0, text.length]);
 
-  for (const annotation of sorted) {
-    boundaries.add(Math.max(0, Math.min(annotation.start, text.length)));
-    boundaries.add(Math.max(0, Math.min(annotation.end, text.length)));
+  if (sorted.length === 0 && !quoteRange) {
+    return [];
   }
-  if (quoteStart >= 0) {
-    boundaries.add(quoteStart);
-    boundaries.add(quoteEnd);
+
+  const boundaries = new Set<number>([0]);
+  for (const annotation of sorted) {
+    boundaries.add(annotation.start);
+    boundaries.add(annotation.end);
+  }
+  if (quoteRange) {
+    boundaries.add(quoteRange.start);
+    boundaries.add(quoteRange.end);
   }
 
   const points = [...boundaries].sort((left, right) => left - right);
+  const segments: ManuscriptSegment[] = [];
 
   for (let index = 0; index < points.length - 1; index += 1) {
     const start = points[index];
@@ -116,57 +144,38 @@ function renderAnnotatedText(
       continue;
     }
 
-    const annotation = sorted.find(
-      (candidate) => start >= candidate.start && end <= candidate.end,
+    const annotation =
+      sorted.find(
+        (candidate) => start >= candidate.start && end <= candidate.end,
+      ) ?? null;
+    const isQuote = Boolean(
+      quoteRange && start >= quoteRange.start && end <= quoteRange.end,
     );
-    const isQuote = quoteStart >= 0 && start >= quoteStart && end <= quoteEnd;
-    const chunk = text.slice(start, end);
 
-    if (!annotation && !isQuote) {
-      nodes.push(chunk);
-      continue;
-    }
-
-    nodes.push(
-      <mark
-        key={`${start}-${end}`}
-        data-testid={isQuote ? "quote-highlight" : `annotation-${annotation?.id}`}
-        data-annotation-id={annotation?.id}
-        tabIndex={annotation ? 0 : undefined}
-        onMouseEnter={
-          annotation
-            ? () => onActivateAnnotation(annotation, text.slice(annotation.start, annotation.end))
-            : undefined
-        }
-        onFocus={
-          annotation
-            ? () => onActivateAnnotation(annotation, text.slice(annotation.start, annotation.end))
-            : undefined
-        }
-        title={
-          annotation
-            ? `${annotation.agent}: ${annotation.message}${
-                annotation.suggestion ? `\n${annotation.suggestion}` : ""
-              }`
-            : undefined
-        }
-        className={clsx(
-          "rounded-sm px-0.5 text-foreground transition-[background-color,opacity] duration-300",
-          annotation ? severityClass[annotation.severity] : null,
-          isQuote ? "quote-highlight border border-dashed border-risk bg-risk/10" : null,
-        )}
-      >
-        {chunk}
-      </mark>,
-    );
+    segments.push({
+      key: annotation
+        ? `a-${annotation.id}-${start}`
+        : isQuote
+          ? `q-${start}`
+          : `t-${start}`,
+      start,
+      end,
+      annotation,
+      isQuote,
+    });
   }
 
-  return nodes;
+  return segments;
 }
 
-export function StreamingManuscriptPanel({
+// 打字机每 tick 前进的字符数（PERF-10）：由逐字符步进改为 chunk 步进，
+// 在保持视觉平滑的同时把 2000 字的揭示帧数从 ~2000 帧降到 ~60 帧。
+const TYPEWRITER_CHUNK_CHARS = 32;
+
+export const StreamingManuscriptPanel = memo(function StreamingManuscriptPanel({
   chapterTitle,
-  text,
+  fallbackText = "",
+  chapterId,
   annotations,
   wordCountTarget,
   onQuoteSelection,
@@ -177,6 +186,12 @@ export function StreamingManuscriptPanel({
   isStreaming = false,
   highlightedQuoteText,
 }: StreamingManuscriptPanelProps) {
+  // 流式正文订阅下沉（PERF-09）：面板直连 sessionStore，Editor 不再逐 token 重渲染。
+  const liveGeneratedText = useSessionStore((state) => state.liveGeneratedText);
+  const text =
+    chapterId === undefined || chapterId
+      ? liveGeneratedText || fallbackText
+      : "";
   const [selectedText, setSelectedText] = useState<string | null>(null);
   const [quoteActionPosition, setQuoteActionPosition] = useState<{
     left: number;
@@ -208,48 +223,174 @@ export function StreamingManuscriptPanel({
           return currentLength;
         }
 
-        return currentLength + 1;
+        return Math.min(text.length, currentLength + TYPEWRITER_CHUNK_CHARS);
       });
     }, 24);
 
     return () => window.clearInterval(timer);
   }, [isStreaming, text]);
 
-  const visibleText = isStreaming ? text.slice(0, visibleTextLength) : text;
-  const visibleAnnotations = useMemo(
-    () =>
-      annotations
-        .filter((annotation) => annotation.start < visibleText.length)
-        .map((annotation) => ({
-          ...annotation,
-          end: Math.min(annotation.end, visibleText.length),
-        })),
-    [annotations, visibleText.length],
-  );
+  const visibleEnd = isStreaming
+    ? Math.min(visibleTextLength, text.length)
+    : text.length;
   const effectiveHighlightedQuote =
     highlightedQuoteText === undefined ? internalHighlightedQuote : highlightedQuoteText;
+  // 引用高亮范围依赖全文内容；未设置引用时该计算为 O(1)。
+  const quoteRange = useMemo(() => {
+    if (!effectiveHighlightedQuote) {
+      return null;
+    }
+    const quoteStart = text.indexOf(effectiveHighlightedQuote);
+    if (quoteStart < 0) {
+      return null;
+    }
+    return {
+      start: quoteStart,
+      end: quoteStart + effectiveHighlightedQuote.length,
+    };
+  }, [effectiveHighlightedQuote, text]);
+  // 分段结构只随 annotations 引用 / 引用高亮范围重建，打字机期间保持稳定。
+  const segments = useMemo(
+    () => buildManuscriptSegments(annotations, quoteRange),
+    [annotations, quoteRange],
+  );
+  const activateAnnotation = useCallback(
+    (annotation: ManuscriptAnnotation, quoteText: string) => {
+      setActiveAnnotation({
+        annotation,
+        quoteText,
+        startChar: annotation.start,
+        endChar: annotation.end,
+      });
+    },
+    [],
+  );
+  // 已渲染分段节点缓存：文本为追加式增长时直接复用旧节点，
+  // 每 tick 只重建可见边界处的尾部片段，避免全文 O(n) 重切片。
+  const renderCacheRef = useRef<{
+    segments: ManuscriptSegment[];
+    baseText: string;
+    nodes: Map<string, React.ReactNode>;
+  } | null>(null);
   const annotatedRender = useMemo(() => {
     const startedAt = typeof performance !== "undefined" ? performance.now() : 0;
-    const content = renderAnnotatedText(
-      visibleText,
-      visibleAnnotations,
-      effectiveHighlightedQuote,
-      (annotation, quoteText) =>
-        setActiveAnnotation({
-          annotation,
-          quoteText,
-          startChar: annotation.start,
-          endChar: annotation.end,
-        }),
-    );
+    let content: React.ReactNode;
+
+    if (segments.length === 0) {
+      content = text.slice(0, visibleEnd);
+    } else {
+      const cache = renderCacheRef.current;
+      let nodeCache: Map<string, React.ReactNode>;
+      if (cache && cache.segments === segments && text.startsWith(cache.baseText)) {
+        cache.baseText = text;
+        nodeCache = cache.nodes;
+      } else {
+        nodeCache = new Map();
+        renderCacheRef.current = { segments, baseText: text, nodes: nodeCache };
+      }
+      const nodes: React.ReactNode[] = [];
+      let lastEnd = 0;
+
+      for (const segment of segments) {
+        const start = Math.min(Math.max(segment.start, 0), visibleEnd);
+        const end = Math.min(Math.max(segment.end, 0), visibleEnd);
+        if (start >= end) {
+          break;
+        }
+        lastEnd = end;
+
+        const cachedNode = nodeCache.get(segment.key);
+        if (cachedNode !== undefined && segment.end <= visibleEnd) {
+          nodes.push(cachedNode);
+          continue;
+        }
+
+        const chunk = text.slice(start, end);
+        if (!segment.annotation && !segment.isQuote) {
+          if (segment.end <= visibleEnd) {
+            nodeCache.set(segment.key, chunk);
+          }
+          nodes.push(chunk);
+          continue;
+        }
+
+        const annotation = segment.annotation;
+        const node = (
+          <mark
+            key={segment.key}
+            data-testid={segment.isQuote ? "quote-highlight" : `annotation-${annotation?.id}`}
+            data-annotation-id={annotation?.id}
+            tabIndex={annotation ? 0 : undefined}
+            onMouseEnter={
+              annotation
+                ? () =>
+                    activateAnnotation(
+                      annotation,
+                      text.slice(
+                        annotation.start,
+                        Math.min(annotation.end, visibleEnd),
+                      ),
+                    )
+                : undefined
+            }
+            onFocus={
+              annotation
+                ? () =>
+                    activateAnnotation(
+                      annotation,
+                      text.slice(
+                        annotation.start,
+                        Math.min(annotation.end, visibleEnd),
+                      ),
+                    )
+                : undefined
+            }
+            title={
+              annotation
+                ? `${annotation.agent}: ${annotation.message}${
+                    annotation.suggestion ? `\n${annotation.suggestion}` : ""
+                  }`
+                : undefined
+            }
+            className={clsx(
+              "rounded-sm px-0.5 text-foreground transition-[background-color,opacity] duration-300",
+              annotation ? severityClass[annotation.severity] : null,
+              segment.isQuote ? "quote-highlight border border-dashed border-risk bg-risk/10" : null,
+            )}
+          >
+            {chunk}
+          </mark>
+        );
+
+        if (segment.end <= visibleEnd) {
+          nodeCache.set(segment.key, node);
+        }
+        nodes.push(node);
+      }
+
+      if (lastEnd < visibleEnd) {
+        nodes.push(text.slice(lastEnd, visibleEnd));
+      }
+      content = nodes;
+    }
+
     const endedAt = typeof performance !== "undefined" ? performance.now() : startedAt;
     return {
       content,
       renderDurationMs: Math.max(0, endedAt - startedAt),
     };
-  }, [effectiveHighlightedQuote, visibleAnnotations, visibleText]);
+  }, [activateAnnotation, isStreaming, segments, text, visibleEnd]);
   const annotatedText = annotatedRender.content;
-  const wordCount = countWords(text);
+  // 字数统计（PERF-10）：流式打字机期间不逐帧重算——文本为追加式增长时沿用
+  // 上次计数；文本被整体替换（切章回退、定稿刷新）或非流式渲染时才重新统计。
+  const wordCountCacheRef = useRef({ text: "", count: 0 });
+  let wordCount: number;
+  if (isStreaming && text.startsWith(wordCountCacheRef.current.text)) {
+    wordCount = wordCountCacheRef.current.count;
+  } else {
+    wordCount = countWords(text);
+    wordCountCacheRef.current = { text, count: wordCount };
+  }
   const navigableAnnotations = useMemo(
     () =>
       [...annotations]
@@ -259,7 +400,8 @@ export function StreamingManuscriptPanel({
   );
 
   useEffect(() => {
-    if (typeof window === "undefined") {
+    // 流式打字机期间逐帧记录会造成每帧写入，这里只在定稿渲染时采样（PERF-10）。
+    if (typeof window === "undefined" || isStreaming) {
       return;
     }
 
@@ -275,7 +417,13 @@ export function StreamingManuscriptPanel({
         renderedAt: typeof performance !== "undefined" ? performance.now() : Date.now(),
       },
     ];
-  }, [annotatedRender.renderDurationMs, annotations.length, text.length, wordCount]);
+  }, [
+    annotatedRender.renderDurationMs,
+    annotations.length,
+    isStreaming,
+    text.length,
+    wordCount,
+  ]);
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
@@ -564,4 +712,4 @@ export function StreamingManuscriptPanel({
       </div>
     </section>
   );
-}
+});

@@ -123,9 +123,8 @@ export type V2Frame =
 export type WebsocketEvent = JobEvent | V2Frame;
 
 type JobEventConnectionOptions = {
-  onOpen?: () => void;
-  onClose?: () => void;
-  onError?: () => void;
+  /** 连接状态回调：connecting 首次连接、connected 已建立、reconnecting 退避重连中、closed 主动断开。 */
+  onStatus?: (status: "connecting" | "connected" | "reconnecting" | "closed") => void;
 };
 
 export type JobEventConnection = {
@@ -137,6 +136,16 @@ type JobTicketResponse = {
   ticket: string;
 };
 
+// BIZ-11：指数退避重连节奏 1s/2s/4s/8s，之后封顶 15s。
+const RECONNECT_DELAYS_MS = [1_000, 2_000, 4_000, 8_000] as const;
+const RECONNECT_MAX_DELAY_MS = 15_000;
+// 心跳周期 25s；60s 未收到任何下行帧则主动断开并触发重连。
+const HEARTBEAT_INTERVAL_MS = 25_000;
+const IDLE_DISCONNECT_MS = 60_000;
+// ws.rs 的 parse_v2_ws_frame 对无法反序列化的文本帧直接 continue（忽略），
+// 因此用服务端必然忽略的 {"type":"ping"} 文本帧作为心跳是安全的。
+const HEARTBEAT_FRAME = JSON.stringify({ type: "ping" });
+
 function getWebsocketUrl(jobId: string, ticket: string): string {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
   const path = `/api/ws/jobs/${encodeURIComponent(jobId)}?ticket=${encodeURIComponent(ticket)}`;
@@ -145,11 +154,13 @@ function getWebsocketUrl(jobId: string, ticket: string): string {
 }
 
 async function requestJobTicket(jobId: string): Promise<string> {
+  const sessionToken = getSessionToken();
   const response = await fetch(`/api/ws/jobs/${encodeURIComponent(jobId)}/ticket`, {
     method: "POST",
     headers: {
       Accept: "application/json",
-      "x-novelforge-session": getSessionToken(),
+      // 无可用令牌时不发送会话头，由后端 require_session 返回 401 显式暴露鉴权问题。
+      ...(sessionToken ? { "x-novelforge-session": sessionToken } : {}),
     },
   });
 
@@ -431,40 +442,168 @@ export function connectJobEvents(
   onEvent: (event: WebsocketEvent) => void,
   options: JobEventConnectionOptions = {},
 ): JobEventConnection {
+  // 游标语义：ws.rs 不支持断点续传，服务端每次新连接都以 last_event_id=None 全量重放
+  // 事件历史并附带风险快照（首帧行为），因此客户端重连后不发送任何游标，直接依赖
+  // 服务端重放；下游消费（appendLiveGeneratedText 按 sequence 去重、终态后拒绝写入）
+  // 已保证重放幂等。
   let socket: WebSocket | null = null;
-  let closed = false;
+  // disposed：调用方已 disconnect()，此后不再重连；finished：作业已到终态，通道自然结束。
+  let disposed = false;
+  let finished = false;
+  // 连续失败次数，连接成功后清零，用于计算退避间隔。
+  let attempt = 0;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
 
-  void requestJobTicket(jobId)
-    .then((ticket) => {
-      if (closed) {
+  function stopHeartbeat() {
+    if (heartbeatTimer !== null) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+    if (idleTimer !== null) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
+  }
+
+  // 空闲看门狗：距最近一次下行帧 60s 后主动断开，走 close → 重连路径。
+  function armIdleWatchdog(target: WebSocket) {
+    if (idleTimer !== null) {
+      clearTimeout(idleTimer);
+    }
+    idleTimer = setTimeout(() => {
+      idleTimer = null;
+      if (!disposed && !finished && target === socket && target.readyState === WebSocket.OPEN) {
+        target.close();
+      }
+    }, IDLE_DISCONNECT_MS);
+  }
+
+  function startHeartbeat(target: WebSocket) {
+    stopHeartbeat();
+    heartbeatTimer = setInterval(() => {
+      if (target.readyState === WebSocket.OPEN) {
+        target.send(HEARTBEAT_FRAME);
+      }
+    }, HEARTBEAT_INTERVAL_MS);
+    armIdleWatchdog(target);
+  }
+
+  function scheduleReconnect() {
+    if (disposed || finished) {
+      return;
+    }
+
+    const delay =
+      attempt < RECONNECT_DELAYS_MS.length ? RECONNECT_DELAYS_MS[attempt] : RECONNECT_MAX_DELAY_MS;
+    attempt += 1;
+    options.onStatus?.("reconnecting");
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      void openSocket();
+    }, delay);
+  }
+
+  // ws.rs：job_completed / provider_text_failed 之后服务端停止下发任何事件，
+  // 若继续保活，空闲断线会触发无意义的永久重连循环；这里视为通道自然结束，
+  // 关闭套接字并停用心跳/重连，状态保持 connected 不渲染为故障。
+  function handleTerminalEvent() {
+    finished = true;
+    stopHeartbeat();
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      socket.close();
+    }
+  }
+
+  function isTerminalJobEvent(event: WebsocketEvent): boolean {
+    if (!("kind" in event)) {
+      return false;
+    }
+
+    return (
+      (event.kind === "job_step_changed" && event.step === "job_completed") ||
+      event.kind === "provider_text_failed"
+    );
+  }
+
+  async function openSocket(): Promise<void> {
+    if (disposed || finished) {
+      return;
+    }
+
+    options.onStatus?.(attempt === 0 ? "connecting" : "reconnecting");
+
+    let ticket: string;
+    try {
+      ticket = await requestJobTicket(jobId);
+    } catch {
+      // NEW-F-8：ticket 请求失败同样进入退避循环，而不是永远停摆。
+      if (disposed) {
+        return;
+      }
+      scheduleReconnect();
+      return;
+    }
+
+    if (disposed || finished) {
+      return;
+    }
+
+    const target = new WebSocket(getWebsocketUrl(jobId, ticket));
+    socket = target;
+
+    target.addEventListener("open", () => {
+      if (disposed) {
+        target.close();
+        return;
+      }
+      attempt = 0;
+      options.onStatus?.("connected");
+      startHeartbeat(target);
+    });
+
+    target.addEventListener("message", (message) => {
+      if (typeof message.data !== "string") {
         return;
       }
 
-      socket = new WebSocket(getWebsocketUrl(jobId, ticket));
+      // 任何下行帧都证明连接存活，重置空闲看门狗。
+      armIdleWatchdog(target);
 
-      socket.addEventListener("open", () => options.onOpen?.());
-      socket.addEventListener("close", () => options.onClose?.());
-      socket.addEventListener("error", () => options.onError?.());
-      socket.addEventListener("message", (message) => {
-        if (typeof message.data !== "string") {
-          return;
-        }
+      const event = parseJobEvent(message.data) ?? parseV2Frame(message.data);
 
-        const event = parseJobEvent(message.data) ?? parseV2Frame(message.data);
+      if (!event) {
+        return;
+      }
 
-        if (event) {
-          onEvent(event);
-        }
-      });
-    })
-    .catch(() => {
-      if (!closed) {
-        options.onError?.();
+      onEvent(event);
+
+      if (isTerminalJobEvent(event)) {
+        handleTerminalEvent();
       }
     });
 
+    target.addEventListener("close", () => {
+      if (socket === target) {
+        socket = null;
+      }
+      stopHeartbeat();
+      scheduleReconnect();
+    });
+
+    // 浏览器在协议错误时先发 error 再发 close，统一由 close 调度重连，
+    // 因此这里不需要监听 error 事件。
+  }
+
   function disconnect() {
-    closed = true;
+    disposed = true;
+
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    stopHeartbeat();
 
     if (
       socket &&
@@ -472,6 +611,9 @@ export function connectJobEvents(
     ) {
       socket.close();
     }
+    socket = null;
+
+    options.onStatus?.("closed");
   }
 
   function sendFrame(frame: V2Frame): boolean {
@@ -482,6 +624,8 @@ export function connectJobEvents(
     socket.send(JSON.stringify(frame));
     return true;
   }
+
+  void openSocket();
 
   return {
     disconnect,

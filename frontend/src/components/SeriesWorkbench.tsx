@@ -1,6 +1,8 @@
 import {
   type CSSProperties,
   type ReactNode,
+  memo,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -81,7 +83,16 @@ type SeriesWorkbenchProps = {
   novelTitle?: string | null;
   chapterTitle: string;
   chapterId?: string | null;
-  manuscriptText: string;
+  /**
+   * 非流式回退正文（章节预览/草稿合并值），变化频率低。
+   * 流式正文不再通过 props 传递，由 StreamingManuscriptPanel 直连 sessionStore（PERF-09）。
+   */
+  fallbackText?: string;
+  /**
+   * 当前正文非空白字符数：用于头部字数展示与默认工作区 tab 推导，
+   * 由 Editor 在低频渲染时机（流式开始/结束等）以 getState 快照计算。
+   */
+  manuscriptCharCount?: number;
   annotations: ManuscriptAnnotation[];
   messages: AgentMessage[];
   agents: AgentStatus[];
@@ -136,17 +147,19 @@ const DEFAULT_SPLIT_PERCENT = 30;
 const MIN_SPLIT_PERCENT = 30;
 const MAX_SPLIT_PERCENT = 60;
 
+const noop = () => undefined;
+
 function defaultWorkspaceTab({
   workflowStage,
   dossier,
   chapterPlanStatus,
-  manuscriptText,
+  hasManuscriptText,
   revisionPendingCount,
 }: {
   workflowStage: string;
   dossier: Record<string, unknown>;
   chapterPlanStatus: string | null;
-  manuscriptText: string;
+  hasManuscriptText: boolean;
   revisionPendingCount: number;
 }): "dossier" | "chapter" | "writing" | "revision" {
   if (workflowStage === "revision_review" && revisionPendingCount > 0) {
@@ -161,7 +174,7 @@ function defaultWorkspaceTab({
   if (chapterPlanStatus !== "confirmed") {
     return "chapter";
   }
-  return manuscriptText.trim().length > 0 ? "writing" : "chapter";
+  return hasManuscriptText ? "writing" : "chapter";
 }
 
 function loadSplitPercent(): number {
@@ -177,11 +190,12 @@ function loadSplitPercent(): number {
   return DEFAULT_SPLIT_PERCENT;
 }
 
-export function SeriesWorkbench({
+export const SeriesWorkbench = memo(function SeriesWorkbench({
   novelTitle = null,
   chapterTitle,
   chapterId = null,
-  manuscriptText,
+  fallbackText = "",
+  manuscriptCharCount = 0,
   annotations,
   messages,
   agents,
@@ -220,15 +234,16 @@ export function SeriesWorkbench({
   onSetupChoiceSelect,
   onActiveTabChange,
   onSendMessage,
-  onAcceptRevisionHunk = () => undefined,
-  onRevertRevisionHunk = () => undefined,
+  onAcceptRevisionHunk = noop,
+  onRevertRevisionHunk = noop,
 }: SeriesWorkbenchProps) {
   const [pendingQuote, setPendingQuote] = useState<QuoteRef | null>(null);
+  const hasManuscriptText = manuscriptCharCount > 0;
   const initialTab = defaultWorkspaceTab({
     workflowStage,
     dossier,
     chapterPlanStatus,
-    manuscriptText,
+    hasManuscriptText,
     revisionPendingCount,
   });
   const [activeTab, setActiveTab] = useState<
@@ -277,7 +292,7 @@ export function SeriesWorkbench({
       workflowStage,
       dossier,
       chapterPlanStatus,
-      manuscriptText,
+      hasManuscriptText,
       revisionPendingCount,
     });
     if (
@@ -291,7 +306,7 @@ export function SeriesWorkbench({
     activeTab,
     chapterPlanStatus,
     dossier,
-    manuscriptText,
+    hasManuscriptText,
     revisionPendingCount,
     workflowStage,
   ]);
@@ -359,17 +374,26 @@ export function SeriesWorkbench({
     };
   }, [isDraggingSplit]);
 
-  function sendMessage(payload: SendAgentMessagePayload) {
-    onSendMessage(payload);
-    setPendingQuote(null);
-  }
+  // 传给 memo 化子组件的回调保持稳定引用（PERF-09）。
+  const sendMessage = useCallback(
+    (payload: SendAgentMessagePayload) => {
+      onSendMessage(payload);
+      setPendingQuote(null);
+    },
+    [onSendMessage],
+  );
 
-  function setPendingManuscriptQuote(quote: Omit<QuoteRef, "chapter_id">) {
-    setPendingQuote({
-      ...quote,
-      chapter_id: chapterId,
-    });
-  }
+  const setPendingManuscriptQuote = useCallback(
+    (quote: Omit<QuoteRef, "chapter_id">) => {
+      setPendingQuote({
+        ...quote,
+        chapter_id: chapterId,
+      });
+    },
+    [chapterId],
+  );
+
+  const clearPendingQuote = useCallback(() => setPendingQuote(null), []);
 
   async function saveWordCountTarget() {
     const min = Math.max(
@@ -444,7 +468,7 @@ export function SeriesWorkbench({
           onSetupChoiceSelect={onSetupChoiceSelect}
           onAcceptRevisionHunk={onAcceptRevisionHunk}
           onRevertRevisionHunk={onRevertRevisionHunk}
-          onClearQuote={() => setPendingQuote(null)}
+          onClearQuote={clearPendingQuote}
           onSendMessage={sendMessage}
         />
       </aside>
@@ -493,7 +517,7 @@ export function SeriesWorkbench({
                 className="rounded-full px-2 py-1 transition hover:bg-white/[0.045] hover:text-foreground"
               >
                 <strong className="font-semibold text-text-secondary">
-                  {countCharacters(manuscriptText).toLocaleString()}
+                  {manuscriptCharCount.toLocaleString()}
                 </strong>
                 {" / "}
                 {targetRange} 字
@@ -638,7 +662,8 @@ export function SeriesWorkbench({
             {activeTab === "writing" ? (
               <StreamingManuscriptPanel
                 chapterTitle={chapterTitle}
-                text={manuscriptText}
+                fallbackText={fallbackText}
+                chapterId={chapterId}
                 annotations={annotations}
                 wordCountTarget={wordCountTarget}
                 relatedWorldRules={relatedWorldRules}
@@ -664,11 +689,7 @@ export function SeriesWorkbench({
       </section>
     </div>
   );
-}
-
-function countCharacters(value: string) {
-  return Array.from(value).filter((character) => !/\s/.test(character)).length;
-}
+});
 
 function ContextPanel({
   title,

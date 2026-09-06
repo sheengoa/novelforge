@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { Network } from "lucide-react";
 
 import type { CharacterResponse } from "../api/client";
@@ -55,7 +56,8 @@ function relationshipEdges(characters: CharacterResponse[]): RelationshipEdge[] 
 }
 
 export function CharacterRelationshipGraph({ characters }: { characters: CharacterResponse[] }) {
-  const edges = relationshipEdges(characters);
+  // PERF-14：关系边不再每次渲染重算，仅在人物列表变化时重建。
+  const edges = useMemo(() => relationshipEdges(characters), [characters]);
 
   return (
     <div className="mt-4 rounded-md border border-border bg-background p-3">

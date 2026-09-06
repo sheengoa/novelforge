@@ -261,8 +261,8 @@ describe("connectJobEvents", () => {
     connection.disconnect();
   });
 
-  it("reports ticket request errors and skips the socket connection", async () => {
-    const onError = vi.fn();
+  it("reports ticket request errors and schedules a reconnect via onStatus", async () => {
+    const statuses: Array<"connecting" | "connected" | "reconnecting" | "closed"> = [];
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue({
@@ -273,11 +273,16 @@ describe("connectJobEvents", () => {
     );
     vi.stubGlobal("WebSocket", MockWebSocket);
 
-    connectJobEvents("job-123", vi.fn(), { onError });
+    const connection = connectJobEvents("job-123", vi.fn(), {
+      onStatus: (status) => statuses.push(status),
+    });
     await flushAsyncWork();
 
-    expect(onError).toHaveBeenCalledTimes(1);
+    expect(statuses).toEqual(["connecting", "reconnecting"]);
     expect(MockWebSocket.instances).toHaveLength(0);
+
+    connection.disconnect();
+    expect(statuses).toEqual(["connecting", "reconnecting", "closed"]);
   });
 
   it("closes an opened socket during cleanup", async () => {
@@ -430,5 +435,193 @@ describe("connectJobEvents", () => {
     ]);
 
     connection.disconnect();
+  });
+
+  it("reconnects with exponential backoff and a fresh ticket after an unexpected close", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 201,
+        statusText: "Created",
+        json: () => Promise.resolve({ ticket: `ticket-${fetchMock.mock.calls.length}` }),
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      vi.stubGlobal("WebSocket", MockWebSocket);
+      const statuses: string[] = [];
+
+      const connection = connectJobEvents("job-123", vi.fn(), {
+        onStatus: (status) => statuses.push(status),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(MockWebSocket.instances).toHaveLength(1);
+      expect(statuses).toEqual(["connecting"]);
+
+      // 首次意外断开后按 1s 退避重连，并重新请求 ticket。
+      MockWebSocket.instances[0].emit("close");
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(MockWebSocket.instances).toHaveLength(2);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(MockWebSocket.instances[1].url).toContain("ticket=ticket-2");
+      expect(statuses).toContain("reconnecting");
+
+      // 第二次断开后按 2s 退避。
+      MockWebSocket.instances[1].emit("close");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(MockWebSocket.instances).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(MockWebSocket.instances).toHaveLength(3);
+
+      connection.disconnect();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("sends a heartbeat ping frame every 25s while the socket stays open", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue({
+          ok: true,
+          status: 201,
+          statusText: "Created",
+          json: () => Promise.resolve({ ticket: "ticket-123" }),
+        }),
+      );
+      vi.stubGlobal("WebSocket", MockWebSocket);
+
+      const connection = connectJobEvents("job-123", vi.fn());
+      await vi.advanceTimersByTimeAsync(0);
+
+      const socket = MockWebSocket.instances[0];
+      socket.readyState = MockWebSocket.OPEN;
+      socket.emit("open");
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(socket.sentMessages).toEqual([JSON.stringify({ type: "ping" })]);
+
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(socket.sentMessages).toEqual([
+        JSON.stringify({ type: "ping" }),
+        JSON.stringify({ type: "ping" }),
+      ]);
+
+      connection.disconnect();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("disconnects an idle socket after 60s without inbound frames and reconnects", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue({
+          ok: true,
+          status: 201,
+          statusText: "Created",
+          json: () => Promise.resolve({ ticket: "ticket-123" }),
+        }),
+      );
+      vi.stubGlobal("WebSocket", MockWebSocket);
+
+      const connection = connectJobEvents("job-123", vi.fn());
+      await vi.advanceTimersByTimeAsync(0);
+
+      const socket = MockWebSocket.instances[0];
+      socket.readyState = MockWebSocket.OPEN;
+      socket.emit("open");
+
+      // 心跳是上行帧，不重置空闲计时：60s 无任何下行后主动断开。
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(socket.readyState).toBe(3);
+
+      socket.emit("close");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(MockWebSocket.instances).toHaveLength(2);
+
+      connection.disconnect();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the connection alive while inbound frames keep arriving", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue({
+          ok: true,
+          status: 201,
+          statusText: "Created",
+          json: () => Promise.resolve({ ticket: "ticket-123" }),
+        }),
+      );
+      vi.stubGlobal("WebSocket", MockWebSocket);
+
+      const connection = connectJobEvents("job-123", vi.fn());
+      await vi.advanceTimersByTimeAsync(0);
+
+      const socket = MockWebSocket.instances[0];
+      socket.readyState = MockWebSocket.OPEN;
+      socket.emit("open");
+
+      socket.emit("message", {
+        data: JSON.stringify({ kind: "job_step_changed", step: "job_started" }),
+      });
+      await vi.advanceTimersByTimeAsync(45_000);
+      socket.emit("message", {
+        data: JSON.stringify({ kind: "job_step_changed", step: "stage_progress" }),
+      });
+      await vi.advanceTimersByTimeAsync(45_000);
+
+      // 每次下行都重置 60s 空闲看门狗，连接不应被断开。
+      expect(socket.readyState).toBe(MockWebSocket.OPEN);
+      expect(MockWebSocket.instances).toHaveLength(1);
+
+      connection.disconnect();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops reconnecting after a terminal job event", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue({
+          ok: true,
+          status: 201,
+          statusText: "Created",
+          json: () => Promise.resolve({ ticket: "ticket-123" }),
+        }),
+      );
+      vi.stubGlobal("WebSocket", MockWebSocket);
+
+      const connection = connectJobEvents("job-123", vi.fn());
+      await vi.advanceTimersByTimeAsync(0);
+
+      const socket = MockWebSocket.instances[0];
+      socket.readyState = MockWebSocket.OPEN;
+      socket.emit("message", {
+        data: JSON.stringify({ kind: "job_step_changed", step: "job_completed" }),
+      });
+
+      // 作业终态后服务端不再下发事件，客户端主动关闭且不进入重连循环。
+      expect(socket.readyState).toBe(3);
+      socket.emit("close");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(MockWebSocket.instances).toHaveLength(1);
+
+      connection.disconnect();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

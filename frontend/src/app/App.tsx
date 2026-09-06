@@ -152,9 +152,9 @@ export function App() {
         setRiskState(event.score, event.action);
       },
       {
-        onOpen: () => setWebsocketStatus("connected"),
-        onClose: () => setWebsocketStatus("closed"),
-        onError: () => setWebsocketStatus("closed"),
+        // BIZ-11：重连状态机统一由 connectJobEvents 上报，写入 sessionStore 后
+        // TaskStatusBar 的 "reconnecting"（重连中）文案才会真实生效。
+        onStatus: setWebsocketStatus,
       },
     );
     setV2FrameSender(connection.sendFrame);

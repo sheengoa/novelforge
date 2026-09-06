@@ -1,12 +1,15 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { useSessionStore } from "../stores/sessionStore";
 import { SeriesWorkbench } from "./SeriesWorkbench";
 
 const baseProps = {
   chapterTitle: "第一章 余烬",
   chapterId: "chapter-1",
-  manuscriptText: "夜色如墨，林越盘膝坐于山巅。",
+  // PERF-09 之后流式正文由 StreamingManuscriptPanel 直连 sessionStore 获取，
+  // 测试通过 fallbackText 提供非流式正文。
+  fallbackText: "夜色如墨，林越盘膝坐于山巅。",
   annotations: [],
   messages: [
     { id: "m1", role: "Director", text: "准备写作。", timestamp: "12:00" },
@@ -21,6 +24,7 @@ const baseProps = {
 
 describe("SeriesWorkbench", () => {
   afterEach(() => {
+    useSessionStore.setState({ liveGeneratedText: "" });
     localStorage.clear();
     vi.restoreAllMocks();
     vi.useRealTimers();
@@ -172,7 +176,7 @@ describe("SeriesWorkbench", () => {
   it("supports loading, streaming, and interruption states", async () => {
     vi.useFakeTimers();
     const { rerender } = render(
-      <SeriesWorkbench {...baseProps} manuscriptText="" isManuscriptLoading />,
+      <SeriesWorkbench {...baseProps} fallbackText="" isManuscriptLoading />,
     );
     fireEvent.click(screen.getByRole("button", { name: "写作" }));
     expect(screen.getByRole("status").textContent).toContain("正文加载中");

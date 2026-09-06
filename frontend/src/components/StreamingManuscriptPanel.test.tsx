@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { useSessionStore } from "../stores/sessionStore";
 import {
   StreamingManuscriptPanel,
   type ManuscriptAnnotation,
@@ -42,17 +43,23 @@ const annotations: ManuscriptAnnotation[] = [
   },
 ];
 
+// PERF-09 之后流式正文由面板直连 sessionStore 获取，测试通过该辅助函数提供正文。
+function setLiveText(text: string) {
+  useSessionStore.setState({ liveGeneratedText: text });
+}
+
 describe("StreamingManuscriptPanel", () => {
   afterEach(() => {
+    setLiveText("");
     delete (window as typeof window & { __novelforgePerformance?: unknown }).__novelforgePerformance;
     vi.useRealTimers();
   });
 
   it("renders manuscript text with severity highlight classes", () => {
+    setLiveText("甲乙 丙丁 戊己 庚辛");
     render(
       <StreamingManuscriptPanel
         chapterTitle="第一章 余烬"
-        text="甲乙 丙丁 戊己 庚辛"
         annotations={annotations}
         wordCountTarget={{ min: 7000, max: 10000 }}
         onQuoteSelection={() => undefined}
@@ -74,10 +81,10 @@ describe("StreamingManuscriptPanel", () => {
   });
 
   it("uses the frozen empty manuscript state without legacy preview controls", () => {
+    setLiveText("");
     render(
       <StreamingManuscriptPanel
         chapterTitle="未命名章节"
-        text=""
         annotations={[]}
         wordCountTarget={{ min: 1800, max: 2400 }}
         onQuoteSelection={() => undefined}
@@ -93,10 +100,10 @@ describe("StreamingManuscriptPanel", () => {
   });
 
   it("animates annotation highlights with 300ms opacity and background transitions", () => {
+    setLiveText("甲乙 丙丁");
     render(
       <StreamingManuscriptPanel
         chapterTitle="第一章 余烬"
-        text="甲乙 丙丁"
         annotations={[annotations[0]]}
         wordCountTarget={{ min: 7000, max: 10000 }}
         onQuoteSelection={() => undefined}
@@ -110,10 +117,10 @@ describe("StreamingManuscriptPanel", () => {
   });
 
   it("shows a manuscript loading skeleton before text is ready", () => {
+    setLiveText("夜色如墨，林越盘膝坐于山巅。");
     render(
       <StreamingManuscriptPanel
         chapterTitle="第一章 余烬"
-        text="夜色如墨，林越盘膝坐于山巅。"
         annotations={[]}
         wordCountTarget={{ min: 7000, max: 10000 }}
         onQuoteSelection={() => undefined}
@@ -126,13 +133,15 @@ describe("StreamingManuscriptPanel", () => {
     expect(screen.queryByText("夜色如墨，林越盘膝坐于山巅。")).toBeNull();
   });
 
-  it("reveals streaming manuscript text progressively", async () => {
+  it("reveals streaming manuscript text progressively in chunks", async () => {
     vi.useFakeTimers();
 
+    // PERF-10：打字机由逐字符改为每 tick 前进 32 字符的 chunk 步进。
+    const fullText = "夜色如墨".repeat(20);
+    setLiveText(fullText);
     render(
       <StreamingManuscriptPanel
         chapterTitle="第一章 余烬"
-        text="夜色如墨"
         annotations={[]}
         wordCountTarget={{ min: 7000, max: 10000 }}
         onQuoteSelection={() => undefined}
@@ -144,20 +153,20 @@ describe("StreamingManuscriptPanel", () => {
     expect(manuscript.textContent).toBe("");
 
     await act(() => vi.advanceTimersByTimeAsync(24));
-    expect(manuscript.textContent).toBe("夜");
-    expect(screen.queryByText("夜色如墨")).toBeNull();
+    expect(manuscript.textContent).toBe(fullText.slice(0, 32));
+    expect(screen.queryByText(fullText)).toBeNull();
 
-    await act(() => vi.advanceTimersByTimeAsync(72));
-    expect(manuscript.textContent).toBe("夜色如墨");
+    await act(() => vi.advanceTimersByTimeAsync(96));
+    expect(manuscript.textContent).toBe(fullText);
   });
 
   it("shows annotation details and lets users quote an annotation", () => {
     const onQuoteSelection = vi.fn();
 
+    setLiveText("甲乙 丙丁 戊己 庚辛");
     render(
       <StreamingManuscriptPanel
         chapterTitle="第一章 余烬"
-        text="甲乙 丙丁 戊己 庚辛"
         annotations={annotations}
         wordCountTarget={{ min: 7000, max: 10000 }}
         onQuoteSelection={onQuoteSelection}
@@ -182,10 +191,10 @@ describe("StreamingManuscriptPanel", () => {
   });
 
   it("jumps between annotation marks with Alt+Arrow shortcuts", () => {
+    setLiveText("甲乙 丙丁 戊己 庚辛");
     render(
       <StreamingManuscriptPanel
         chapterTitle="第一章 余烬"
-        text="甲乙 丙丁 戊己 庚辛"
         annotations={annotations}
         wordCountTarget={{ min: 7000, max: 10000 }}
         onQuoteSelection={() => undefined}
@@ -212,10 +221,10 @@ describe("StreamingManuscriptPanel", () => {
   });
 
   it("shows related world rules in a manuscript tab", () => {
+    setLiveText("夜色如墨，林越盘膝坐于山巅。");
     render(
       <StreamingManuscriptPanel
         chapterTitle="第一章 余烬"
-        text="夜色如墨，林越盘膝坐于山巅。"
         annotations={[]}
         wordCountTarget={{ min: 7000, max: 10000 }}
         onQuoteSelection={() => undefined}
@@ -241,10 +250,10 @@ describe("StreamingManuscriptPanel", () => {
   it("quotes the selected manuscript text", () => {
     const onQuoteSelection = vi.fn();
 
+    setLiveText("夜色如墨，林越盘膝坐于山巅。");
     render(
       <StreamingManuscriptPanel
         chapterTitle="第一章 余烬"
-        text="夜色如墨，林越盘膝坐于山巅。"
         annotations={[]}
         wordCountTarget={{ min: 7000, max: 10000 }}
         onQuoteSelection={onQuoteSelection}
@@ -271,10 +280,10 @@ describe("StreamingManuscriptPanel", () => {
   });
 
   it("positions the quote action near the mouse and clamps it inside the panel", () => {
+    setLiveText("夜色如墨，林越盘膝坐于山巅。");
     render(
       <StreamingManuscriptPanel
         chapterTitle="第一章 余烬"
-        text="夜色如墨，林越盘膝坐于山巅。"
         annotations={[]}
         wordCountTarget={{ min: 7000, max: 10000 }}
         onQuoteSelection={() => undefined}
@@ -308,10 +317,10 @@ describe("StreamingManuscriptPanel", () => {
   });
 
   it("keeps quote highlight inside annotated manuscript text", () => {
+    setLiveText("夜色如墨，林越盘膝坐于山巅。");
     render(
       <StreamingManuscriptPanel
         chapterTitle="第一章 余烬"
-        text="夜色如墨，林越盘膝坐于山巅。"
         annotations={[
           {
             id: "lead",
@@ -344,10 +353,10 @@ describe("StreamingManuscriptPanel", () => {
   });
 
   it("overlays quote highlight on annotated text", () => {
+    setLiveText("夜色如墨，林越盘膝坐于山巅。");
     render(
       <StreamingManuscriptPanel
         chapterTitle="第一章 余烬"
-        text="夜色如墨，林越盘膝坐于山巅。"
         annotations={[
           {
             id: "lead",
@@ -383,10 +392,10 @@ describe("StreamingManuscriptPanel", () => {
   it("keeps generated text quotable after stream interruption", () => {
     const onQuoteSelection = vi.fn();
 
+    setLiveText("夜色如墨，林越盘膝坐于山巅。");
     render(
       <StreamingManuscriptPanel
         chapterTitle="第一章 余烬"
-        text="夜色如墨，林越盘膝坐于山巅。"
         annotations={[]}
         wordCountTarget={{ min: 7000, max: 10000 }}
         interruption={{
@@ -446,10 +455,10 @@ describe("StreamingManuscriptPanel", () => {
       },
     ];
 
+    setLiveText(text);
     render(
       <StreamingManuscriptPanel
         chapterTitle="压力测试章"
-        text={text}
         annotations={largeAnnotations}
         wordCountTarget={{ min: 7000, max: 10000 }}
         onQuoteSelection={() => undefined}
@@ -463,10 +472,10 @@ describe("StreamingManuscriptPanel", () => {
   });
 
   it("records fine-grained manuscript render metrics", async () => {
+    setLiveText("甲乙 丙丁 戊己 庚辛");
     render(
       <StreamingManuscriptPanel
         chapterTitle="第一章 余烬"
-        text="甲乙 丙丁 戊己 庚辛"
         annotations={annotations}
         wordCountTarget={{ min: 7000, max: 10000 }}
         onQuoteSelection={() => undefined}

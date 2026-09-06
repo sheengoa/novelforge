@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FolderOpen, Plus } from "lucide-react";
 import {
   WritingProgressHeader,
@@ -53,11 +53,9 @@ import {
   resolveIntervention,
   saveSceneDraft,
   updateLegacyWritingFlow,
-  getLegacyEventsToken,
   getCreationReadiness,
   getCreationReadinessImpactMessages,
   getCreationReadinessMessages,
-  openLegacyEvents,
   upsertWorldBible,
   type CharacterResponse,
   type CrossEntityFinding,
@@ -118,6 +116,15 @@ const GUIDE_CROSS_VALIDATION_QUICK_REPLIES: AgentQuickReply[] = [
     value: "后续再处理，先继续推进总纲。",
   },
 ];
+
+// BIZ-06：乐观消息 id 用随机 UUID，避免同毫秒 Date.now() 冲突；
+// 无 secure context 时回退到时间戳+随机数组合。
+function createOptimisticMessageId(prefix: string): string {
+  return (
+    globalThis.crypto?.randomUUID?.() ??
+    `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  );
+}
 
 function isValidWordCountTarget(value: unknown): value is WordCountTarget {
   if (!isRecord(value)) {
@@ -491,6 +498,13 @@ function guidedInterviewDraftFromRecord(
 
 function countManuscriptWords(text: string): number {
   return text.replace(/\s/g, "").length;
+}
+
+// 与 SeriesWorkbench 头部字数展示原先使用的实现保持一致（按码点统计非空白字符）。
+function countCharacters(value: string): number {
+  return Array.from(value)
+    .filter((character) => !/\s/.test(character))
+    .length;
 }
 
 function formatElapsedTime(
@@ -991,7 +1005,11 @@ export function Editor() {
   const liveGenerationOperation = useSessionStore(
     (state) => state.liveGenerationOperation,
   );
-  const liveGeneratedText = useSessionStore((state) => state.liveGeneratedText);
+  // PERF-09：Editor 不再订阅完整流式正文，只订阅“是否有正文”这一低频布尔值，
+  // 逐 token 变化的全文由 StreamingManuscriptPanel 直连 store 消费。
+  const hasLiveGeneratedText = useSessionStore(
+    (state) => state.liveGeneratedText.length > 0,
+  );
   const liveGenerationStatus = useSessionStore(
     (state) => state.liveGenerationStatus,
   );
@@ -1169,20 +1187,124 @@ export function Editor() {
     (chapter) => chapter.id === currentChapterId,
   );
   const currentChapterTitle = selectedWorkbenchChapter?.title ?? currentChapter;
-  const visibleAnnotations = mergeManuscriptAnnotations(
-    chapterAnnotations,
-    streamAnnotations,
+  // 传给 memo 化 SeriesWorkbench 的派生数组保持稳定引用（PERF-09）。
+  const visibleAnnotations = useMemo(
+    () => mergeManuscriptAnnotations(chapterAnnotations, streamAnnotations),
+    [chapterAnnotations, streamAnnotations],
   );
   const chapterWordCountTarget =
     chapterWordCountOverride ?? defaultWordCountTarget;
-  const currentRevisionHunks = currentChapterId
-    ? revisionHunks.filter((hunk) => hunk.chapterId === currentChapterId)
-    : [];
-  const revisionDiffHunks: RevisionDiffHunk[] = currentRevisionHunks.map((hunk) => ({
-    id: hunk.hunkId,
-    before: hunk.before,
-    after: hunk.after,
-  }));
+  const revisionDiffHunks: RevisionDiffHunk[] = useMemo(
+    () =>
+      (currentChapterId
+        ? revisionHunks.filter((hunk) => hunk.chapterId === currentChapterId)
+        : []
+      ).map((hunk) => ({
+        id: hunk.hunkId,
+        before: hunk.before,
+        after: hunk.after,
+      })),
+    [currentChapterId, revisionHunks],
+  );
+  // agents 兜底数组以 memo 固定引用，避免每次 Editor 渲染都生成新数组打破子树 memo。
+  const fallbackWorkbenchAgents = useMemo(
+    () => [
+      { kind: "Director", status: "idle" },
+      {
+        kind: "Writer",
+        status: liveGenerationStatus === "streaming" ? "working" : "idle",
+      },
+      { kind: "Auditor", status: "waiting" },
+      { kind: "Continuity", status: "waiting" },
+    ],
+    [liveGenerationStatus],
+  );
+  const workbenchAgents =
+    agentStatuses.length > 0 ? agentStatuses : fallbackWorkbenchAgents;
+  // PERF-09：字数统计属于低频展示，这里在 Editor 渲染时机以 getState 快照解析
+  // 正文（流式开始/结束等状态翻转都会触发 Editor 重渲染），不建立逐 token 订阅。
+  const liveGeneratedTextSnapshot = useSessionStore.getState().liveGeneratedText;
+  const manuscriptCharCount = currentChapterId
+    ? countCharacters(
+        liveGeneratedTextSnapshot || chapterPreviewText || draft,
+      )
+    : 0;
+  // 大型事件回调经 ref 转发保持稳定引用：依赖的真实状态在其闭包内如实获取，
+  // 避免为满足依赖数组而逐层 useCallback 的传递爆炸（PERF-09）。
+  const handleSendAgentMessageRef = useRef(handleSendAgentMessage);
+  const handleStartChoiceSelectRef = useRef(handleStartChoiceSelect);
+  const handleSetupChoiceSelectRef = useRef(handleSetupChoiceSelect);
+  const handleDecisionActionRef = useRef(handleDecisionAction);
+  const handleRevisionHunkRef = useRef(handleRevisionHunk);
+  useEffect(() => {
+    handleSendAgentMessageRef.current = handleSendAgentMessage;
+    handleStartChoiceSelectRef.current = handleStartChoiceSelect;
+    handleSetupChoiceSelectRef.current = handleSetupChoiceSelect;
+    handleDecisionActionRef.current = handleDecisionAction;
+    handleRevisionHunkRef.current = handleRevisionHunk;
+  });
+  const sendMessageToAgent = useCallback((payload: SendAgentMessagePayload) => {
+    handleSendAgentMessageRef.current(payload);
+  }, []);
+  const selectStartChoice = useCallback((choice: NovelStartMode) => {
+    void handleStartChoiceSelectRef.current(choice);
+  }, []);
+  const selectSetupChoice = useCallback((choice: SetupMode) => {
+    void handleSetupChoiceSelectRef.current(choice);
+  }, []);
+  const decideWorkbenchAction = useCallback(
+    (cardId: string, actionId: string, action: string) => {
+      void handleDecisionActionRef.current(cardId, actionId, action);
+    },
+    [],
+  );
+  const acceptRevisionHunk = useCallback(
+    (hunkId: string, afterOverride?: string) => {
+      void handleRevisionHunkRef.current(hunkId, "accept", afterOverride);
+    },
+    [],
+  );
+  const revertRevisionHunk = useCallback((hunkId: string) => {
+    void handleRevisionHunkRef.current(hunkId, "revert");
+  }, []);
+  const selectWorkbenchChapter = useCallback(
+    (chapterId: string) => {
+      const selected = workbenchChapters.find(
+        (item) => item.id === chapterId,
+      );
+      setCurrentChapterId(chapterId);
+      setChapterPreviewText(selected?.content ?? "");
+      // 切章时清空上一章的流式正文，并只接受新章节的流式 token。
+      resetLiveGeneration(null, chapterId);
+    },
+    [resetLiveGeneration, workbenchChapters],
+  );
+  const updateWorkbenchWordCountTarget = useCallback(
+    async (chapterId: string, target: { min: number; max: number }) => {
+      setChapterWordCountOverride(target);
+      if (currentNovelId) {
+        await updateNovelChapter(currentNovelId, chapterId, {
+          length_target_min: target.min,
+          length_target_max: target.max,
+        });
+      }
+    },
+    [currentNovelId],
+  );
+  const handleWorkbenchTabChange = useCallback(
+    (tab: "dossier" | "chapter" | "writing" | "revision") => {
+      if (tab === "writing") {
+        setAgentMessages((messages) =>
+          messages.filter(
+            (message) =>
+              message.id !== "director-initial" &&
+              !isReadinessMessage(message),
+          ),
+        );
+      }
+    },
+    [],
+  );
   const pendingCharacterChangeDetail =
     pendingIntervention?.point === "character_change"
       ? characterChangeDetailFromDescription(pendingIntervention.description)
@@ -1279,7 +1401,11 @@ export function Editor() {
     }
 
     const completedAt = Date.now();
-    const wordCount = countManuscriptWords(liveGeneratedText);
+    // PERF-09：完成态只在 status 翻转时执行一次，这里以 getState 快照取定稿全文，
+    // 不为字数统计建立逐 token 的全文订阅。
+    const wordCount = countManuscriptWords(
+      useSessionStore.getState().liveGeneratedText,
+    );
     const elapsed = formatElapsedTime(
       liveGenerationStartedAtByJob[liveGenerationJobId],
       completedAt,
@@ -1315,7 +1441,6 @@ export function Editor() {
     });
   }, [
     language,
-    liveGeneratedText,
     liveGenerationJobId,
     liveGenerationOperation,
     liveGenerationStartedAtByJob,
@@ -1464,7 +1589,6 @@ export function Editor() {
 
   useEffect(() => {
     let active = true;
-    let disconnect: (() => void) | undefined;
 
     async function loadWorkbenchSnapshot() {
       if (!currentNovelId) {
@@ -1472,24 +1596,53 @@ export function Editor() {
       }
 
       try {
-        const eventToken = await getLegacyEventsToken().catch(() => null);
         let snapshot;
         try {
           snapshot = await getLegacyWorkbenchSnapshot(currentNovelId);
         } catch {
           snapshot = await getWorkbenchSnapshot(currentNovelId);
         }
-        await getLegacyContextOverview(currentNovelId).catch(() => undefined);
-        if (eventToken) {
-          disconnect = openLegacyEvents(eventToken);
-        }
-        await getLegacyAgentFlow(currentNovelId).catch(() => undefined);
-        await getLegacyContextDetails(currentNovelId).catch(() => undefined);
-        await listLegacyCharacters(currentNovelId).catch(() => undefined);
-        await listLegacyPlotlines(currentNovelId).catch(() => undefined);
         if (!active) {
           return;
         }
+
+        // PERF-13：快照先决定 legacyWorkbenchReady，其余初始化请求互不依赖，
+        // 并行拉取；单个失败不再静默，聚合后统一提示一次。
+        const [
+          contextOverviewResult,
+          agentFlowResult,
+          contextDetailsResult,
+          charactersResult,
+          plotlinesResult,
+          readinessResult,
+        ] = await Promise.allSettled([
+          getLegacyContextOverview(currentNovelId),
+          getLegacyAgentFlow(currentNovelId),
+          getLegacyContextDetails(currentNovelId),
+          listLegacyCharacters(currentNovelId),
+          listLegacyPlotlines(currentNovelId),
+          getCreationReadiness(),
+        ]);
+
+        if (!active) {
+          return;
+        }
+
+        const failedLabels: string[] = [];
+        if (contextOverviewResult.status === "rejected") failedLabels.push("上下文概览");
+        if (agentFlowResult.status === "rejected") failedLabels.push("Agent 流程");
+        if (contextDetailsResult.status === "rejected") failedLabels.push("上下文详情");
+        if (charactersResult.status === "rejected") failedLabels.push("人物库");
+        if (plotlinesResult.status === "rejected") failedLabels.push("情节线");
+        if (readinessResult.status === "rejected") failedLabels.push("创作就绪状态");
+        if (failedLabels.length > 0) {
+          setActionMessage(
+            `部分工作台数据加载失败（${failedLabels.join("、")}），其余功能不受影响，可稍后重试。`,
+          );
+        }
+
+        const readiness =
+          readinessResult.status === "fulfilled" ? readinessResult.value : undefined;
         if (snapshot.title) {
           setCurrentNovel(currentNovelId, snapshot.title);
         }
@@ -1521,7 +1674,6 @@ export function Editor() {
                 },
               ],
         );
-        const readiness = await getCreationReadiness().catch(() => undefined);
         const infrastructureWarnings = getCreationReadinessMessages(
           readiness ?? {},
         );
@@ -1659,7 +1811,6 @@ export function Editor() {
     void loadWorkbenchSnapshot();
     return () => {
       active = false;
-      disconnect?.();
       setLegacyWorkbenchReady(false);
       setLegacyChaptersReady(false);
     };
@@ -2428,7 +2579,7 @@ export function Editor() {
     setAgentMessages((messages) => [
       ...messages,
       {
-        id: `user-${Date.now()}`,
+        id: createOptimisticMessageId("user"),
         role: "User",
         text: payload.text,
         timestamp,
@@ -3039,7 +3190,7 @@ export function Editor() {
       typeof payload.quote.end_char === "number" &&
       sendV2Frame({
         type: "chat.message",
-        id: `user-${Date.now()}`,
+        id: createOptimisticMessageId("user"),
         text: payload.text,
         quote: {
           chapter_id: payload.quote.chapter_id,
@@ -3208,49 +3359,15 @@ export function Editor() {
                 currentChapterId ? currentChapterTitle : "未命名章节"
               }
               chapterId={currentChapterId}
-              manuscriptText={
-                currentChapterId
-                  ? liveGeneratedText || chapterPreviewText || draft
-                  : ""
-              }
+              fallbackText={chapterPreviewText || draft}
+              manuscriptCharCount={manuscriptCharCount}
               annotations={visibleAnnotations}
               messages={agentMessages}
-              agents={
-                agentStatuses.length > 0
-                  ? agentStatuses
-                  : [
-                      { kind: "Director", status: "idle" },
-                      {
-                        kind: "Writer",
-                        status:
-                          liveGenerationStatus === "streaming"
-                            ? "working"
-                            : "idle",
-                      },
-                      { kind: "Auditor", status: "waiting" },
-                      { kind: "Continuity", status: "waiting" },
-                    ]
-              }
+              agents={workbenchAgents}
               wordCountTarget={chapterWordCountTarget}
               chapters={workbenchChapters}
-              onSelectChapter={(chapterId) => {
-                const selected = workbenchChapters.find(
-                  (item) => item.id === chapterId,
-                );
-                setCurrentChapterId(chapterId);
-                setChapterPreviewText(selected?.content ?? "");
-                // 切章时清空上一章的流式正文，并只接受新章节的流式 token。
-                resetLiveGeneration(null, chapterId);
-              }}
-              onUpdateWordCountTarget={async (chapterId, target) => {
-                setChapterWordCountOverride(target);
-                if (currentNovelId) {
-                  await updateNovelChapter(currentNovelId, chapterId, {
-                    length_target_min: target.min,
-                    length_target_max: target.max,
-                  });
-                }
-              }}
+              onSelectChapter={selectWorkbenchChapter}
+              onUpdateWordCountTarget={updateWorkbenchWordCountTarget}
               outlineNodes={workbenchOutlineNodes}
               hooks={workbenchHooks}
               characters={workbenchCharacters}
@@ -3260,7 +3377,7 @@ export function Editor() {
               interruption={liveGenerationInterruption}
               isManuscriptLoading={
                 currentChapterId !== null &&
-                !liveGeneratedText &&
+                !hasLiveGeneratedText &&
                 chapterPreviewText === null &&
                 !draft
               }
@@ -3296,32 +3413,16 @@ export function Editor() {
                     ] ?? null)
                   : null)
               }
-              onDecisionAction={(cardId, actionId, action) =>
-                void handleDecisionAction(cardId, actionId, action)
-              }
+              onDecisionAction={decideWorkbenchAction}
               startChoice={startChoice}
               setupChoice={setupChoice}
               setupChoiceSelected={setupChoice !== null}
-              onStartChoiceSelect={handleStartChoiceSelect}
-              onSetupChoiceSelect={handleSetupChoiceSelect}
-              onActiveTabChange={(tab) => {
-                if (tab === "writing") {
-                  setAgentMessages((messages) =>
-                    messages.filter(
-                      (message) =>
-                        message.id !== "director-initial" &&
-                        !isReadinessMessage(message),
-                    ),
-                  );
-                }
-              }}
-              onSendMessage={handleSendAgentMessage}
-              onAcceptRevisionHunk={(hunkId, afterOverride) =>
-                void handleRevisionHunk(hunkId, "accept", afterOverride)
-              }
-              onRevertRevisionHunk={(hunkId) =>
-                void handleRevisionHunk(hunkId, "revert")
-              }
+              onStartChoiceSelect={selectStartChoice}
+              onSetupChoiceSelect={selectSetupChoice}
+              onActiveTabChange={handleWorkbenchTabChange}
+              onSendMessage={sendMessageToAgent}
+              onAcceptRevisionHunk={acceptRevisionHunk}
+              onRevertRevisionHunk={revertRevisionHunk}
             />
           </>
         )}

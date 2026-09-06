@@ -104,11 +104,10 @@ export function getCreationReadinessImpactMessages(
 }
 
 export async function getCreationReadiness(): Promise<CreationReadiness> {
-  const response = await fetch("/api/ready", { headers: apiHeaders() });
-  if (response.status !== 503 && !response.ok) {
-    throw await readError(response, "Failed to load creation readiness");
-  }
-  return response.json() as Promise<CreationReadiness>;
+  return request("/api/ready", {
+    allowStatus: [503],
+    action: "Failed to load creation readiness",
+  });
 }
 
 export type LegacyAgentMessage = {
@@ -161,15 +160,12 @@ export async function sendLegacyAgentMessage(
     record_user_message?: boolean;
   },
 ): Promise<{ message: LegacyAgentMessage; agent_messages: LegacyAgentMessage[] }> {
-  const response = await fetch(`/api/novel/v2/${encodeURIComponent(novelId)}/agent-chat`, {
+  return request(`/api/novel/v2/${encodeURIComponent(novelId)}/agent-chat`, {
     method: "POST",
     headers: apiHeaders(true),
     body: JSON.stringify(payload),
+    action: "Failed to send Director message",
   });
-  if (!response.ok) {
-    throw await readError(response, "Failed to send Director message");
-  }
-  return response.json() as Promise<{ message: LegacyAgentMessage; agent_messages: LegacyAgentMessage[] }>;
 }
 
 export type LegacyWritingFlowUpdate = {
@@ -188,20 +184,14 @@ export type LegacyWritingFlowUpdate = {
 
 export async function updateLegacyWritingFlow(
   novelId: string,
-  request: LegacyWritingFlowUpdate,
+  request_: LegacyWritingFlowUpdate,
 ): Promise<{ agent_messages: LegacyAgentMessage[]; [key: string]: unknown }> {
-  const response = await fetch(
-    `/api/v1/novel/v2/${encodeURIComponent(novelId)}/writing-flow`,
-    {
-      method: "PATCH",
-      headers: apiHeaders(true),
-      body: JSON.stringify(request),
-    },
-  );
-  if (!response.ok) {
-    throw await readError(response, "Failed to update writing flow");
-  }
-  return response.json() as Promise<{ agent_messages: LegacyAgentMessage[]; [key: string]: unknown }>;
+  return request(`/api/v1/novel/v2/${encodeURIComponent(novelId)}/writing-flow`, {
+    method: "PATCH",
+    headers: apiHeaders(true),
+    body: JSON.stringify(request_),
+    action: "Failed to update writing flow",
+  });
 }
 
 export type LegacyDecisionAction = {
@@ -213,108 +203,82 @@ export type LegacyDecisionAction = {
 
 export async function submitLegacyDecisionAction(
   novelId: string,
-  request: LegacyDecisionAction,
+  request_: LegacyDecisionAction,
 ): Promise<{
   decision_action_result: unknown;
   decision_action_results: unknown[];
   decision_cards: unknown[];
   agent_messages: LegacyAgentMessage[];
 }> {
-  const response = await fetch(
+  return request(
     `/api/novel/v2/${encodeURIComponent(novelId)}/writing-flow/decision-action-results`,
     {
       method: "POST",
       headers: apiHeaders(true),
-      body: JSON.stringify(request),
+      body: JSON.stringify(request_),
+      action: "Failed to submit decision action",
     },
   );
-  if (!response.ok) {
-    throw await readError(response, "Failed to submit decision action");
-  }
-  return response.json() as Promise<{
-    decision_action_result: unknown;
-    decision_action_results: unknown[];
-    decision_cards: unknown[];
-    agent_messages: LegacyAgentMessage[];
-  }>;
 }
 
 export async function writeLegacyNovelSeries(
   novelId: string,
   payload: LegacyWriteSeriesRequest,
 ): Promise<LegacyWriteSeriesResponse> {
-  const response = await fetch(
-    `/api/novel/v2/${encodeURIComponent(novelId)}/chapters/write-series`,
-    {
-      method: "POST",
-      headers: apiHeaders(true),
-      body: JSON.stringify(payload),
-    },
-  );
-  if (!response.ok) {
-    throw await readError(response, "Failed to start continuous writing");
-  }
-  return response.json() as Promise<LegacyWriteSeriesResponse>;
+  return request(`/api/novel/v2/${encodeURIComponent(novelId)}/chapters/write-series`, {
+    method: "POST",
+    headers: apiHeaders(true),
+    body: JSON.stringify(payload),
+    action: "Failed to start continuous writing",
+  });
 }
 
 export async function cancelLegacyNovelJob(
   novelId: string,
   jobId: string,
 ): Promise<LegacyWorkbenchJob> {
-  const response = await fetch(
+  return request(
     `/api/novel/v2/${encodeURIComponent(novelId)}/jobs/${encodeURIComponent(jobId)}/cancel`,
     {
       method: "POST",
       headers: apiHeaders(),
+      action: "Failed to cancel novel job",
     },
   );
-  if (!response.ok) {
-    throw await readError(response, "Failed to cancel novel job");
-  }
-  return response.json() as Promise<LegacyWorkbenchJob>;
 }
 
 export async function getLegacyNovelJob(
   novelId: string,
   jobId: string,
 ): Promise<LegacyWorkbenchJob> {
-  const response = await fetch(
+  return request(
     `/api/novel/v2/${encodeURIComponent(novelId)}/jobs/${encodeURIComponent(jobId)}`,
     {
       headers: apiHeaders(),
+      action: "Failed to load novel job status",
     },
   );
-  if (!response.ok) {
-    throw await readError(response, "Failed to load novel job status");
-  }
-  return response.json() as Promise<LegacyWorkbenchJob>;
 }
 
 export async function resetLegacyNovelProject(novelId: string): Promise<{ project_id: string; reset: true }> {
-  const response = await fetch(`/api/novel/v2/${encodeURIComponent(novelId)}/reset`, {
+  return request(`/api/novel/v2/${encodeURIComponent(novelId)}/reset`, {
     method: "POST",
     headers: apiHeaders(true),
     body: JSON.stringify({ confirmation: "重新开始" }),
+    action: "Failed to reset novel project",
   });
-  if (!response.ok) {
-    throw await readError(response, "Failed to reset novel project");
-  }
-  return response.json() as Promise<{ project_id: string; reset: true }>;
 }
 
 export async function exportLegacyNovelProject(
   novelId: string,
   targetFormat: "md" | "txt" | "json" = "md",
 ): Promise<LegacyExportResponse> {
-  const response = await fetch(`/api/novel/v2/${encodeURIComponent(novelId)}/export`, {
+  return request(`/api/novel/v2/${encodeURIComponent(novelId)}/export`, {
     method: "POST",
     headers: apiHeaders(true),
     body: JSON.stringify({ target_format: targetFormat }),
+    action: "Failed to export novel project",
   });
-  if (!response.ok) {
-    throw await readError(response, "Failed to export novel project");
-  }
-  return response.json() as Promise<LegacyExportResponse>;
 }
 
 export type ChapterAnnotation = {
@@ -896,14 +860,24 @@ export function getSessionToken(): string {
   const stored = window.localStorage.getItem("novelforge.sessionToken");
   if (stored) return stored;
 
-  return "local-dev-token";
+  // 生产环境由 /api/runtime-config.js 注入令牌，不再兜底硬编码令牌（BIZ-12）；
+  // 本地 vite dev 经代理同样能拿到注入令牌，这里仅为 runtime-config.js 加载失败时
+  // 保留与后端默认 NOVELFORGE_SESSION_TOKEN 一致的开发兜底，避免本地开发全量 401。
+  if (import.meta.env.DEV) {
+    return "local-dev-token";
+  }
+
+  return "";
 }
 
 function apiHeaders(hasJsonBody = false): HeadersInit {
+  const sessionToken = getSessionToken();
+
   return {
     Accept: "application/json",
     ...(hasJsonBody ? { "Content-Type": "application/json" } : {}),
-    "x-novelforge-session": getSessionToken(),
+    // 无可用令牌时不发送会话头，由后端 require_session 返回 401 显式暴露鉴权问题。
+    ...(sessionToken ? { "x-novelforge-session": sessionToken } : {}),
   };
 }
 
@@ -930,38 +904,83 @@ async function readError(response: Response, action: string): Promise<Error> {
   return new Error(`${action}: ${response.status} ${statusText}${suffix}`);
 }
 
-export async function getCurrentReview(novelId?: string | null): Promise<CurrentReview> {
-  const response = await fetch(novelScopedPath(novelId, "/review/current", "/api/review/current"), {
-    headers: apiHeaders(),
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+
+type RequestOptions<T> = {
+  /** HTTP 方法，默认 GET。 */
+  method?: string;
+  /** 请求头，通常来自 apiHeaders() / apiHeaders(true)。 */
+  headers?: HeadersInit;
+  /** 已序列化的 JSON 请求体。 */
+  body?: string;
+  /** 错误文案前缀，保持与既有 readError 用法一致。 */
+  action: string;
+  /** 超时毫秒数，默认 30s（BIZ-12：所有请求不得无超时）。 */
+  timeoutMs?: number;
+  /** 除 2xx 外额外视为成功的状态码（如 readiness 的 503）。 */
+  allowStatus?: readonly number[];
+  /** 命中 404 时返回 null（如场景草稿查询）。 */
+  returnNullOn404?: boolean;
+  /** 自定义响应解析；缺省做"对象/数组"轻量形状守卫后原样返回。 */
+  parse?: (payload: unknown) => T;
+};
+
+function createTimeoutSignal(ms: number): AbortSignal | undefined {
+  // jsdom 的 AbortSignal 未实现 timeout()，测试环境回退为不挂超时信号。
+  return typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(ms) : undefined;
+}
+
+async function request<T>(url: string, options: RequestOptions<T>): Promise<T> {
+  const response = await fetch(url, {
+    method: options.method ?? "GET",
+    headers: options.headers ?? apiHeaders(),
+    ...(options.body !== undefined ? { body: options.body } : {}),
+    signal: createTimeoutSignal(options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS),
   });
 
-  if (!response.ok) {
-    throw await readError(response, "Failed to fetch current review");
+  if (options.returnNullOn404 && response.status === 404) {
+    return null as T;
   }
 
-  return response.json() as Promise<CurrentReview>;
+  const statusAccepted =
+    response.ok || (options.allowStatus?.includes(response.status) ?? false);
+  if (!statusAccepted) {
+    throw await readError(response, options.action);
+  }
+
+  const payload: unknown = await response.json();
+  if (options.parse) {
+    return options.parse(payload);
+  }
+
+  // 轻量形状守卫：响应必须是 JSON 对象/数组，拦截网关返回的 HTML 错误页等异常响应。
+  if (payload === null || typeof payload !== "object") {
+    throw new Error(`${options.action}: unexpected response payload`);
+  }
+
+  return payload as T;
+}
+
+export async function getCurrentReview(novelId?: string | null): Promise<CurrentReview> {
+  return request(novelScopedPath(novelId, "/review/current", "/api/review/current"), {
+    action: "Failed to fetch current review",
+  });
 }
 
 export async function getQualityReport(novelId?: string | null): Promise<QualityReportResponse> {
-  const response = await fetch(
+  return request(
     novelScopedPath(novelId, "/quality-report/current", "/api/quality-report/current"),
     {
-      headers: apiHeaders(),
+      action: "Failed to fetch quality report",
     },
   );
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to fetch quality report");
-  }
-
-  return response.json() as Promise<QualityReportResponse>;
 }
 
 export async function confirmQualityReport(
   novelId: string | null | undefined,
   action: QualityConfirmationAction,
 ): Promise<QualityConfirmationResponse> {
-  const response = await fetch(
+  return request(
     novelScopedPath(
       novelId,
       "/quality-report/confirmation",
@@ -971,110 +990,60 @@ export async function confirmQualityReport(
       method: "POST",
       headers: apiHeaders(true),
       body: JSON.stringify({ action }),
+      action: "Failed to update quality confirmation",
     },
   );
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to update quality confirmation");
-  }
-
-  return response.json() as Promise<QualityConfirmationResponse>;
 }
 
 export async function listNovels(): Promise<ListNovelsResponse> {
-  const response = await fetch("/api/novels", {
+  return request("/api/novels", {
     method: "GET",
-    headers: apiHeaders(),
+    action: "Failed to fetch novels",
   });
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to fetch novels");
-  }
-
-  return response.json() as Promise<ListNovelsResponse>;
 }
 
 export async function getWorkbenchSnapshot(novelId: string): Promise<WorkbenchSnapshot> {
-  const response = await fetch(`/api/novels/${encodeURIComponent(novelId)}/workbench`, {
-    headers: apiHeaders(),
+  return request(`/api/novels/${encodeURIComponent(novelId)}/workbench`, {
+    action: "Failed to fetch novel workbench",
+    parse: parseWorkbenchSnapshot,
   });
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to fetch novel workbench");
-  }
-
-  return parseWorkbenchSnapshot(await response.json());
 }
 
 export async function getLegacyWorkbenchSnapshot(novelId: string): Promise<WorkbenchSnapshot> {
-  const response = await fetch(`/api/v1/novel/v2/${encodeURIComponent(novelId)}/workbench`, {
-    headers: apiHeaders(),
+  return request(`/api/v1/novel/v2/${encodeURIComponent(novelId)}/workbench`, {
+    action: "Failed to fetch novel workbench",
+    parse: parseWorkbenchSnapshot,
   });
-  if (!response.ok) throw await readError(response, "Failed to fetch novel workbench");
-  return parseWorkbenchSnapshot(await response.json());
 }
 
 export async function getLegacyContextOverview(novelId: string): Promise<Record<string, unknown>> {
-  const response = await fetch(`/api/v1/novel/v2/${encodeURIComponent(novelId)}/context-overview`, {
-    headers: apiHeaders(),
+  return request(`/api/v1/novel/v2/${encodeURIComponent(novelId)}/context-overview`, {
+    action: "Failed to fetch context overview",
   });
-  if (!response.ok) throw await readError(response, "Failed to fetch context overview");
-  return response.json() as Promise<Record<string, unknown>>;
 }
 
 export async function getLegacyContextDetails(novelId: string): Promise<Record<string, unknown>> {
-  const response = await fetch(`/api/v1/novel/v2/${encodeURIComponent(novelId)}/context-details`, {
-    headers: apiHeaders(),
+  return request(`/api/v1/novel/v2/${encodeURIComponent(novelId)}/context-details`, {
+    action: "Failed to fetch context details",
   });
-  if (!response.ok) throw await readError(response, "Failed to fetch context details");
-  return response.json() as Promise<Record<string, unknown>>;
 }
 
 export async function getLegacyAgentFlow(novelId: string): Promise<Record<string, unknown>> {
-  const response = await fetch(`/api/v1/novel/v2/${encodeURIComponent(novelId)}/agent-flow`, {
-    headers: apiHeaders(),
+  return request(`/api/v1/novel/v2/${encodeURIComponent(novelId)}/agent-flow`, {
+    action: "Failed to fetch agent flow",
   });
-  if (!response.ok) throw await readError(response, "Failed to fetch agent flow");
-  return response.json() as Promise<Record<string, unknown>>;
-}
-
-export async function getLegacyEventsToken(): Promise<string> {
-  const response = await fetch("/api/v1/events/token", {
-    method: "POST",
-    headers: apiHeaders(true),
-  });
-  if (!response.ok) throw await readError(response, "Failed to create event stream token");
-  const payload = (await response.json()) as { sse_token?: string };
-  return payload.sse_token ?? "";
-}
-
-export function openLegacyEvents(token: string): () => void {
-  const controller = new AbortController();
-  void fetch(`/api/v1/events?sse_token=${encodeURIComponent(token)}`, {
-    headers: { Accept: "text/event-stream" },
-    signal: controller.signal,
-  }).catch(() => undefined);
-  return () => controller.abort();
-}
-
-export async function connectLegacyEvents(): Promise<() => void> {
-  return openLegacyEvents(await getLegacyEventsToken());
 }
 
 export async function listLegacyCharacters(novelId: string): Promise<Record<string, unknown>> {
-  const response = await fetch(`/api/v1/novel/v2/${encodeURIComponent(novelId)}/characters`, {
-    headers: apiHeaders(),
+  return request(`/api/v1/novel/v2/${encodeURIComponent(novelId)}/characters`, {
+    action: "Failed to fetch characters",
   });
-  if (!response.ok) throw await readError(response, "Failed to fetch characters");
-  return response.json() as Promise<Record<string, unknown>>;
 }
 
 export async function listLegacyPlotlines(novelId: string): Promise<Record<string, unknown>> {
-  const response = await fetch(`/api/v1/novel/v2/${encodeURIComponent(novelId)}/plotlines`, {
-    headers: apiHeaders(),
+  return request(`/api/v1/novel/v2/${encodeURIComponent(novelId)}/plotlines`, {
+    action: "Failed to fetch plotlines",
   });
-  if (!response.ok) throw await readError(response, "Failed to fetch plotlines");
-  return response.json() as Promise<Record<string, unknown>>;
 }
 
 export async function getLegacyRuntimeActivity(
@@ -1083,188 +1052,133 @@ export async function getLegacyRuntimeActivity(
   size = 20,
 ): Promise<Record<string, unknown>> {
   const query = new URLSearchParams({ page: String(page), size: String(size) });
-  const response = await fetch(
+  return request(
     `/api/v1/novel/v2/${encodeURIComponent(novelId)}/runtime-activity?${query.toString()}`,
-    { headers: apiHeaders() },
+    { action: "Failed to fetch runtime activity" },
   );
-  if (!response.ok) throw await readError(response, "Failed to fetch runtime activity");
-  return response.json() as Promise<Record<string, unknown>>;
 }
 
 export async function listLegacyChapters(novelId: string): Promise<ListChaptersResponse> {
-  const response = await fetch(`/api/v1/novel/v2/${encodeURIComponent(novelId)}/chapters`, {
-    headers: apiHeaders(),
-  });
-  if (!response.ok) throw await readError(response, "Failed to fetch chapters");
-  const payload = (await response.json()) as { items?: unknown[]; chapters?: unknown[] };
+  const payload = await request<{ items?: unknown[]; chapters?: unknown[] }>(
+    `/api/v1/novel/v2/${encodeURIComponent(novelId)}/chapters`,
+    {
+      action: "Failed to fetch chapters",
+    },
+  );
   const items = payload.items ?? payload.chapters ?? [];
   return { chapters: items.map((item) => mapLegacyChapter(item, novelId)) };
 }
 
 export async function createNovel(
-  request: CreateNovelRequest,
+  request_: CreateNovelRequest,
 ): Promise<CreateNovelResponse> {
-  const response = await fetch("/api/novels", {
+  return request("/api/novels", {
     method: "POST",
     headers: apiHeaders(true),
-    body: JSON.stringify(request),
+    body: JSON.stringify(request_),
+    action: "Failed to create novel",
   });
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to create novel");
-  }
-
-  return response.json() as Promise<CreateNovelResponse>;
 }
 
 export async function listChapters(novelId: string): Promise<ListChaptersResponse> {
-  const response = await fetch(`/api/novels/${encodeURIComponent(novelId)}/chapters`, {
-    headers: apiHeaders(),
+  return request(`/api/novels/${encodeURIComponent(novelId)}/chapters`, {
+    action: "Failed to fetch chapters",
   });
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to fetch chapters");
-  }
-
-  return response.json() as Promise<ListChaptersResponse>;
 }
 
 export async function updateNovelChapter(
   novelId: string,
   chapterId: string,
-  request: {
+  request_: {
     length_target_min?: number | null;
     length_target_max?: number | null;
   },
 ): Promise<ChapterResponse> {
-  const response = await fetch(
+  return request(
     `/api/novels/${encodeURIComponent(novelId)}/chapters/${encodeURIComponent(chapterId)}`,
     {
       method: "PATCH",
       headers: apiHeaders(true),
-      body: JSON.stringify(request),
+      body: JSON.stringify(request_),
+      action: "Failed to update novel chapter",
     },
   );
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to update novel chapter");
-  }
-
-  return response.json() as Promise<ChapterResponse>;
 }
 
 export async function applyRevisionHunk(
   novelId: string,
   chapterId: string,
-  request: ApplyRevisionHunkRequest,
+  request_: ApplyRevisionHunkRequest,
 ): Promise<ApplyRevisionHunkResponse> {
-  const response = await fetch(
+  return request(
     `/api/novels/${encodeURIComponent(novelId)}/chapters/${encodeURIComponent(chapterId)}/revision-hunks`,
     {
       method: "POST",
       headers: apiHeaders(true),
-      body: JSON.stringify(request),
+      body: JSON.stringify(request_),
+      action: "Failed to apply revision hunk",
     },
   );
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to apply revision hunk");
-  }
-
-  return response.json() as Promise<ApplyRevisionHunkResponse>;
 }
 
 export async function getMasterOutline(novelId: string): Promise<MasterOutlineResponse> {
-  const response = await fetch(`/api/novels/${encodeURIComponent(novelId)}/outline`, {
-    headers: apiHeaders(),
+  return request(`/api/novels/${encodeURIComponent(novelId)}/outline`, {
+    action: "Failed to fetch master outline",
   });
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to fetch master outline");
-  }
-
-  return response.json() as Promise<MasterOutlineResponse>;
 }
 
 export async function upsertMasterOutline(
   novelId: string,
-  request: UpsertMasterOutlineRequest,
+  request_: UpsertMasterOutlineRequest,
 ): Promise<MasterOutlineResponse> {
-  const response = await fetch(`/api/novels/${encodeURIComponent(novelId)}/outline`, {
+  return request(`/api/novels/${encodeURIComponent(novelId)}/outline`, {
     method: "PUT",
     headers: apiHeaders(true),
-    body: JSON.stringify(request),
+    body: JSON.stringify(request_),
+    action: "Failed to save master outline",
   });
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to save master outline");
-  }
-
-  return response.json() as Promise<MasterOutlineResponse>;
 }
 
 export async function listMasterOutlineBranches(
   novelId: string,
 ): Promise<ListMasterOutlineBranchesResponse> {
-  const response = await fetch(`/api/novels/${encodeURIComponent(novelId)}/outline/branches`, {
-    headers: apiHeaders(),
+  return request(`/api/novels/${encodeURIComponent(novelId)}/outline/branches`, {
+    action: "Failed to fetch master outline branches",
   });
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to fetch master outline branches");
-  }
-
-  return response.json() as Promise<ListMasterOutlineBranchesResponse>;
 }
 
 export async function createMasterOutlineBranch(
   novelId: string,
-  request: CreateMasterOutlineBranchRequest,
+  request_: CreateMasterOutlineBranchRequest,
 ): Promise<MasterOutlineBranchResponse> {
-  const response = await fetch(`/api/novels/${encodeURIComponent(novelId)}/outline/branches`, {
+  return request(`/api/novels/${encodeURIComponent(novelId)}/outline/branches`, {
     method: "POST",
     headers: apiHeaders(true),
-    body: JSON.stringify(request),
+    body: JSON.stringify(request_),
+    action: "Failed to create master outline branch",
   });
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to create master outline branch");
-  }
-
-  return response.json() as Promise<MasterOutlineBranchResponse>;
 }
 
 export async function listMasterOutlineSnapshots(
   novelId: string,
 ): Promise<ListMasterOutlineSnapshotsResponse> {
-  const response = await fetch(`/api/novels/${encodeURIComponent(novelId)}/outline/snapshots`, {
-    headers: apiHeaders(),
+  return request(`/api/novels/${encodeURIComponent(novelId)}/outline/snapshots`, {
+    action: "Failed to fetch master outline snapshots",
   });
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to fetch master outline snapshots");
-  }
-
-  return response.json() as Promise<ListMasterOutlineSnapshotsResponse>;
 }
 
 export async function restoreMasterOutlineSnapshot(
   novelId: string,
   snapshotId: string,
 ): Promise<MasterOutlineResponse> {
-  const response = await fetch(
+  return request(
     `/api/novels/${encodeURIComponent(novelId)}/outline/snapshots/${encodeURIComponent(snapshotId)}/restore`,
     {
       method: "POST",
       headers: apiHeaders(),
+      action: "Failed to restore master outline snapshot",
     },
   );
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to restore master outline snapshot");
-  }
-
-  return response.json() as Promise<MasterOutlineResponse>;
 }
 
 export async function mergeMasterOutlineBranch(
@@ -1277,22 +1191,17 @@ export async function mergeMasterOutlineBranch(
 export async function mergeSelectedMasterOutlineBranch(
   novelId: string,
   branchId: string,
-  request: MergeMasterOutlineBranchRequest,
+  request_: MergeMasterOutlineBranchRequest,
 ): Promise<MasterOutlineBranchResponse> {
-  const response = await fetch(
+  return request(
     `/api/novels/${encodeURIComponent(novelId)}/outline/branches/${encodeURIComponent(branchId)}/merge-selected`,
     {
       method: "POST",
       headers: apiHeaders(true),
-      body: JSON.stringify(request),
+      body: JSON.stringify(request_),
+      action: "Failed to merge selected master outline branch",
     },
   );
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to merge selected master outline branch");
-  }
-
-  return response.json() as Promise<MasterOutlineBranchResponse>;
 }
 
 export async function abandonMasterOutlineBranch(
@@ -1307,192 +1216,125 @@ async function updateMasterOutlineBranch(
   branchId: string,
   action: "merge" | "abandon",
 ): Promise<MasterOutlineBranchResponse> {
-  const response = await fetch(
+  return request(
     `/api/novels/${encodeURIComponent(novelId)}/outline/branches/${encodeURIComponent(branchId)}/${action}`,
     {
       method: "POST",
       headers: apiHeaders(),
+      action: "Failed to update master outline branch",
     },
   );
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to update master outline branch");
-  }
-
-  return response.json() as Promise<MasterOutlineBranchResponse>;
 }
 
 export async function getWorldBible(novelId: string): Promise<WorldBibleResponse> {
-  const response = await fetch(`/api/novels/${encodeURIComponent(novelId)}/world-bible`, {
-    headers: apiHeaders(),
+  return request(`/api/novels/${encodeURIComponent(novelId)}/world-bible`, {
+    action: "Failed to fetch world bible",
   });
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to fetch world bible");
-  }
-
-  return response.json() as Promise<WorldBibleResponse>;
 }
 
 export async function upsertWorldBible(
   novelId: string,
-  request: UpsertWorldBibleRequest,
+  request_: UpsertWorldBibleRequest,
 ): Promise<WorldBibleResponse> {
-  const response = await fetch(`/api/novels/${encodeURIComponent(novelId)}/world-bible`, {
+  return request(`/api/novels/${encodeURIComponent(novelId)}/world-bible`, {
     method: "PUT",
     headers: apiHeaders(true),
-    body: JSON.stringify(request),
+    body: JSON.stringify(request_),
+    action: "Failed to update world bible",
   });
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to update world bible");
-  }
-
-  return response.json() as Promise<WorldBibleResponse>;
 }
 
 export async function listCharacters(novelId: string): Promise<ListCharactersResponse> {
-  const response = await fetch(`/api/novels/${encodeURIComponent(novelId)}/characters`, {
-    headers: apiHeaders(),
+  return request(`/api/novels/${encodeURIComponent(novelId)}/characters`, {
+    action: "Failed to fetch characters",
   });
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to fetch characters");
-  }
-
-  return response.json() as Promise<ListCharactersResponse>;
 }
 
 export async function createCharacter(
   novelId: string,
-  request: CreateCharacterRequest,
+  request_: CreateCharacterRequest,
 ): Promise<CharacterResponse> {
-  const response = await fetch(`/api/novels/${encodeURIComponent(novelId)}/characters`, {
+  return request(`/api/novels/${encodeURIComponent(novelId)}/characters`, {
     method: "POST",
     headers: apiHeaders(true),
-    body: JSON.stringify(request),
+    body: JSON.stringify(request_),
+    action: "Failed to create character",
   });
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to create character");
-  }
-
-  return response.json() as Promise<CharacterResponse>;
 }
 
 export async function completeGuidedSetup(
   novelId: string,
-  request: GuidedSetupRequest,
+  request_: GuidedSetupRequest,
 ): Promise<GuidedSetupResponse> {
-  const response = await fetch(
-    `/api/novels/${encodeURIComponent(novelId)}/guided-setup/complete`,
-    {
-      method: "POST",
-      headers: apiHeaders(true),
-      body: JSON.stringify(request),
-    },
-  );
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to complete guided setup");
-  }
-
-  return response.json() as Promise<GuidedSetupResponse>;
+  return request(`/api/novels/${encodeURIComponent(novelId)}/guided-setup/complete`, {
+    method: "POST",
+    headers: apiHeaders(true),
+    body: JSON.stringify(request_),
+    action: "Failed to complete guided setup",
+  });
 }
 
 export async function deferGuidedSetupCrossValidation(
   novelId: string,
-  request: DeferGuidedSetupCrossValidationRequest,
+  request_: DeferGuidedSetupCrossValidationRequest,
 ): Promise<InterventionResponse> {
-  const response = await fetch(
+  return request(
     `/api/novels/${encodeURIComponent(novelId)}/guided-setup/defer-cross-validation`,
     {
       method: "POST",
       headers: apiHeaders(true),
-      body: JSON.stringify(request),
+      body: JSON.stringify(request_),
+      action: "Failed to defer guided setup cross validation",
     },
   );
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to defer guided setup cross validation");
-  }
-
-  return response.json() as Promise<InterventionResponse>;
 }
 
 export async function getGuidedSetupDraft(
   novelId: string,
 ): Promise<GuidedSetupDraftResponse> {
-  const response = await fetch(
-    `/api/novels/${encodeURIComponent(novelId)}/guided-setup/draft`,
-    {
-      headers: apiHeaders(),
-    },
-  );
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to fetch guided setup draft");
-  }
-
-  return response.json() as Promise<GuidedSetupDraftResponse>;
+  return request(`/api/novels/${encodeURIComponent(novelId)}/guided-setup/draft`, {
+    action: "Failed to fetch guided setup draft",
+  });
 }
 
 export async function upsertGuidedSetupDraft(
   novelId: string,
-  request: GuidedSetupDraftRequest,
+  request_: GuidedSetupDraftRequest,
 ): Promise<GuidedSetupDraftResponse> {
-  const response = await fetch(
-    `/api/novels/${encodeURIComponent(novelId)}/guided-setup/draft`,
-    {
-      method: "PUT",
-      headers: apiHeaders(true),
-      body: JSON.stringify(request),
-    },
-  );
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to save guided setup draft");
-  }
-
-  return response.json() as Promise<GuidedSetupDraftResponse>;
+  return request(`/api/novels/${encodeURIComponent(novelId)}/guided-setup/draft`, {
+    method: "PUT",
+    headers: apiHeaders(true),
+    body: JSON.stringify(request_),
+    action: "Failed to save guided setup draft",
+  });
 }
 
 export async function produceNextChapterPlan(
   novelId: string,
-  request: ProduceNextChapterRequest = {},
+  request_: ProduceNextChapterRequest = {},
 ): Promise<ProduceNextChapterResponse> {
-  const response = await fetch(`/api/novels/${encodeURIComponent(novelId)}/chapters/next-plan`, {
+  return request(`/api/novels/${encodeURIComponent(novelId)}/chapters/next-plan`, {
     method: "POST",
     headers: apiHeaders(true),
-    body: JSON.stringify(request),
+    body: JSON.stringify(request_),
+    action: "Failed to produce next chapter plan",
   });
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to produce next chapter plan");
-  }
-
-  return response.json() as Promise<ProduceNextChapterResponse>;
 }
 
 export async function resolveIntervention(
   novelId: string,
   interventionId: string,
-  request: ResolveInterventionRequest,
+  request_: ResolveInterventionRequest,
 ): Promise<ResolveInterventionResponse> {
-  const response = await fetch(
+  return request(
     `/api/novels/${encodeURIComponent(novelId)}/interventions/${encodeURIComponent(interventionId)}/resolve`,
     {
       method: "POST",
       headers: apiHeaders(true),
-      body: JSON.stringify(request),
+      body: JSON.stringify(request_),
+      action: "Failed to resolve intervention",
     },
   );
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to resolve intervention");
-  }
-
-  return response.json() as Promise<ResolveInterventionResponse>;
 }
 
 export async function listInterventions(
@@ -1500,33 +1342,15 @@ export async function listInterventions(
   status?: string,
 ): Promise<ListInterventionsResponse> {
   const query = status ? `?status=${encodeURIComponent(status)}` : "";
-  const response = await fetch(
-    `/api/novels/${encodeURIComponent(novelId)}/interventions${query}`,
-    {
-      headers: apiHeaders(),
-    },
-  );
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to fetch interventions");
-  }
-
-  return response.json() as Promise<ListInterventionsResponse>;
+  return request(`/api/novels/${encodeURIComponent(novelId)}/interventions${query}`, {
+    action: "Failed to fetch interventions",
+  });
 }
 
 export async function getCurrentReadModel(novelId?: string | null): Promise<CurrentReadModel> {
-  const response = await fetch(
-    novelScopedPath(novelId, "/read-model/current", "/api/read-model/current"),
-    {
-    headers: apiHeaders(),
-    },
-  );
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to fetch current read model");
-  }
-
-  return response.json() as Promise<CurrentReadModel>;
+  return request(novelScopedPath(novelId, "/read-model/current", "/api/read-model/current"), {
+    action: "Failed to fetch current read model",
+  });
 }
 
 export async function startWriteChapter(
@@ -1538,257 +1362,160 @@ export async function startWriteChapter(
 export async function startV2ChapterWrite(
   novelId: string,
   chapterId: string,
-  request: StartWriteChapterRequest,
+  request_: StartWriteChapterRequest,
 ): Promise<StartWriteChapterResponse> {
-  const response = await fetch(
+  return request(
     `/api/novels/${encodeURIComponent(novelId)}/chapters/${encodeURIComponent(chapterId)}/write`,
     {
       method: "POST",
       headers: apiHeaders(true),
-      body: JSON.stringify(request),
+      body: JSON.stringify(request_),
+      action: "Failed to start chapter writing job",
     },
   );
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to start chapter writing job");
-  }
-
-  return response.json() as Promise<StartWriteChapterResponse>;
 }
 
 export async function startWriteChapterCompat(
-  request?: StartWriteChapterRequest,
+  request_?: StartWriteChapterRequest,
 ): Promise<StartWriteChapterResponse> {
-  const response = await fetch("/api/jobs/write-chapter", {
+  return request("/api/jobs/write-chapter", {
     method: "POST",
-    headers: apiHeaders(Boolean(request)),
-    ...(request ? { body: JSON.stringify(request) } : {}),
+    headers: apiHeaders(Boolean(request_)),
+    ...(request_ ? { body: JSON.stringify(request_) } : {}),
+    action: "Failed to start chapter writing job",
   });
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to start chapter writing job");
-  }
-
-  return response.json() as Promise<StartWriteChapterResponse>;
 }
 
 export async function startGeneratePreview(
-  request: GeneratePreviewRequest,
+  request_: GeneratePreviewRequest,
 ): Promise<GeneratePreviewResponse> {
-  const response = await fetch("/api/jobs/generate-preview", {
+  return request("/api/jobs/generate-preview", {
     method: "POST",
     headers: apiHeaders(true),
-    body: JSON.stringify(request),
+    body: JSON.stringify(request_),
+    action: "Failed to start provider generation preview",
   });
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to start provider generation preview");
-  }
-
-  return response.json() as Promise<GeneratePreviewResponse>;
 }
 
 export async function cancelJob(queueJobId: string): Promise<JobStatusResponse> {
-  const response = await fetch(`/api/jobs/${encodeURIComponent(queueJobId)}/cancel`, {
+  return request(`/api/jobs/${encodeURIComponent(queueJobId)}/cancel`, {
     method: "POST",
     headers: apiHeaders(),
+    action: "Failed to cancel job",
   });
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to cancel job");
-  }
-
-  return response.json() as Promise<JobStatusResponse>;
 }
 
 export async function retryJob(queueJobId: string): Promise<JobStatusResponse> {
-  const response = await fetch(`/api/jobs/${encodeURIComponent(queueJobId)}/retry`, {
+  return request(`/api/jobs/${encodeURIComponent(queueJobId)}/retry`, {
     method: "POST",
     headers: apiHeaders(),
+    action: "Failed to retry job",
   });
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to retry job");
-  }
-
-  return response.json() as Promise<JobStatusResponse>;
 }
 
 export async function createRevisionRepairJob(
   queueJobId: string,
 ): Promise<RevisionRepairJobResponse> {
-  const response = await fetch(
-    `/api/jobs/${encodeURIComponent(queueJobId)}/revision-requests/next`,
-    {
-      method: "POST",
-      headers: apiHeaders(),
-    },
-  );
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to create revision repair job");
-  }
-
-  return response.json() as Promise<RevisionRepairJobResponse>;
+  return request(`/api/jobs/${encodeURIComponent(queueJobId)}/revision-requests/next`, {
+    method: "POST",
+    headers: apiHeaders(),
+    action: "Failed to create revision repair job",
+  });
 }
 
 export async function getSceneDraft(
   novelId: string,
   sceneId: string,
 ): Promise<SceneDraftResponse | null> {
-  const response = await fetch(`/api/novels/${novelId}/scenes/${sceneId}/draft`, {
-    headers: apiHeaders(),
+  return request(`/api/novels/${novelId}/scenes/${sceneId}/draft`, {
+    returnNullOn404: true,
+    action: "Failed to fetch scene draft",
   });
-
-  if (response.status === 404) {
-    return null;
-  }
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to fetch scene draft");
-  }
-
-  return response.json() as Promise<SceneDraftResponse>;
 }
 
 export async function saveSceneDraft(
   novelId: string,
   sceneId: string,
-  request: SaveSceneDraftRequest,
+  request_: SaveSceneDraftRequest,
 ): Promise<SceneDraftResponse> {
-  const response = await fetch(`/api/novels/${novelId}/scenes/${sceneId}/draft`, {
+  return request(`/api/novels/${novelId}/scenes/${sceneId}/draft`, {
     method: "PUT",
     headers: apiHeaders(true),
-    body: JSON.stringify(request),
+    body: JSON.stringify(request_),
+    action: "Failed to save scene draft",
   });
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to save scene draft");
-  }
-
-  return response.json() as Promise<SceneDraftResponse>;
 }
 
 export async function getNovelSettings(novelId: string): Promise<NovelSettingsResponse> {
-  const response = await fetch(`/api/novels/${novelId}/settings`, {
-    headers: apiHeaders(),
+  return request(`/api/novels/${novelId}/settings`, {
+    action: "Failed to fetch novel settings",
   });
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to fetch novel settings");
-  }
-
-  return response.json() as Promise<NovelSettingsResponse>;
 }
 
 export async function upsertNovelSettings(
   novelId: string,
-  request: UpsertNovelSettingsRequest,
+  request_: UpsertNovelSettingsRequest,
 ): Promise<NovelSettingsResponse> {
-  const response = await fetch(`/api/novels/${novelId}/settings`, {
+  return request(`/api/novels/${novelId}/settings`, {
     method: "PUT",
     headers: apiHeaders(true),
-    body: JSON.stringify(request),
+    body: JSON.stringify(request_),
+    action: "Failed to save novel settings",
   });
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to save novel settings");
-  }
-
-  return response.json() as Promise<NovelSettingsResponse>;
 }
 
 export async function getSettings(): Promise<SettingsResponse> {
-  const response = await fetch("/api/settings", {
-    headers: apiHeaders(),
+  return request("/api/settings", {
+    action: "Failed to fetch settings",
   });
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to fetch settings");
-  }
-
-  return response.json() as Promise<SettingsResponse>;
 }
 
 export async function saveProviderSettings(
-  request: ProviderSettingsRequest,
+  request_: ProviderSettingsRequest,
 ): Promise<SettingsResponse> {
-  const response = await fetch("/api/settings/provider", {
+  return request("/api/settings/provider", {
     method: "PUT",
     headers: apiHeaders(true),
-    body: JSON.stringify(request),
+    body: JSON.stringify(request_),
+    action: "Failed to save provider settings",
   });
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to save provider settings");
-  }
-
-  return response.json() as Promise<SettingsResponse>;
 }
 
 export async function checkProviderHealth(): Promise<ProviderHealthResponse> {
-  const response = await fetch("/api/settings/provider/health", {
+  return request("/api/settings/provider/health", {
     method: "POST",
     headers: apiHeaders(),
+    action: "Failed to check provider health",
   });
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to check provider health");
-  }
-
-  return response.json() as Promise<ProviderHealthResponse>;
 }
 
 export async function getDiagnostics(): Promise<DiagnosticsResponse> {
-  const response = await fetch("/api/diagnostics", {
-    headers: apiHeaders(),
+  return request("/api/diagnostics", {
+    action: "Failed to fetch diagnostics",
   });
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to fetch diagnostics");
-  }
-
-  return response.json() as Promise<DiagnosticsResponse>;
 }
 
 export async function exportDiagnostics(): Promise<DiagnosticsExportResponse> {
-  const response = await fetch("/api/diagnostics/export", {
-    headers: apiHeaders(),
+  return request("/api/diagnostics/export", {
+    action: "Failed to export diagnostics",
   });
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to export diagnostics");
-  }
-
-  return response.json() as Promise<DiagnosticsExportResponse>;
 }
 
 export async function getOperations(): Promise<OperationHistoryResponse> {
-  const response = await fetch("/api/operations", {
-    headers: apiHeaders(),
+  return request("/api/operations", {
+    action: "Failed to fetch operations",
   });
-
-  if (!response.ok) {
-    throw await readError(response, "Failed to fetch operations");
-  }
-
-  return response.json() as Promise<OperationHistoryResponse>;
 }
 
 async function postRecoveryAction(
   path: string,
   action: string,
 ): Promise<RecoveryActionResponse> {
-  const response = await fetch(path, {
+  return request(path, {
     method: "POST",
     headers: apiHeaders(),
+    action,
   });
-
-  if (!response.ok) {
-    throw await readError(response, action);
-  }
-
-  return response.json() as Promise<RecoveryActionResponse>;
 }
 
 export async function recoverProviderConfig(): Promise<RecoveryActionResponse> {
@@ -1816,10 +1543,13 @@ export async function exportNovel(
   novelId: string,
   format: NovelExportFormat = "json",
 ): Promise<NovelExportResponse | string> {
+  // 导出接口按 format 返回 JSON 或纯文本，非统一 JSON 通道，保留独立实现；
+  // 仅补充与 request<T> 一致的 30s 超时。
   const response = await fetch(
     `/api/novels/${encodeURIComponent(novelId)}/export?format=${encodeURIComponent(format)}`,
     {
       headers: apiHeaders(),
+      signal: createTimeoutSignal(DEFAULT_REQUEST_TIMEOUT_MS),
     },
   );
 
@@ -1827,7 +1557,14 @@ export async function exportNovel(
     throw await readError(response, "Failed to export novel");
   }
 
-  return format === "json"
-    ? (response.json() as Promise<NovelExportResponse>)
-    : response.text();
+  if (format !== "json") {
+    return response.text();
+  }
+
+  const payload: unknown = await response.json();
+  if (payload === null || typeof payload !== "object") {
+    throw new Error("Failed to export novel: unexpected response payload");
+  }
+
+  return payload as NovelExportResponse;
 }

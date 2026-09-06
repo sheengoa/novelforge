@@ -63,9 +63,8 @@ describe("App job stream", () => {
         "job-123",
         expect.any(Function),
         expect.objectContaining({
-          onOpen: expect.any(Function),
-          onClose: expect.any(Function),
-          onError: expect.any(Function),
+          // BIZ-11：连接回调契约由 onOpen/onClose/onError 改为统一的 onStatus 状态机。
+          onStatus: expect.any(Function),
         }),
       );
     });
