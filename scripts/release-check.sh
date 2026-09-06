@@ -1,15 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if ! command -v cargo-audit >/dev/null 2>&1; then
-  echo "missing cargo-audit; install with: cargo install cargo-audit --locked" >&2
-  exit 2
-fi
-
-./scripts/verify.sh
-./scripts/security-check.sh
-./scripts/dependency-check.sh
-./scripts/perf-check.sh
+# 发布特有检查：README 生产运维文档标记、备份/恢复演练、生产模式拒绝默认 token。
+# 通用校验（cargo fmt/clippy/test、npm audit、cargo audit、cargo-deny、e2e 等）
+# 由 verify.sh / security-check.sh / dependency-check.sh / perf-check.sh 覆盖，
+# 此处不再重复执行（CI 中按步骤分别调用，避免同一检查跑两遍）。
 
 readme_required_markers=(
   "./start.sh"

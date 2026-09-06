@@ -71,8 +71,25 @@ test("keeps the split layout stable while switching workspace tabs", async ({ pa
     columns: getComputedStyle(element).gridTemplateColumns,
   }));
 
-  for (const name of ["档案", "章节", "写作", "修订"] as const) {
-    await page.getByTestId("novel-right-workspace").getByRole("button", { name }).click();
+  // 每次页签切换都是一次关键交互：激活状态落到位（data-section 更新）需在 1s 内完成。
+  const tabs = [
+    { name: "档案", section: "dossier" },
+    { name: "章节", section: "chapter" },
+    { name: "写作", section: "writing" },
+    { name: "修订", section: "revision" },
+  ] as const;
+  for (const tab of tabs) {
+    const switchStartedAt = await page.evaluate(() => performance.now());
+    await page.getByTestId("novel-right-workspace").getByRole("button", { name: tab.name }).click();
+    await expect(page.getByTestId("novel-right-workspace")).toHaveAttribute(
+      "data-section",
+      tab.section,
+    );
+    const switchElapsed = await page.evaluate(
+      (start) => performance.now() - start,
+      switchStartedAt,
+    );
+    expect(switchElapsed).toBeLessThan(1_000);
   }
 
   const after = await page.getByTestId("novel-split-layout").evaluate((element) => ({

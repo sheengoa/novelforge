@@ -2,15 +2,25 @@ name: Verify
 
 on:
   push:
+    branches:
+      - main
   pull_request:
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo build artifacts
+        uses: Swatinem/rust-cache@v2
 
       - uses: actions/setup-node@v4
         with:
@@ -22,18 +32,49 @@ jobs:
         working-directory: frontend
         run: npm ci
 
+      - name: Resolve Playwright browser version
+        id: playwright-version
+        working-directory: frontend
+        run: |
+          version="$(node -p "require('./package-lock.json').packages['node_modules/@playwright/test'].version")"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        id: playwright-cache
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ steps.playwright-version.outputs.version }}
+
       - name: Install Playwright browsers
         working-directory: frontend
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install chromium
 
-      - name: Install cargo-audit
-        run: cargo install cargo-audit --locked
+      # 系统依赖只在浏览器缓存未命中（首次下载浏览器）时需要安装。
+      - name: Install Playwright system dependencies
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        working-directory: frontend
+        run: npx playwright install-deps chromium
 
-      - name: Install cargo-deny
-        run: cargo install cargo-deny --locked
+      - name: Install cargo-audit and cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit,cargo-deny
+
+      - name: Shellcheck
+        run: shellcheck start.sh scripts/*.sh
+
+      - name: Verify
+        run: ./scripts/verify.sh
+
+      - name: Security check
+        run: ./scripts/security-check.sh
 
       - name: Dependency check
         run: ./scripts/dependency-check.sh
+
+      - name: Performance check
+        run: ./scripts/perf-check.sh
 
       - name: Release check
         run: ./scripts/release-check.sh

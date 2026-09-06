@@ -421,10 +421,88 @@ fn redact_database_url(database_url: &str) -> String {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+struct DoctorProviderInfo {
+    /// 数据库 provider_configs 中配置的 provider 类型；None 表示未配置，使用内置 mock 默认。
+    kind: Option<String>,
+    model: Option<String>,
+    base_url: Option<String>,
+    api_key_env: Option<String>,
+    /// api_key_env 指向的环境变量当前是否存在；未配置 api_key_env 时为 None。
+    api_key_env_present: Option<bool>,
+}
+
+impl DoctorProviderInfo {
+    fn unconfigured() -> Self {
+        Self {
+            kind: None,
+            model: None,
+            base_url: None,
+            api_key_env: None,
+            api_key_env_present: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct DoctorReport {
     database_url_configured: bool,
     database_connection: &'static str,
     projection_check: &'static str,
+    provider: DoctorProviderInfo,
+    /// 最新已应用的 sqlx 迁移版本；无法读取时为 "unknown"。
+    schema_version: String,
+    /// 数据库 -wal 边车文件大小（字节）；非文件库时为 None。
+    wal_file_size_bytes: Option<u64>,
+    /// backups 目录中最近一次备份的时间戳（Unix 秒）；无备份或目录不可读时为 None。
+    latest_backup_at: Option<i64>,
+}
+
+/// 扫描数据库同级的 backups 目录，取最近一次备份的时间戳。
+/// 目录内带 manifest.json 的子目录优先使用 manifest 的 created_at（Unix 秒），
+/// 其余条目回退到文件系统修改时间（覆盖 pre-migrate 快照等场景）。
+fn latest_backup_timestamp(database_path: Option<&Path>) -> Option<i64> {
+    let database_path = database_path?;
+    let backup_dir = database_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map_or_else(|| PathBuf::from("backups"), |parent| parent.join("backups"));
+    let entries = std::fs::read_dir(&backup_dir).ok()?;
+
+    let mut latest: Option<i64> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let manifest_timestamp = std::fs::read_to_string(path.join("manifest.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|manifest| {
+                let created_at = manifest.get("created_at")?;
+                // 备份 manifest 的 created_at 以字符串形式记录 Unix 秒，同时兼容数字。
+                created_at.as_i64().or_else(|| {
+                    created_at
+                        .as_str()
+                        .and_then(|text| text.parse::<i64>().ok())
+                })
+            });
+        let entry_timestamp = manifest_timestamp.or_else(|| {
+            entry
+                .metadata()
+                .ok()
+                .and_then(|meta| meta.modified().ok())
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|duration| duration.as_secs() as i64)
+        });
+        if let Some(timestamp) = entry_timestamp {
+            latest = Some(latest.map_or(timestamp, |current| current.max(timestamp)));
+        }
+    }
+    latest
+}
+
+/// 数据库 -wal 边车文件大小（字节）；文件不存在时为 0。
+fn wal_file_size_bytes(database_path: &Path) -> u64 {
+    std::fs::metadata(PathBuf::from(format!("{}-wal", database_path.display())))
+        .map(|meta| meta.len())
+        .unwrap_or(0)
 }
 
 async fn run_doctor(database_url: &str) -> DoctorReport {
@@ -432,13 +510,44 @@ async fn run_doctor(database_url: &str) -> DoctorReport {
         .ok()
         .is_some_and(|value| !value.trim().is_empty());
 
+    let database_file_path = sqlite_file_path(database_url).ok();
+    let wal_file_size_bytes = database_file_path.as_deref().map(wal_file_size_bytes);
+    let latest_backup_at = latest_backup_timestamp(database_file_path.as_deref());
+
     let Ok(pool) = novelforge_store::db::connect(database_url).await else {
         return DoctorReport {
             database_url_configured,
             database_connection: "failed",
             projection_check: "unavailable",
+            provider: DoctorProviderInfo::unconfigured(),
+            schema_version: "unknown".to_owned(),
+            wal_file_size_bytes,
+            latest_backup_at,
         };
     };
+
+    let provider = match novelforge_store::settings::load_provider_settings(&pool).await {
+        Ok(Some(settings)) => DoctorProviderInfo {
+            api_key_env_present: settings
+                .api_key_env
+                .as_ref()
+                .map(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty())),
+            kind: Some(settings.provider_kind),
+            model: Some(settings.model),
+            base_url: settings.base_url,
+            api_key_env: settings.api_key_env,
+        },
+        _ => DoctorProviderInfo::unconfigured(),
+    };
+
+    let schema_version =
+        match sqlx::query_scalar::<_, Option<i64>>("SELECT MAX(version) FROM _sqlx_migrations")
+            .fetch_one(&pool)
+            .await
+        {
+            Ok(Some(version)) => version.to_string(),
+            _ => "unknown".to_owned(),
+        };
 
     let projection_check =
         match novelforge_engine::demo_runtime::demo_projection_is_current(&pool).await {
@@ -451,6 +560,10 @@ async fn run_doctor(database_url: &str) -> DoctorReport {
         database_url_configured,
         database_connection: "ok",
         projection_check,
+        provider,
+        schema_version,
+        wal_file_size_bytes,
+        latest_backup_at,
     }
 }
 
@@ -462,10 +575,49 @@ impl DoctorReport {
             "default"
         };
 
+        // 未配置 provider 时保持既有的 "provider: mock" 输出，并注明来源。
+        let provider_line = match &self.provider.kind {
+            Some(kind) => format!("provider: {kind}"),
+            None => "provider: mock（数据库未配置，使用内置默认）".to_owned(),
+        };
+        let model_line = match &self.provider.model {
+            Some(model) => format!("provider_model: {model}"),
+            None => "provider_model: 未配置".to_owned(),
+        };
+        let base_url_line = match &self.provider.base_url {
+            Some(base_url) => format!("provider_base_url: {base_url}"),
+            None => "provider_base_url: 未配置".to_owned(),
+        };
+        let api_key_env_line = match (
+            &self.provider.api_key_env,
+            self.provider.api_key_env_present,
+        ) {
+            (Some(name), Some(true)) => format!("provider_api_key_env: {name}（环境变量已设置）"),
+            (Some(name), Some(false)) => {
+                format!("provider_api_key_env: {name}（环境变量未设置）")
+            }
+            (Some(name), None) => format!("provider_api_key_env: {name}"),
+            (None, _) => "provider_api_key_env: 未配置".to_owned(),
+        };
+        let wal_line = match self.wal_file_size_bytes {
+            Some(size) => format!("wal_file_size_bytes: {size}"),
+            None => "wal_file_size_bytes: unavailable（非文件库）".to_owned(),
+        };
+        let backup_line = match self.latest_backup_at {
+            Some(timestamp) => format!("latest_backup: {timestamp}"),
+            None => "latest_backup: none".to_owned(),
+        };
+
         [
             "NovelForge doctor".to_owned(),
             format!("config: {config_status}"),
-            "provider: mock".to_owned(),
+            provider_line,
+            model_line,
+            base_url_line,
+            api_key_env_line,
+            format!("schema_version: {}", self.schema_version),
+            wal_line,
+            backup_line,
             format!("database_url_configured: {}", self.database_url_configured),
             format!("database_connection: {}", self.database_connection),
             format!("projection_check: {}", self.projection_check),
@@ -683,6 +835,125 @@ mod tests {
 
         assert!(output.contains("NovelForge doctor"));
         assert!(output.contains("provider: mock"));
+    }
+
+    #[tokio::test]
+    async fn doctor_reports_real_provider_settings() {
+        let database_url = test_database_url("doctor-provider");
+        let pool = novelforge_store::db::connect(&database_url).await.unwrap();
+        novelforge_store::settings::save_provider_settings(
+            &pool,
+            &novelforge_core::api::ProviderSettingsRequest {
+                provider_kind: "openai_compatible".to_owned(),
+                base_url: Some("http://127.0.0.1:11434/v1".to_owned()),
+                model: "local-model".to_owned(),
+                api_key_env: None,
+                allow_local_base_url: true,
+            },
+        )
+        .await
+        .unwrap();
+        pool.close().await;
+
+        let output = handle_command(Some("doctor"), &database_url).await.unwrap();
+
+        assert!(output.contains("provider: openai_compatible"));
+        assert!(output.contains("provider_model: local-model"));
+        assert!(output.contains("provider_base_url: http://127.0.0.1:11434/v1"));
+        assert!(output.contains("provider_api_key_env: 未配置"));
+    }
+
+    #[tokio::test]
+    async fn doctor_reports_schema_version_wal_and_backup() {
+        // 使用独立临时目录，避免共享 temp 目录中并行测试的 backups 条目干扰断言。
+        let unique_root = std::env::temp_dir().join(format!(
+            "novelforge-cli-doctor-obs-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let database_path = unique_root.join("novelforge.sqlite");
+        let database_url = format!("sqlite:{}", database_path.display());
+        let pool = novelforge_store::db::connect(&database_url).await.unwrap();
+        pool.close().await;
+        std::fs::write(database_path.with_extension("sqlite-wal"), b"1234567").unwrap();
+        let backup_dir = unique_root.join("backups").join("pre-upgrade");
+        std::fs::create_dir_all(&backup_dir).unwrap();
+        std::fs::write(
+            backup_dir.join("manifest.json"),
+            serde_json::json!({"schema_version": 1, "created_at": "1750000000"}).to_string(),
+        )
+        .unwrap();
+
+        let output = handle_command(Some("doctor"), &database_url).await.unwrap();
+
+        assert!(!output.contains("schema_version: unknown"));
+        let wal_line = output
+            .lines()
+            .find(|line| line.starts_with("wal_file_size_bytes: "))
+            .expect("doctor output reports wal file size");
+        assert!(wal_line["wal_file_size_bytes: ".len()..]
+            .parse::<u64>()
+            .is_ok());
+        assert!(output.contains("latest_backup: 1750000000"));
+
+        let _ = std::fs::remove_dir_all(unique_root);
+    }
+
+    #[test]
+    fn wal_file_size_bytes_reports_zero_for_missing_sidecar() {
+        let path = std::env::temp_dir().join(format!(
+            "novelforge-cli-wal-absent-{}-{}.sqlite",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        assert_eq!(wal_file_size_bytes(&path), 0);
+    }
+
+    #[test]
+    fn latest_backup_timestamp_prefers_manifest_created_at() {
+        let root = std::env::temp_dir().join(format!(
+            "novelforge-cli-backup-scan-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let database_path = root.join("novelforge.sqlite");
+        let backup_dir = root.join("backups").join("old");
+        std::fs::create_dir_all(&backup_dir).unwrap();
+        std::fs::write(
+            backup_dir.join("manifest.json"),
+            serde_json::json!({"schema_version": 1, "created_at": "1700000000"}).to_string(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            latest_backup_timestamp(Some(&database_path)),
+            Some(1_700_000_000)
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn latest_backup_timestamp_returns_none_without_backups_dir() {
+        let root = std::env::temp_dir().join(format!(
+            "novelforge-cli-backup-absent-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let database_path = root.join("novelforge.sqlite");
+        assert_eq!(latest_backup_timestamp(Some(&database_path)), None);
     }
 
     #[tokio::test]

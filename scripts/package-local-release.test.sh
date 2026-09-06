@@ -47,6 +47,7 @@ chmod +x "${fake_bin}/npm"
 
 PATH="${fake_bin}:${PATH}" \
 NOVELFORGE_SKIP_RELEASE_VERIFY=1 \
+NOVELFORGE_SKIP_REASON="test harness skips full verify" \
 NOVELFORGE_TARGET_DIR="${tmp_root}/target" \
 NOVELFORGE_RELEASE_NAME="${release_name}" \
 NOVELFORGE_RELEASE_ARCHIVE_FORMAT="${archive_format}" \
@@ -66,6 +67,8 @@ grep -q '"rust_version":' "${release_dir}/RELEASE-MANIFEST.json"
 grep -q '"node_version":' "${release_dir}/RELEASE-MANIFEST.json"
 grep -q '"frontend_asset_hash":' "${release_dir}/RELEASE-MANIFEST.json"
 grep -q '"platform":' "${release_dir}/RELEASE-MANIFEST.json"
+grep -q '"skip_release_verify": true' "${release_dir}/RELEASE-MANIFEST.json"
+grep -qF "test harness skips full verify" "${release_dir}/RELEASE-MANIFEST.json"
 if [[ "${archive_format}" == "zip" ]]; then
   unzip -Z1 "${archive_path}" | grep -q "${release_name}/RELEASE-MANIFEST.json"
 else
@@ -76,3 +79,46 @@ if command -v sha256sum >/dev/null 2>&1; then
 else
   (cd "$(dirname "${archive_path}")" && shasum -a 256 -c "$(basename "${archive_path}").sha256")
 fi
+
+assert_fails_with() {
+  local expected="$1"
+  shift
+  local output status
+  set +e
+  output="$("$@" 2>&1)"
+  status=$?
+  set -e
+  if [[ "${status}" -eq 0 ]]; then
+    echo "expected failure but command succeeded" >&2
+    echo "${output}" >&2
+    exit 1
+  fi
+  if ! grep -qF -- "${expected}" <<<"${output}"; then
+    echo "expected output to contain: ${expected}" >&2
+    echo "actual output:" >&2
+    echo "${output}" >&2
+    exit 1
+  fi
+}
+
+# OPS-08：非法 release name 直接拒绝（无需先构建）。
+assert_fails_with "NOVELFORGE_RELEASE_NAME only allows" \
+  env NOVELFORGE_SKIP_RELEASE_VERIFY=1 NOVELFORGE_SKIP_REASON=test \
+  NOVELFORGE_TARGET_DIR="${tmp_root}/target" NOVELFORGE_RELEASE_NAME="bad/name" \
+  bash "${repo_root}/scripts/package-local-release.sh"
+
+# OPS-09：SKIP=1 缺少 SKIP_REASON 直接拒绝。
+assert_fails_with "requires NOVELFORGE_SKIP_REASON" \
+  env NOVELFORGE_SKIP_RELEASE_VERIFY=1 \
+  NOVELFORGE_TARGET_DIR="${tmp_root}/target" NOVELFORGE_RELEASE_NAME="${release_name}-skip-no-reason" \
+  bash "${repo_root}/scripts/package-local-release.sh"
+
+# OPS-09：SKIP=1 提供 SKIP_REASON 时打包成功且原因写入 manifest。
+skip_name="${release_name}-skipped"
+PATH="${fake_bin}:${PATH}" \
+NOVELFORGE_SKIP_RELEASE_VERIFY=1 NOVELFORGE_SKIP_REASON='本地验证已由其他流程覆盖 "quote" test' \
+  NOVELFORGE_TARGET_DIR="${tmp_root}/target" NOVELFORGE_RELEASE_NAME="${skip_name}" \
+  bash "${repo_root}/scripts/package-local-release.sh" >/dev/null
+skip_dir="${repo_root}/.novelforge-release/${skip_name}"
+grep -q '"skip_release_verify": true' "${skip_dir}/RELEASE-MANIFEST.json"
+grep -qF '\"quote\"' "${skip_dir}/RELEASE-MANIFEST.json"

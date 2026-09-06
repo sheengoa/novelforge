@@ -1,16 +1,28 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ "${NOVELFORGE_SKIP_RELEASE_VERIFY:-0}" != "1" ]]; then
+skip_verify="${NOVELFORGE_SKIP_RELEASE_VERIFY:-0}"
+if [[ "${skip_verify}" == "1" ]]; then
+  if [[ -z "${NOVELFORGE_SKIP_REASON:-}" ]]; then
+    echo "NOVELFORGE_SKIP_RELEASE_VERIFY=1 requires NOVELFORGE_SKIP_REASON" >&2
+    exit 1
+  fi
+else
   ./scripts/verify.sh
 fi
-npm --prefix frontend run build
-build_target_dir="${NOVELFORGE_TARGET_DIR:-target}"
-CARGO_TARGET_DIR="${build_target_dir}" cargo build --release --workspace
 
 timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
 release_root=".novelforge-release"
 release_name="${NOVELFORGE_RELEASE_NAME:-${timestamp}}"
+if [[ ! "${release_name}" =~ ^[A-Za-z0-9._-]+$ ]]; then
+  echo "NOVELFORGE_RELEASE_NAME only allows [A-Za-z0-9._-], got: ${release_name}" >&2
+  exit 1
+fi
+
+npm --prefix frontend run build
+build_target_dir="${NOVELFORGE_TARGET_DIR:-target}"
+CARGO_TARGET_DIR="${build_target_dir}" cargo build --release --workspace
+
 release_dir="${release_root}/${release_name}"
 release_notes="${release_dir}/RELEASE-NOTES.md"
 commit_hash="$(git rev-parse HEAD)"
@@ -33,7 +45,9 @@ cp README.md .env.example "${release_dir}/"
 cp -R frontend/dist "${release_dir}/frontend/"
 cp start.sh start-windows.ps1 start-windows.bat "${release_dir}/"
 
-./scripts/generate-release-notes.sh HEAD~20 HEAD > "${release_notes}"
+# release notes 基于最近可达 tag 到 HEAD；仓库没有任何 tag 时回退为最近 20 条提交。
+notes_from_ref="$(git describe --tags --abbrev=0 2>/dev/null || echo "HEAD~20")"
+./scripts/generate-release-notes.sh "${notes_from_ref}" HEAD > "${release_notes}"
 
 cat > "${release_dir}/run-production.sh" <<'SCRIPT'
 #!/usr/bin/env bash
@@ -86,9 +100,25 @@ MARKDOWN
 chmod +x "${release_dir}/run-production.sh"
 chmod +x "${release_dir}/start.sh"
 
+# 与 .github/workflows/release.yml 的 frontend_asset_hash 计算方式保持一致：
+# while IFS= read -r 逐行读取，避免 find|xargs 对文件名中的空格/特殊字符处理不当。
 frontend_asset_hash="$(
-  find "${release_dir}/frontend/dist" -type f | sort | xargs sha256sum | sha256sum | awk '{print $1}'
+  find "${release_dir}/frontend/dist" -type f | sort | while IFS= read -r file; do
+    if command -v sha256sum >/dev/null 2>&1; then sha256sum "${file}"; else shasum -a 256 "${file}"; fi
+  done | if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi | awk '{print $1}'
 )"
+
+# SKIP 开关与豁免原因一并写入 manifest，保证发布包可追溯。
+skip_verify_json="false"
+skip_reason_json=""
+if [[ "${skip_verify}" == "1" ]]; then
+  skip_verify_json="true"
+  skip_reason_json="$(
+    printf '%s' "${NOVELFORGE_SKIP_REASON}" \
+      | tr -d '\000-\010\013\014\016-\037' \
+      | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+  )"
+fi
 
 release_archive="${release_root}/${release_name}.${release_archive_format}"
 release_checksum="${release_archive}.sha256"
@@ -103,6 +133,8 @@ cat > "${release_dir}/RELEASE-MANIFEST.json" <<MANIFEST
   "rust_version": "${rust_version}",
   "node_version": "${node_version}",
   "frontend_asset_hash": "${frontend_asset_hash}",
+  "skip_release_verify": ${skip_verify_json},
+  "skip_release_verify_reason": "${skip_reason_json}",
   "release_directory": "${release_dir}",
   "release_archive": "${release_archive}"
 }
