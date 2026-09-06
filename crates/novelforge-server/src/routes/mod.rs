@@ -95,7 +95,7 @@ pub(crate) use legacy::{
     load_legacy_agent_messages, load_legacy_snapshot, persist_legacy_flow_choice_messages,
 };
 pub(crate) use legacy_write::legacy_queue_job_json;
-pub(crate) use novels::{create_chapter_internal, load_novel_length_target};
+pub(crate) use novels::create_chapter_internal;
 pub(crate) use outline::{
     auto_bind_world_rules_to_outline, master_outline_request_from_snapshot_json,
     restore_master_outline_from_snapshot, save_master_outline,
@@ -104,13 +104,12 @@ pub(crate) use shared::{
     annotation_to_dto, bad_request, broadcast_pending_intervention, build_provider_from_settings,
     chapter_response, default_legacy_dossier_with_premise, default_provider_settings,
     internal_error, not_found, now_rfc3339, parse_novel_chapter_ids, parse_stored_json,
-    settings_response, validation_error,
+    settings_response, validation_error, CoreErrorResponse,
 };
 pub(crate) use workbench::{
     load_workbench_snapshot, workbench_error, workbench_messages_from_events,
     world_bible_row_from_request,
 };
-pub(crate) use write::run_team_write_chapter_command;
 
 #[cfg(test)]
 mod intervention_notification_tests {

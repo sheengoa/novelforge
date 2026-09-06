@@ -38,7 +38,9 @@ pub async fn create_novel(
     request: CreateNovelRequest,
 ) -> Result<CreateNovelResponse> {
     if let Err(error) = request.validate() {
-        anyhow::bail!(error.code());
+        // ARCH-05：不再把错误码当消息抛出，改产 CoreError 保留错误类别，
+        // server 侧经统一映射返回 400/413。
+        return Err(novelforge_core::errors::CoreError::from(error).into());
     }
 
     let novel_id = NovelId::new();

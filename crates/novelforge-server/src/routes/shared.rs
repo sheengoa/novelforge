@@ -11,9 +11,9 @@ use novelforge_core::api::ChapterResponse;
 use novelforge_core::api::ProviderSettingsRequest;
 use novelforge_core::api::SettingsResponse;
 use novelforge_core::api::ValidationError;
+use novelforge_core::errors::CoreError;
 use novelforge_core::ids::ChapterId;
 use novelforge_core::ids::NovelId;
-use novelforge_llm::config::ProviderConfig;
 use novelforge_llm::provider::LlmProvider;
 use serde::Serialize;
 use time::OffsetDateTime;
@@ -71,13 +71,48 @@ pub(crate) fn broadcast_pending_intervention(
 pub(crate) fn build_provider_from_settings(
     settings: ProviderSettingsRequest,
 ) -> anyhow::Result<Box<dyn LlmProvider>> {
-    novelforge_llm::factory::build_provider(ProviderConfig {
-        provider_kind: settings.provider_kind,
-        base_url: settings.base_url,
-        model: settings.model,
-        api_key_env: settings.api_key_env,
-        allow_local_base_url: settings.allow_local_base_url,
-    })
+    // provider 构造的唯一实现位于 engine 编排层（ARCH-01），此处仅为
+    // 尚未下沉的路由（legacy agent chat、预览生成）保留入口。
+    novelforge_engine::orchestration::build_provider_from_settings(settings)
+}
+
+pub(crate) fn default_provider_settings() -> ProviderSettingsRequest {
+    novelforge_engine::orchestration::default_provider_settings()
+}
+
+/// [`CoreError`] 的 HTTP 响应包装（ARCH-05）：把核心错误类别映射为状态码，
+/// 响应体形态与既有 `bad_request`/`not_found`/`internal_error` 完全一致，
+/// 即 `{"error": <code>}`。
+///
+/// 说明：`CoreError` 与 axum 的 `Response` 均为外部类型，受孤儿规则约束，
+/// 无法在 server 直接实现 `From<CoreError> for Response` 或
+/// `IntoResponse for CoreError`，故用本地 newtype 承载该映射。
+pub(crate) struct CoreErrorResponse(CoreError);
+
+impl From<CoreError> for CoreErrorResponse {
+    fn from(error: CoreError) -> Self {
+        Self(error)
+    }
+}
+
+impl IntoResponse for CoreErrorResponse {
+    fn into_response(self) -> Response {
+        let status = match &self.0 {
+            CoreError::Validation { .. } => StatusCode::BAD_REQUEST,
+            CoreError::PayloadTooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
+            CoreError::NotFound { .. } => StatusCode::NOT_FOUND,
+            CoreError::DraftConflict { .. } => StatusCode::CONFLICT,
+            CoreError::ProviderUnavailable { .. } => StatusCode::SERVICE_UNAVAILABLE,
+            CoreError::Internal { .. } => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        (
+            status,
+            Json(ErrorResponse {
+                error: self.0.code(),
+            }),
+        )
+            .into_response()
+    }
 }
 
 pub(crate) fn bad_request(error: &'static str) -> Response {
@@ -177,16 +212,6 @@ pub(crate) fn parse_stored_json(raw: &str) -> serde_json::Value {
     serde_json::from_str(raw).unwrap_or_else(|_| serde_json::Value::String(raw.to_owned()))
 }
 
-pub(crate) fn default_provider_settings() -> ProviderSettingsRequest {
-    ProviderSettingsRequest {
-        provider_kind: "mock".to_owned(),
-        base_url: None,
-        model: "mock-three-scenes".to_owned(),
-        api_key_env: None,
-        allow_local_base_url: false,
-    }
-}
-
 pub(crate) fn settings_response(settings: ProviderSettingsRequest) -> SettingsResponse {
     let api_key_configured = settings
         .api_key_env
@@ -202,5 +227,73 @@ pub(crate) fn settings_response(settings: ProviderSettingsRequest) -> SettingsRe
         api_key_env: settings.api_key_env,
         api_key_configured,
         allow_local_base_url: settings.allow_local_base_url,
+    }
+}
+
+#[cfg(test)]
+mod core_error_response_tests {
+    use super::*;
+    use axum::body::to_bytes;
+
+    /// ARCH-05 快照：每个 CoreError 变体映射到固定状态码，
+    /// 且响应体形态与既有 `{"error": <code>}` 完全一致。
+    #[tokio::test]
+    async fn maps_core_errors_to_expected_status_and_code() {
+        let cases: Vec<(CoreError, StatusCode, &str)> = vec![
+            (
+                CoreError::Validation {
+                    code: "invalid_novel_id",
+                },
+                StatusCode::BAD_REQUEST,
+                "invalid_novel_id",
+            ),
+            (
+                CoreError::PayloadTooLarge {
+                    code: "draft_too_large",
+                },
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "draft_too_large",
+            ),
+            (
+                CoreError::NotFound {
+                    code: "novel_not_found",
+                },
+                StatusCode::NOT_FOUND,
+                "novel_not_found",
+            ),
+            (
+                CoreError::DraftConflict {
+                    current_revision: 2,
+                },
+                StatusCode::CONFLICT,
+                "draft_revision_conflict",
+            ),
+            (
+                CoreError::ProviderUnavailable {
+                    code: "provider_unavailable",
+                },
+                StatusCode::SERVICE_UNAVAILABLE,
+                "provider_unavailable",
+            ),
+            (
+                CoreError::Internal {
+                    code: "chapter_unavailable",
+                },
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "chapter_unavailable",
+            ),
+        ];
+
+        for (error, expected_status, expected_code) in cases {
+            let response = CoreErrorResponse::from(error).into_response();
+
+            assert_eq!(response.status(), expected_status);
+            let body = to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("body should read");
+            let json: serde_json::Value =
+                serde_json::from_slice(&body).expect("body should be JSON");
+            assert_eq!(json["error"], expected_code);
+        }
     }
 }

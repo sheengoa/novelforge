@@ -16,7 +16,6 @@ use novelforge_core::ids::ChapterId;
 use novelforge_core::ids::JobId;
 use novelforge_core::ids::NovelId;
 use novelforge_engine::workflow::SubmittedSceneDraft;
-use novelforge_engine::write_command::persist_submitted_write_chapter_command;
 use novelforge_engine::write_command::SubmittedWriteChapterCommand;
 use sqlx::SqlitePool;
 use uuid::Uuid;
@@ -39,7 +38,6 @@ use super::parse_novel_chapter_ids;
 use super::parse_stored_json;
 use super::persist_legacy_flow_choice_messages;
 use super::resolve_intervention;
-use super::run_team_write_chapter_command;
 use super::workbench_error;
 use super::world_bible_row_from_request;
 use super::LegacyDecisionActionRequest;
@@ -1279,17 +1277,9 @@ pub async fn legacy_write_chapter(
         }],
         context_facts: Vec::new(),
     };
-    let result = match novelforge_engine::team_runtime::team_pipeline_mode() {
-        novelforge_engine::team_runtime::TeamPipelineMode::Off => {
-            persist_submitted_write_chapter_command(&state.pool, command).await
-        }
-        novelforge_engine::team_runtime::TeamPipelineMode::Shadow => {
-            run_team_write_chapter_command(&state.pool, command, false).await
-        }
-        novelforge_engine::team_runtime::TeamPipelineMode::Primary => {
-            run_team_write_chapter_command(&state.pool, command, true).await
-        }
-    };
+    let result =
+        novelforge_engine::orchestration::dispatch_write_chapter_command(&state.pool, command)
+            .await;
     match result {
         Ok(result) => {
             let chapter = novelforge_engine::series::persistence::load_chapter_by_id(

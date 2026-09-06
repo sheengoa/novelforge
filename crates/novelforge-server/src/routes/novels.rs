@@ -22,10 +22,10 @@ use novelforge_core::api::SaveSceneDraftRequest;
 use novelforge_core::api::SceneDraftResponse;
 use novelforge_core::api::UpdateChapterRequest;
 use novelforge_core::api::UpsertNovelSettingsRequest;
+use novelforge_core::errors::CoreError;
 use novelforge_core::ids::ChapterId;
 use novelforge_core::ids::NovelId;
 use novelforge_core::ids::SceneId;
-use sqlx::SqlitePool;
 use uuid::Uuid;
 
 use super::bad_request;
@@ -36,6 +36,7 @@ use super::not_found;
 use super::now_rfc3339;
 use super::parse_novel_chapter_ids;
 use super::validation_error;
+use super::CoreErrorResponse;
 use super::ErrorResponse;
 
 pub async fn create_novel(
@@ -48,16 +49,20 @@ pub async fn create_novel(
 
     match novelforge_engine::product_runtime::create_novel(&state.pool, request).await {
         Ok(response) => (StatusCode::CREATED, Json(response)).into_response(),
-        Err(error) => {
-            tracing::error!(error = %error, "create novel failed");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(ErrorResponse {
-                    error: "create_novel_failed",
-                }),
-            )
-                .into_response()
-        }
+        Err(error) => match error.downcast::<CoreError>() {
+            // engine 校验等用户可见错误经统一映射返回 4xx（ARCH-05）。
+            Ok(core_error) => CoreErrorResponse::from(core_error).into_response(),
+            Err(error) => {
+                tracing::error!(error = %error, "create novel failed");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(ErrorResponse {
+                        error: "create_novel_failed",
+                    }),
+                )
+                    .into_response()
+            }
+        },
     }
 }
 
@@ -95,7 +100,7 @@ pub async fn get_novel_settings(
         }
     }
 
-    match load_novel_length_target(&state.pool, novel_id).await {
+    match novelforge_engine::orchestration::load_novel_length_target(&state.pool, novel_id).await {
         Ok((min, max)) => (
             StatusCode::OK,
             Json(novelforge_core::api::NovelSettingsResponse {
@@ -710,23 +715,6 @@ pub(crate) fn broadcast_revision_hunk(
     });
 }
 
-pub(crate) async fn load_novel_length_target(
-    pool: &SqlitePool,
-    novel_id: NovelId,
-) -> anyhow::Result<(u32, u32)> {
-    Ok(
-        novelforge_store::novel_settings::load_novel_settings(pool, &novel_id.0.to_string())
-            .await?
-            .map(|settings| {
-                (
-                    settings.default_length_target_min,
-                    settings.default_length_target_max,
-                )
-            })
-            .unwrap_or((1_800, 2_400)),
-    )
-}
-
 pub async fn get_scene_draft(
     State(state): State<AppState>,
     Path((novel_id, scene_id)): Path<(String, String)>,
@@ -790,59 +778,21 @@ pub async fn save_scene_draft(
     .await
     {
         Ok(response) => (StatusCode::OK, Json(response)).into_response(),
-        Err(ref error)
-            if error
-                .downcast_ref::<novelforge_core::errors::CoreError>()
-                .is_some_and(|e| {
-                    matches!(e, novelforge_core::errors::CoreError::DraftConflict { .. })
-                }) =>
-        {
-            (
-                StatusCode::CONFLICT,
-                Json(ErrorResponse {
-                    error: "draft_revision_conflict",
-                }),
-            )
-                .into_response()
-        }
-        Err(ref error)
-            if error
-                .downcast_ref::<novelforge_core::errors::CoreError>()
-                .is_some_and(|e| {
-                    matches!(e, novelforge_core::errors::CoreError::Validation(_))
-                }) =>
-        {
-            let code = error
-                .downcast_ref::<novelforge_core::errors::CoreError>()
-                .unwrap()
-                .code();
-            match code {
-                "empty_draft_text" => (
-                    StatusCode::BAD_REQUEST,
+        Err(error) => match error.downcast::<CoreError>() {
+            // store 侧产出的 CoreError（draft_revision_conflict 409、
+            // 校验 400/413）经统一映射返回（ARCH-05）。
+            Ok(core_error) => CoreErrorResponse::from(core_error).into_response(),
+            Err(error) => {
+                tracing::error!(error = %error, "save scene draft failed");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
                     Json(ErrorResponse {
-                        error: "empty_draft_text",
+                        error: "save_draft_failed",
                     }),
-                ),
-                "draft_too_large" => (
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    Json(ErrorResponse {
-                        error: "draft_too_large",
-                    }),
-                ),
-                _ => (StatusCode::BAD_REQUEST, Json(ErrorResponse { error: code })),
+                )
+                    .into_response()
             }
-            .into_response()
-        }
-        Err(error) => {
-            tracing::error!(error = %error, "save scene draft failed");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(ErrorResponse {
-                    error: "save_draft_failed",
-                }),
-            )
-                .into_response()
-        }
+        },
     }
 }
 

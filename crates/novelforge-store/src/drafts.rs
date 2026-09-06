@@ -47,7 +47,7 @@ pub async fn save_scene_draft(
     draft_text: String,
 ) -> Result<SceneDraftResponse> {
     if let Err(error) = validate_draft_text(&draft_text) {
-        return Err(novelforge_core::errors::CoreError::Validation(error.code().to_owned()).into());
+        return Err(novelforge_core::errors::CoreError::from(error).into());
     }
 
     // 业务行写入与事件追加共享同一个事务：读-查-写（TOCTOU 防护）与事件追加
