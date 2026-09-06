@@ -3,7 +3,7 @@ use axum::{
     http::StatusCode,
     middleware::{self, Next},
     response::Response,
-    routing::{get, get_service, patch, post, put},
+    routing::{get, get_service, patch, post, put, MethodRouter},
     Router,
 };
 use novelforge_core::ids::JobId;
@@ -378,186 +378,6 @@ fn app_with_pool_token_and_static(
             post(routes::defer_guided_setup_cross_validation),
         )
         .route(
-            "/api/novel/v2/:novel_id/agent-chat",
-            post(routes::legacy_agent_chat),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/agent-runs",
-            get(routes::legacy_agent_runs),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/director/commands",
-            post(routes::legacy_director_command),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/writing-flow",
-            patch(routes::legacy_writing_flow),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/writing-flow/import",
-            post(routes::legacy_import_material),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/writing-flow/import/confirm",
-            post(routes::legacy_confirm_import),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/writing-flow/decision-action-results",
-            post(routes::legacy_decision_action),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/setup",
-            post(routes::legacy_guided_setup),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/chapters/plan-next",
-            post(routes::legacy_plan_next_chapter),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/agent-flow",
-            get(routes::legacy_agent_flow),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/workbench",
-            get(routes::legacy_workbench_snapshot),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/context-overview",
-            get(routes::legacy_context_overview),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/context-details",
-            get(routes::legacy_context_details),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/runtime-activity",
-            get(routes::legacy_runtime_activity),
-        )
-        .route(
-            "/api/v1/novel/v2/:novel_id/workbench",
-            get(routes::novel_workbench_snapshot),
-        )
-        .route(
-            "/api/v1/novel/v2/:novel_id/context-overview",
-            get(routes::legacy_context_overview),
-        )
-        .route(
-            "/api/v1/novel/v2/:novel_id/context-details",
-            get(routes::legacy_context_details),
-        )
-        .route(
-            "/api/v1/novel/v2/:novel_id/agent-flow",
-            get(routes::legacy_agent_flow),
-        )
-        .route(
-            "/api/v1/novel/v2/:novel_id/characters",
-            get(routes::legacy_list_characters),
-        )
-        .route(
-            "/api/v1/novel/v2/:novel_id/plotlines",
-            get(routes::legacy_list_plotlines),
-        )
-        .route(
-            "/api/v1/novel/v2/:novel_id/chapters",
-            get(routes::legacy_list_chapters),
-        )
-        .route(
-            "/api/v1/novel/v2/:novel_id/runtime-activity",
-            get(routes::legacy_runtime_activity),
-        )
-        .route(
-            "/api/v1/novel/v2/:novel_id/writing-flow",
-            patch(routes::legacy_writing_flow),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/chapters",
-            get(routes::legacy_list_chapters).post(routes::legacy_create_chapter),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/chapters/:chapter_id/annotations",
-            get(routes::legacy_chapter_annotations),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/chapters/:chapter_id",
-            patch(routes::update_chapter),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/chapters/write",
-            post(routes::legacy_write_chapter),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/chapters/write-series",
-            post(routes::legacy_write_series),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/chapters/write-series/jobs",
-            post(routes::legacy_submit_series_job),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/chapters/:chapter_id/revisions/quote",
-            post(routes::legacy_quote_revision),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/revision-hunks",
-            get(routes::legacy_list_revision_hunks),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/revision-hunks/:hunk_id/decision",
-            post(routes::legacy_revision_hunk_decision),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/revision-hunks/decisions",
-            post(routes::legacy_revision_hunk_batch),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/revision-hunks/batch-decision",
-            post(routes::legacy_revision_hunk_batch),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/export",
-            post(routes::legacy_export),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/reset",
-            post(routes::legacy_reset_project),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/jobs/:job_id",
-            get(routes::legacy_get_job),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/jobs/:job_id/cancel",
-            post(routes::legacy_cancel_job),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/outline",
-            get(routes::legacy_get_outline).put(routes::legacy_upsert_outline),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/world-bible",
-            get(routes::legacy_get_world_bible).put(routes::legacy_upsert_world_bible),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/world",
-            get(routes::legacy_get_world_bible),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/characters",
-            get(routes::legacy_list_characters).post(routes::legacy_create_character),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/plotlines",
-            get(routes::legacy_list_plotlines).post(routes::legacy_create_plotline),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/interventions",
-            get(routes::legacy_list_interventions),
-        )
-        .route(
-            "/api/novel/v2/:novel_id/interventions/:intervention_id/resolve",
-            post(routes::legacy_resolve_intervention),
-        )
-        .route(
             "/api/novels/:novel_id/chapters/next-plan",
             post(routes::produce_next_chapter_plan),
         )
@@ -649,6 +469,119 @@ fn app_with_pool_token_and_static(
             require_session,
         ))
         .with_state(state.clone());
+
+    // `/api/novel/v2` 与 `/api/v1/novel/v2` 是同一组 v2 兼容路由的两个前缀。
+    // 两个前缀仅在 5 条端点上重复注册（V2_SHARED_ROUTES），其余端点各自独有：
+    // 按前缀归属拆成三张表后循环注册，消除手工维护的两份重复清单。最终路由
+    // 表与逐条注册完全等价；新增 v2 兼容端点时按其前缀归属加入对应表，两个
+    // 前缀都提供时加入共享表。
+    let v2_shared_routes: &[(&str, MethodRouter<AppState>)] = &[
+        ("/writing-flow", patch(routes::legacy_writing_flow)),
+        ("/agent-flow", get(routes::legacy_agent_flow)),
+        ("/context-overview", get(routes::legacy_context_overview)),
+        ("/context-details", get(routes::legacy_context_details)),
+        ("/runtime-activity", get(routes::legacy_runtime_activity)),
+    ];
+    let v2_novel_only_routes: &[(&str, MethodRouter<AppState>)] = &[
+        ("/agent-chat", post(routes::legacy_agent_chat)),
+        ("/agent-runs", get(routes::legacy_agent_runs)),
+        ("/director/commands", post(routes::legacy_director_command)),
+        ("/writing-flow/import", post(routes::legacy_import_material)),
+        (
+            "/writing-flow/import/confirm",
+            post(routes::legacy_confirm_import),
+        ),
+        (
+            "/writing-flow/decision-action-results",
+            post(routes::legacy_decision_action),
+        ),
+        ("/setup", post(routes::legacy_guided_setup)),
+        (
+            "/chapters/plan-next",
+            post(routes::legacy_plan_next_chapter),
+        ),
+        ("/workbench", get(routes::legacy_workbench_snapshot)),
+        (
+            "/chapters",
+            get(routes::legacy_list_chapters).post(routes::legacy_create_chapter),
+        ),
+        (
+            "/chapters/:chapter_id/annotations",
+            get(routes::legacy_chapter_annotations),
+        ),
+        ("/chapters/:chapter_id", patch(routes::update_chapter)),
+        ("/chapters/write", post(routes::legacy_write_chapter)),
+        ("/chapters/write-series", post(routes::legacy_write_series)),
+        (
+            "/chapters/write-series/jobs",
+            post(routes::legacy_submit_series_job),
+        ),
+        (
+            "/chapters/:chapter_id/revisions/quote",
+            post(routes::legacy_quote_revision),
+        ),
+        ("/revision-hunks", get(routes::legacy_list_revision_hunks)),
+        (
+            "/revision-hunks/:hunk_id/decision",
+            post(routes::legacy_revision_hunk_decision),
+        ),
+        (
+            "/revision-hunks/decisions",
+            post(routes::legacy_revision_hunk_batch),
+        ),
+        (
+            "/revision-hunks/batch-decision",
+            post(routes::legacy_revision_hunk_batch),
+        ),
+        ("/export", post(routes::legacy_export)),
+        ("/reset", post(routes::legacy_reset_project)),
+        ("/jobs/:job_id", get(routes::legacy_get_job)),
+        ("/jobs/:job_id/cancel", post(routes::legacy_cancel_job)),
+        (
+            "/outline",
+            get(routes::legacy_get_outline).put(routes::legacy_upsert_outline),
+        ),
+        (
+            "/world-bible",
+            get(routes::legacy_get_world_bible).put(routes::legacy_upsert_world_bible),
+        ),
+        ("/world", get(routes::legacy_get_world_bible)),
+        (
+            "/characters",
+            get(routes::legacy_list_characters).post(routes::legacy_create_character),
+        ),
+        (
+            "/plotlines",
+            get(routes::legacy_list_plotlines).post(routes::legacy_create_plotline),
+        ),
+        ("/interventions", get(routes::legacy_list_interventions)),
+        (
+            "/interventions/:intervention_id/resolve",
+            post(routes::legacy_resolve_intervention),
+        ),
+    ];
+    let v1_novel_only_routes: &[(&str, MethodRouter<AppState>)] = &[
+        ("/workbench", get(routes::novel_workbench_snapshot)),
+        ("/characters", get(routes::legacy_list_characters)),
+        ("/plotlines", get(routes::legacy_list_plotlines)),
+        ("/chapters", get(routes::legacy_list_chapters)),
+    ];
+    let protected = {
+        let mut protected = protected;
+        for (path, method_router) in v2_shared_routes.iter().chain(v2_novel_only_routes) {
+            protected = protected.route(
+                &format!("/api/novel/v2/:novel_id{path}"),
+                method_router.clone(),
+            );
+        }
+        for (path, method_router) in v2_shared_routes.iter().chain(v1_novel_only_routes) {
+            protected = protected.route(
+                &format!("/api/v1/novel/v2/:novel_id{path}"),
+                method_router.clone(),
+            );
+        }
+        protected
+    };
 
     let router = Router::new()
         .route("/api/health", get(routes::health))
