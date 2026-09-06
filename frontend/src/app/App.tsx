@@ -68,6 +68,9 @@ export function App() {
   );
   const pushToast = useSessionStore((state) => state.pushToast);
   const setRiskState = useSessionStore((state) => state.setRiskState);
+  const recordIncomingChatMessage = useSessionStore(
+    (state) => state.recordIncomingChatMessage,
+  );
 
   useEffect(() => {
     if (!currentTaskId) {
@@ -81,10 +84,10 @@ export function App() {
       (event) => {
         if ("type" in event) {
           if (event.type === "stream.token") {
-            appendLiveGeneratedText(currentTaskId, event.position, event.token);
+            appendLiveGeneratedText(currentTaskId, event.position, event.token, event.chapter_id);
           }
           if (event.type === "stream.complete") {
-            completeLiveGeneration(currentTaskId, "");
+            completeLiveGeneration(currentTaskId, "", null, event.chapter_id);
           }
           if (event.type === "stream.annotation") {
             const annotation = streamAnnotationFromFrame(event.annotation);
@@ -93,7 +96,7 @@ export function App() {
             }
           }
           if (event.type === "stream.interrupted") {
-            interruptLiveGeneration(currentTaskId, event.reason, event.position);
+            interruptLiveGeneration(currentTaskId, event.reason, event.position, event.chapter_id);
           }
           if (event.type === "intervention.created") {
             recordInterventionNotification();
@@ -114,6 +117,14 @@ export function App() {
           }
           if (event.type === "agent.status") {
             setAgentStatuses(event.agents);
+          }
+          if (event.type === "chat.message") {
+            recordIncomingChatMessage({
+              id: event.id,
+              text: event.text,
+              command: event.command,
+              timestamp: event.timestamp,
+            });
           }
           return;
         }
@@ -159,6 +170,7 @@ export function App() {
     failLiveGeneration,
     interruptLiveGeneration,
     pushToast,
+    recordIncomingChatMessage,
     recordInterventionNotification,
     recordRevisionHunk,
     recordStreamAnnotation,

@@ -98,6 +98,7 @@ type SessionState = {
   currentJobStep: string | null;
   liveGenerationJobId: string | null;
   liveGenerationOperation: string | null;
+  liveGenerationChapterId: string | null;
   liveGeneratedText: string;
   liveGenerationSequence: number;
   liveGenerationStatus: LiveGenerationStatus;
@@ -113,6 +114,12 @@ type SessionState = {
   interventionNotificationVersion: number;
   riskScore: number;
   riskAction: string | null;
+  incomingChatMessage: {
+    id: string;
+    text: string;
+    command: string | null;
+    timestamp: string;
+  } | null;
   setCurrentNovel: (novelId: string | null, novelName: string) => void;
   setCurrentPage: (page: WorkbenchPage) => void;
   setLanguage: (language: Language) => void;
@@ -121,11 +128,26 @@ type SessionState = {
   setWebsocketStatus: (status: WebsocketStatus) => void;
   setJobCounts: (acceptedSceneCount: number, blockedSceneCount: number) => void;
   setCurrentJobStep: (step: string | null) => void;
-  resetLiveGeneration: (jobId: string | null) => void;
-  appendLiveGeneratedText: (jobId: string, sequence: number, delta: string) => void;
-  completeLiveGeneration: (jobId: string, text: string, operation?: string | null) => void;
+  resetLiveGeneration: (jobId: string | null, chapterId?: string | null) => void;
+  appendLiveGeneratedText: (
+    jobId: string,
+    sequence: number,
+    delta: string,
+    chapterId?: string | null,
+  ) => void;
+  completeLiveGeneration: (
+    jobId: string,
+    text: string,
+    operation?: string | null,
+    chapterId?: string | null,
+  ) => void;
   failLiveGeneration: (jobId: string, message: string) => void;
-  interruptLiveGeneration: (jobId: string, reason: string, position: number) => void;
+  interruptLiveGeneration: (
+    jobId: string,
+    reason: string,
+    position: number,
+    chapterId?: string | null,
+  ) => void;
   recordStreamAnnotation: (annotation: RealtimeStreamAnnotation) => void;
   recordRevisionHunk: (hunk: RealtimeRevisionHunk) => void;
   setAgentStatuses: (agents: RealtimeAgentStatus[]) => void;
@@ -137,6 +159,13 @@ type SessionState = {
   openMasterOutlineBranchDetail: (context: MasterOutlineBranchDetailContext) => void;
   recordInterventionNotification: () => void;
   setRiskState: (score: number, action: string | null) => void;
+  recordIncomingChatMessage: (message: {
+    id: string;
+    text: string;
+    command: string | null;
+    timestamp: string;
+  }) => void;
+  clearIncomingChatMessage: () => void;
 };
 
 function isWorkbenchPage(value: unknown): value is WorkbenchPage {
@@ -247,6 +276,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   currentJobStep: null,
   liveGenerationJobId: null,
   liveGenerationOperation: null,
+  liveGenerationChapterId: null,
   liveGeneratedText: "",
   liveGenerationSequence: 0,
   liveGenerationStatus: "idle",
@@ -262,11 +292,40 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   interventionNotificationVersion: 0,
   riskScore: 0,
   riskAction: null,
+  incomingChatMessage: null,
   setCurrentNovel: (currentNovelId, currentNovelName) =>
     set((state) => {
+      if (state.currentNovelId === currentNovelId) {
+        // 同一项目内的重复调用（路由导航、切语言）不得中断进行中的流式生成。
+        if (state.currentNovelName === currentNovelName) {
+          return {};
+        }
+        const renamed = { ...state, currentNovelName };
+        persistSession(renamed);
+        return { currentNovelName };
+      }
+      // 切换项目时清空上一本书的实时状态，防止旧正文与消息串入新项目视图。
       const next = { ...state, currentNovelId, currentNovelName };
       persistSession(next);
-      return { currentNovelId, currentNovelName };
+      return {
+        currentNovelId,
+        currentNovelName,
+        currentTaskId: null,
+        currentJobStep: null,
+        agentStatuses: [],
+        revisionHunks: [],
+        incomingChatMessage: null,
+        riskScore: 0,
+        riskAction: null,
+        liveGenerationChapterId: null,
+        liveGenerationJobId: null,
+        liveGeneratedText: "",
+        liveGenerationSequence: 0,
+        liveGenerationStatus: "idle" as const,
+        liveGenerationError: null,
+        liveGenerationInterruption: null,
+        streamAnnotations: [],
+      };
     }),
   setCurrentPage: (currentPage) =>
     set((state) => {
@@ -291,10 +350,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   setJobCounts: (acceptedSceneCount, blockedSceneCount) =>
     set({ acceptedSceneCount, blockedSceneCount }),
   setCurrentJobStep: (currentJobStep) => set({ currentJobStep }),
-  resetLiveGeneration: (jobId) =>
+  resetLiveGeneration: (jobId, chapterId = null) =>
     set({
       liveGenerationJobId: jobId,
       liveGenerationOperation: null,
+      liveGenerationChapterId: chapterId,
       liveGeneratedText: "",
       liveGenerationSequence: 0,
       liveGenerationStatus: jobId ? "streaming" : "idle",
@@ -302,8 +362,12 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       liveGenerationInterruption: null,
       streamAnnotations: [],
     }),
-  appendLiveGeneratedText: (jobId, sequence, delta) =>
+  appendLiveGeneratedText: (jobId, sequence, delta, chapterId = null) =>
     set((state) => {
+      // 帧携带章节 id 时只接受当前查看章节的流式 token，旧章节任务不得写入。
+      if (chapterId && state.liveGenerationChapterId && state.liveGenerationChapterId !== chapterId) {
+        return {};
+      }
       if (state.liveGenerationJobId && state.liveGenerationJobId !== jobId) {
         return {};
       }
@@ -316,14 +380,18 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       return {
         liveGenerationJobId: jobId,
         liveGenerationOperation: state.liveGenerationOperation,
+        liveGenerationChapterId: chapterId ?? state.liveGenerationChapterId,
         liveGeneratedText: `${state.liveGeneratedText}${delta}`,
         liveGenerationSequence: sequence,
         liveGenerationStatus: "streaming",
         liveGenerationInterruption: null,
       };
     }),
-  completeLiveGeneration: (jobId, text, operation = null) =>
+  completeLiveGeneration: (jobId, text, operation = null, chapterId = null) =>
     set((state) => {
+      if (chapterId && state.liveGenerationChapterId && state.liveGenerationChapterId !== chapterId) {
+        return {};
+      }
       if (state.liveGenerationJobId && state.liveGenerationJobId !== jobId) {
         return {};
       }
@@ -354,8 +422,11 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         liveGenerationInterruption: null,
       };
     }),
-  interruptLiveGeneration: (jobId, reason, position) =>
+  interruptLiveGeneration: (jobId, reason, position, chapterId = null) =>
     set((state) => {
+      if (chapterId && state.liveGenerationChapterId && state.liveGenerationChapterId !== chapterId) {
+        return {};
+      }
       if (state.liveGenerationJobId && state.liveGenerationJobId !== jobId) {
         return {};
       }
@@ -439,4 +510,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       interventionNotificationVersion: state.interventionNotificationVersion + 1,
     })),
   setRiskState: (riskScore, riskAction) => set({ riskScore, riskAction }),
+  recordIncomingChatMessage: (message) => set({ incomingChatMessage: message }),
+  clearIncomingChatMessage: () => set({ incomingChatMessage: null }),
 }));

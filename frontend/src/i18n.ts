@@ -241,6 +241,8 @@ const translations = {
     "editor.autosaveUnavailable": "Unable to autosave draft.",
     "editor.startJobUnavailable": "Unable to start chapter writing job.",
     "editor.startJobUnavailableWithMessage": "Unable to start chapter writing job: {message}",
+    "editor.workbenchSnapshotUnavailable":
+      "The workbench snapshot is unavailable for this novel. Please check that the local service is running.",
     "editor.providerTimedOutHint":
       "Provider timed out. Retry the job, or keep editing while provider health is checked.",
     "editor.nonJsonHint": "Model returned non-JSON output. Retry the job or switch the provider route in Settings.",
@@ -676,6 +678,8 @@ const translations = {
     "editor.autosaveUnavailable": "无法自动保存草稿。",
     "editor.startJobUnavailable": "无法启动章节写作任务。",
     "editor.startJobUnavailableWithMessage": "无法启动章节写作任务：{message}",
+    "editor.workbenchSnapshotUnavailable":
+      "当前小说的工作台快照不可用，请检查本地服务是否在运行。",
     "editor.providerTimedOutHint": "AI 服务响应超时。请重试任务，或继续编辑草稿。",
     "editor.nonJsonHint": "模型返回了非 JSON 格式的输出。请重试任务，或在设置中更换服务。",
     "editor.submitRecoveryHint": "请先检查服务状态和本地草稿，再重试任务。",

@@ -1001,6 +1001,15 @@ export function Editor() {
     (state) => state.liveGenerationInterruption,
   );
   const streamAnnotations = useSessionStore((state) => state.streamAnnotations);
+  const incomingChatMessage = useSessionStore(
+    (state) => state.incomingChatMessage,
+  );
+  const clearIncomingChatMessage = useSessionStore(
+    (state) => state.clearIncomingChatMessage,
+  );
+  const resetLiveGeneration = useSessionStore(
+    (state) => state.resetLiveGeneration,
+  );
   const revisionHunks = useSessionStore((state) => state.revisionHunks);
   const agentStatuses = useSessionStore((state) => state.agentStatuses);
   const setCurrentPage = useSessionStore((state) => state.setCurrentPage);
@@ -1148,6 +1157,7 @@ export function Editor() {
       timestamp: "",
     },
   ]);
+  const [serialStartPending, setSerialStartPending] = useState(false);
   const currentChapter = t(currentChapterKey);
   const selectedWorkbenchChapter = workbenchChapters.find(
     (chapter) => chapter.id === currentChapterId,
@@ -1628,7 +1638,15 @@ export function Editor() {
           });
         }
       } catch {
-        // The existing local workbench remains usable while the snapshot is unavailable.
+        // 快照不可用时清空跨项目镜像数据，避免上一本书的内容污染当前视图。
+        if (active) {
+          setLegacyWorkbenchReady(false);
+          setAgentMessages([]);
+          setWorkbenchDecisionCards([]);
+          resetLiveGeneration(null);
+          setCurrentTaskId(null);
+          setSubmitError(t("editor.workbenchSnapshotUnavailable"));
+        }
       }
     }
 
@@ -1643,10 +1661,34 @@ export function Editor() {
     currentNovelId,
     language,
     recordRevisionHunk,
+    resetLiveGeneration,
     setCurrentNovel,
     setCurrentJobStep,
     setCurrentTaskId,
   ]);
+
+  // 实时通道下发的聊天回执（如返修排队确认）合并进群聊记录，消费即清避免重放。
+  useEffect(() => {
+    if (!incomingChatMessage) {
+      return;
+    }
+    const { id, text, command } = incomingChatMessage;
+    setAgentMessages((messages) => {
+      if (messages.some((message) => message.id === id)) {
+        return messages;
+      }
+      return [
+        ...messages,
+        {
+          id,
+          role: command ? "Director" : "system",
+          text,
+          timestamp: "",
+        },
+      ];
+    });
+    clearIncomingChatMessage();
+  }, [clearIncomingChatMessage, incomingChatMessage]);
 
   useEffect(() => {
     let active = true;
@@ -1873,8 +1915,12 @@ export function Editor() {
       setSubmitError(t("editor.selectNovelFirst"));
       return;
     }
+    if (serialStartPending) {
+      return;
+    }
 
     const chapterCount = writingMode === "multi" ? writingChapterCount : 1;
+    setSerialStartPending(true);
     try {
       const result = await writeLegacyNovelSeries(currentNovelId, {
         idempotency_key:
@@ -1893,6 +1939,8 @@ export function Editor() {
       setSubmitError(
         error instanceof Error ? error.message : "无法启动连续写作任务。",
       );
+    } finally {
+      setSerialStartPending(false);
     }
   }
 
@@ -1941,7 +1989,11 @@ export function Editor() {
       setSubmitError(t("editor.selectNovelFirst"));
       return;
     }
+    if (serialStartPending) {
+      return;
+    }
 
+    setSerialStartPending(true);
     try {
       const plan = await produceNextChapterPlan(currentNovelId, {
         human_intervention_required: false,
@@ -1979,6 +2031,8 @@ export function Editor() {
           ? error.message
           : t("editor.startJobUnavailable"),
       );
+    } finally {
+      setSerialStartPending(false);
     }
   }
 
@@ -3047,7 +3101,9 @@ export function Editor() {
               writingMode={writingMode}
               writingChapterCount={writingChapterCount}
               isWriting={
-                liveGenerationStatus === "streaming" || Boolean(currentTaskId)
+                serialStartPending ||
+                liveGenerationStatus === "streaming" ||
+                Boolean(currentTaskId)
               }
               isAwaitingConfirmation={
                 currentJobStep?.includes("blocked") ?? false
@@ -3127,6 +3183,8 @@ export function Editor() {
                 );
                 setCurrentChapterId(chapterId);
                 setChapterPreviewText(selected?.content ?? "");
+                // 切章时清空上一章的流式正文，并只接受新章节的流式 token。
+                resetLiveGeneration(null, chapterId);
               }}
               onUpdateWordCountTarget={async (chapterId, target) => {
                 setChapterWordCountOverride(target);

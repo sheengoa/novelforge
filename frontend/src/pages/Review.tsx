@@ -61,6 +61,7 @@ export function Review() {
   const [falsePositiveState, setFalsePositiveState] = useState<string | null>(null);
   const [humanConfirmationState, setHumanConfirmationState] = useState<string | null>(null);
   const [confirmationError, setConfirmationError] = useState<string | null>(null);
+  const [isConfirming, setIsConfirming] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -124,14 +125,22 @@ export function Review() {
   const riskDetail = review ? riskDetailForReview(language, review) : t("review.auditPressure");
 
   async function handleQualityConfirmation(action: QualityConfirmationAction) {
+    if (isConfirming) {
+      return;
+    }
     setConfirmationError(null);
+    setIsConfirming(true);
 
     try {
       const response = await confirmQualityReport(currentNovelId, action);
       setFalsePositiveState(response.false_positive_state);
       setHumanConfirmationState(response.human_confirmation_state);
+      // 确认会改变审计状态，重新拉取质量报告刷新致命/重要/建议计数。
+      setReloadKey((key) => key + 1);
     } catch {
       setConfirmationError(t("review.confirmationFailed"));
+    } finally {
+      setIsConfirming(false);
     }
   }
 
@@ -237,14 +246,16 @@ export function Review() {
                     <button
                       type="button"
                       onClick={() => void handleQualityConfirmation("confirm_human_review")}
-                      className="focus-ring inline-flex h-9 items-center justify-center rounded-md border border-border bg-surface-raised px-3 text-sm font-semibold transition hover:bg-surface"
+                      disabled={isConfirming}
+                      className="focus-ring inline-flex h-9 items-center justify-center rounded-md border border-border bg-surface-raised px-3 text-sm font-semibold transition hover:bg-surface disabled:cursor-not-allowed disabled:opacity-60"
                     >
                       {t("review.confirmHumanReview")}
                     </button>
                     <button
                       type="button"
                       onClick={() => void handleQualityConfirmation("mark_false_positive")}
-                      className="focus-ring inline-flex h-9 items-center justify-center rounded-md border border-border bg-surface-raised px-3 text-sm font-semibold transition hover:bg-surface"
+                      disabled={isConfirming}
+                      className="focus-ring inline-flex h-9 items-center justify-center rounded-md border border-border bg-surface-raised px-3 text-sm font-semibold transition hover:bg-surface disabled:cursor-not-allowed disabled:opacity-60"
                     >
                       {t("review.markFalsePositive")}
                     </button>
