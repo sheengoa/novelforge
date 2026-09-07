@@ -144,6 +144,114 @@ pub async fn upsert_chapter_with_event_in_tx(
     crate::EventStore::append_in_tx(conn, &event, expected_version).await
 }
 
+/// 硬删除章节及其子表记录，并追加 `ChapterDeleted` 领域事件（BIZ-07）。
+///
+/// 子表清理与章节行删除、事件追加共享同一个 SQLite 事务（ARCH-04）：
+/// 任一步失败整体回滚。需要清理的子表为持有 `FOREIGN KEY(chapter_id)
+/// REFERENCES chapters(chapter_id)` 的 `chapter_snapshots`、`chapter_anchor`、
+/// `deviation_log`，以及 `master_outline_snapshots.triggered_by_chapter`；
+/// `interventions`、`revision_requests` 仅逻辑引用章节（无外键约束），作为
+/// 审计记录保留。
+///
+/// 返回 `Ok(false)` 表示章节不存在（调用方据此映射 404），此时不写任何数据。
+pub async fn delete_chapter_with_event(
+    pool: &SqlitePool,
+    novel_id: NovelId,
+    chapter_id: ChapterId,
+) -> Result<bool> {
+    let mut tx = pool.begin().await?;
+    let result = delete_chapter_with_event_in_tx(&mut tx, novel_id, chapter_id).await;
+    crate::db::commit_or_rollback(tx, result).await
+}
+
+/// [`delete_chapter_with_event`] 的事务内实现：传入已开启事务的连接
+/// （`&mut *tx`），不在内部提交。
+pub async fn delete_chapter_with_event_in_tx(
+    conn: &mut SqliteConnection,
+    novel_id: NovelId,
+    chapter_id: ChapterId,
+) -> Result<bool> {
+    // 事务内先读取章节，作为 404 判定与事件 payload 的来源，避免依赖
+    // 删除后不可得的行数据。
+    let Some(chapter) = load_chapter_by_id_in_tx(conn, novel_id, chapter_id).await? else {
+        return Ok(false);
+    };
+
+    // 先清子表再删主行：外键开启（PRAGMA foreign_keys = ON）时，
+    // 保留任何引用行都会让章节删除失败。
+    sqlx::query("DELETE FROM chapter_snapshots WHERE chapter_id = ?")
+        .bind(chapter_id.0.to_string())
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("DELETE FROM chapter_anchor WHERE chapter_id = ?")
+        .bind(chapter_id.0.to_string())
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("DELETE FROM deviation_log WHERE chapter_id = ?")
+        .bind(chapter_id.0.to_string())
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("DELETE FROM master_outline_snapshots WHERE triggered_by_chapter = ?")
+        .bind(chapter_id.0.to_string())
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("DELETE FROM chapters WHERE chapter_id = ? AND novel_id = ?")
+        .bind(chapter_id.0.to_string())
+        .bind(novel_id.0.to_string())
+        .execute(&mut *conn)
+        .await?;
+
+    let expected_version =
+        crate::EventStore::aggregate_version_in_tx(conn, AggregateId(novel_id.0)).await?;
+    let next_version = expected_version + 1;
+    let event = EventEnvelope {
+        event_id: EventId::new(),
+        novel_id,
+        aggregate_id: AggregateId(novel_id.0),
+        aggregate_version: next_version,
+        event_type: DomainEventType::ChapterDeleted,
+        payload_schema_version: 1,
+        payload_json: serde_json::json!({
+            "chapter_id": chapter.chapter_id,
+            "novel_id": chapter.novel_id,
+            "chapter_number": chapter.chapter_index,
+            "title": chapter.title,
+        }),
+        actor: Actor::User,
+        causation_id: None,
+        correlation_id: CorrelationId::new(),
+        idempotency_key: format!(
+            "chapter-deleted:{}:{}:event-v{}",
+            novel_id.0, chapter_id.0, next_version
+        ),
+        created_at: OffsetDateTime::now_utc(),
+    };
+    crate::EventStore::append_in_tx(conn, &event, expected_version).await?;
+
+    Ok(true)
+}
+
+async fn load_chapter_by_id_in_tx(
+    conn: &mut SqliteConnection,
+    novel_id: NovelId,
+    chapter_id: ChapterId,
+) -> Result<Option<ChapterRow>> {
+    let row = sqlx::query(
+        r#"
+        SELECT chapter_id, novel_id, chapter_index, title, status,
+               draft, content, annotations_json, word_count, length_target_min,
+               length_target_max, plan_json, body_json, final_verdict, published_at
+        FROM chapters
+        WHERE novel_id = ? AND chapter_id = ?
+        "#,
+    )
+    .bind(novel_id.0.to_string())
+    .bind(chapter_id.0.to_string())
+    .fetch_optional(&mut *conn)
+    .await?;
+    row.map(row_to_chapter).transpose()
+}
+
 fn parse_json_or_string(raw: &str) -> Result<serde_json::Value> {
     Ok(serde_json::from_str(raw).unwrap_or_else(|_| serde_json::Value::String(raw.to_owned())))
 }
@@ -770,5 +878,220 @@ mod tests {
         // 章节行随失败的事件追加一并回滚，事件流保持原样。
         assert!(load_chapter(&pool, novel_id, 1).await.unwrap().is_none());
         assert_eq!(event_store.count_events(novel_id).await.unwrap(), 1);
+    }
+
+    /// 建立 master_outline → arcs → master_beats 外键链，返回 beat_id，
+    /// 供 chapter_anchor / deviation_log / master_outline_snapshots 测试造数。
+    async fn seed_outline_beat(pool: &SqlitePool) -> uuid::Uuid {
+        let outline_id = uuid::Uuid::now_v7();
+        let arc_id = uuid::Uuid::now_v7();
+        let beat_id = uuid::Uuid::now_v7();
+        sqlx::query(
+            r#"
+            INSERT INTO master_outline (id, novel_id, version, title, premise, ending_anchor, status, created_at, updated_at)
+            VALUES (?, ?, 1, '总纲', '前提', '结局', 'active', '2026-07-01T00:00:00Z', '2026-07-01T00:00:00Z')
+            "#,
+        )
+        .bind(outline_id.to_string())
+        .bind(uuid::Uuid::now_v7().to_string())
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"
+            INSERT INTO arcs (id, outline_id, arc_index, title, summary, status, created_at, updated_at)
+            VALUES (?, ?, 1, '第一卷', '概要', 'active', '2026-07-01T00:00:00Z', '2026-07-01T00:00:00Z')
+            "#,
+        )
+        .bind(arc_id.to_string())
+        .bind(outline_id.to_string())
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"
+            INSERT INTO master_beats (id, arc_id, beat_type, anchored, intensity, summary, sort_order, created_at, updated_at)
+            VALUES (?, ?, 'opening', 0, 0.5, '拍点', 0, '2026-07-01T00:00:00Z', '2026-07-01T00:00:00Z')
+            "#,
+        )
+        .bind(beat_id.to_string())
+        .bind(arc_id.to_string())
+        .execute(pool)
+        .await
+        .unwrap();
+        beat_id
+    }
+
+    #[tokio::test]
+    async fn delete_chapter_removes_row_children_and_records_event() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let novel_id = NovelId::new();
+        let chapter = row(novel_id, 1, "第一章 觉醒");
+        upsert_chapter(&pool, &chapter).await.unwrap();
+        let beat_id = seed_outline_beat(&pool).await;
+
+        // 造齐四类子表数据：快照、锚点、偏差、总纲快照（triggered_by_chapter）。
+        insert_chapter_snapshot(
+            &pool,
+            &ChapterSnapshotRow {
+                id: uuid::Uuid::now_v7(),
+                chapter_id: chapter.chapter_id,
+                snapshot_type: "post_revise".to_owned(),
+                content: "正文".to_owned(),
+                created_at: "2026-07-01T12:00:00Z".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"
+            INSERT INTO chapter_anchor (id, chapter_id, beat_id, created_at)
+            VALUES (?, ?, ?, '2026-07-01T12:00:00Z')
+            "#,
+        )
+        .bind(uuid::Uuid::now_v7().to_string())
+        .bind(chapter.chapter_id.0.to_string())
+        .bind(beat_id.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            r#"
+            INSERT INTO deviation_log (id, chapter_id, beat_id, severity, category, description, resolution, created_at)
+            VALUES (?, ?, ?, 'important', 'BeatMissed', '偏离拍点', 'open', '2026-07-01T12:00:00Z')
+            "#,
+        )
+        .bind(uuid::Uuid::now_v7().to_string())
+        .bind(chapter.chapter_id.0.to_string())
+        .bind(beat_id.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        let outline_id: String = sqlx::query_scalar("SELECT id FROM master_outline LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            r#"
+            INSERT INTO master_outline_snapshots (id, outline_id, snapshot_type, triggered_by_chapter, outline_json, created_at)
+            VALUES (?, ?, 'post_publish', ?, '{}', '2026-07-01T12:00:00Z')
+            "#,
+        )
+        .bind(uuid::Uuid::now_v7().to_string())
+        .bind(&outline_id)
+        .bind(chapter.chapter_id.0.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let deleted = delete_chapter_with_event(&pool, novel_id, chapter.chapter_id)
+            .await
+            .unwrap();
+        assert!(deleted);
+
+        // 列表、快照、偏差（及锚点/总纲快照）均不再包含该章节数据。
+        assert!(list_chapters(&pool, novel_id).await.unwrap().is_empty());
+        assert!(list_chapter_snapshots(&pool, chapter.chapter_id)
+            .await
+            .unwrap()
+            .is_empty());
+        for (sql, label) in [
+            (
+                "SELECT COUNT(*) FROM chapter_anchor WHERE chapter_id = ?",
+                "锚点",
+            ),
+            (
+                "SELECT COUNT(*) FROM deviation_log WHERE chapter_id = ?",
+                "偏差",
+            ),
+            (
+                "SELECT COUNT(*) FROM master_outline_snapshots WHERE triggered_by_chapter = ?",
+                "总纲快照",
+            ),
+        ] {
+            let remaining: i64 = sqlx::query_scalar(sql)
+                .bind(chapter.chapter_id.0.to_string())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(remaining, 0, "{label} 记录应随章节一并删除");
+        }
+
+        // ChapterDeleted 领域事件存在且携带章节标识。
+        let events = crate::EventStore::new(pool)
+            .load_all(novel_id)
+            .await
+            .unwrap();
+        let event = events
+            .iter()
+            .find(|event| {
+                event.event_type == novelforge_core::events::DomainEventType::ChapterDeleted
+            })
+            .expect("chapter delete should write a domain event");
+        assert_eq!(
+            event.payload_json["chapter_id"],
+            chapter.chapter_id.0.to_string()
+        );
+        assert_eq!(event.payload_json["chapter_number"], 1);
+        assert_eq!(event.payload_json["title"], "第一章 觉醒");
+    }
+
+    #[tokio::test]
+    async fn delete_chapter_keeps_other_novels_and_chapters_intact() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let novel_a = NovelId::new();
+        let novel_b = NovelId::new();
+        let chapter_a1 = row(novel_a, 1, "A1");
+        let chapter_a2 = row(novel_a, 2, "A2");
+        let chapter_b1 = row(novel_b, 1, "B1");
+        for chapter in [&chapter_a1, &chapter_a2, &chapter_b1] {
+            upsert_chapter(&pool, chapter).await.unwrap();
+        }
+
+        // 用 A 小说的 novel_id 删 B 小说的章节：作用域不匹配时不得误删。
+        let cross_novel = delete_chapter_with_event(&pool, novel_a, chapter_b1.chapter_id)
+            .await
+            .unwrap();
+        assert!(!cross_novel);
+        assert_eq!(list_chapters(&pool, novel_b).await.unwrap().len(), 1);
+
+        let deleted = delete_chapter_with_event(&pool, novel_a, chapter_a2.chapter_id)
+            .await
+            .unwrap();
+        assert!(deleted);
+
+        let remaining = list_chapters(&pool, novel_a).await.unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].chapter_id, chapter_a1.chapter_id);
+        // 其他章节的事件不受影响，ChapterDeleted 仅记录被删章节。
+        let events = crate::EventStore::new(pool)
+            .load_all(novel_a)
+            .await
+            .unwrap();
+        assert!(events.iter().any(|event| {
+            event.event_type == novelforge_core::events::DomainEventType::ChapterDeleted
+                && event.payload_json["chapter_id"] == chapter_a2.chapter_id.0.to_string()
+        }));
+    }
+
+    #[tokio::test]
+    async fn delete_chapter_missing_returns_false_without_event() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let novel_id = NovelId::new();
+        let missing_chapter_id = ChapterId::new();
+
+        let deleted = delete_chapter_with_event(&pool, novel_id, missing_chapter_id)
+            .await
+            .unwrap();
+        assert!(!deleted);
+
+        // 404 路径不产生任何领域事件。
+        assert_eq!(
+            crate::EventStore::new(pool.clone())
+                .count_events(novel_id)
+                .await
+                .unwrap(),
+            0
+        );
     }
 }

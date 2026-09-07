@@ -122,7 +122,8 @@ export function AppShell({ children }: AppShellProps) {
 
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key !== "Tab") return;
-      const focusable = dialog!.querySelectorAll<HTMLElement>(
+      if (!dialog) return;
+      const focusable = dialog.querySelectorAll<HTMLElement>(
         "input, textarea, button, [tabindex]:not([tabindex='-1'])",
       );
       if (focusable.length === 0) return;
@@ -342,14 +343,13 @@ export function AppShell({ children }: AppShellProps) {
   const nextTheme = theme === "dark" ? "light" : "dark";
 
   return (
-    <>
     <div className="sg-page min-h-dvh text-text-primary" data-particle-density-from="80" data-particle-density-to="40" data-particle-density-duration-ms="300" data-effect-tier="1">
       {!isNovelRoute ? <a href="#main-content" className="sr-only focus:not-sr-only focus-ring fixed left-3 top-3 z-50 rounded-md bg-surface px-3 py-2 text-sm">{t("app.skip")}</a> : null}
       <div className="sg-effect-field" data-effect-tier="1" data-effect-label="Lv1 静默" data-mouse-glow="false" data-custom-cursor="false" data-page-transition="false" data-particle-mode="full" data-pointer-motion="direct" data-scroll-linked-motion="true" style={{ "--effect-glow-radius": "0px" } as React.CSSProperties} aria-hidden="true">
         <canvas ref={effectCanvasRef} className="sg-effect-canvas" data-particle-count="0" />
       </div>
       <div className="fixed left-0 top-0 z-40 hidden h-dvh w-20 items-center lg:flex" data-sidebar-collapse-hotzone="true">
-        <button type="button" aria-label={sidebarCollapsed ? "展开侧栏" : "收起侧栏"} aria-expanded={!sidebarCollapsed} aria-hidden={!sidebarCollapsed} tabIndex={sidebarCollapsed ? 0 : -1} data-sidebar-toggle="true" onClick={() => setSidebarCollapsed((collapsed) => !collapsed)} className={clsx("group relative flex h-14 items-center overflow-hidden rounded-r-2xl border border-l-0 border-white/[0.12] bg-[#061014]/80 text-accent shadow-[0_18px_46px_rgba(0,0,0,0.42),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-xl transition", sidebarCollapsed ? "pointer-events-auto" : "pointer-events-none")} style={{ width: sidebarCollapsed ? 54 : 44, opacity: sidebarCollapsed ? 0.46 : 0 }}>
+        <button type="button" aria-label={sidebarCollapsed ? t("app.expandSidebar") : t("app.collapseSidebar")} aria-expanded={!sidebarCollapsed} aria-hidden={!sidebarCollapsed} tabIndex={sidebarCollapsed ? 0 : -1} data-sidebar-toggle="true" onClick={() => setSidebarCollapsed((collapsed) => !collapsed)} className={clsx("group relative flex h-14 items-center overflow-hidden rounded-r-2xl border border-l-0 border-white/[0.12] bg-[#061014]/80 text-accent shadow-[0_18px_46px_rgba(0,0,0,0.42),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-xl transition", sidebarCollapsed ? "pointer-events-auto" : "pointer-events-none")} style={{ width: sidebarCollapsed ? 54 : 44, opacity: sidebarCollapsed ? 0.46 : 0 }}>
           <span className="absolute inset-0 bg-[radial-gradient(circle_at_0%_50%,rgba(220,232,237,0.2),transparent_68%)] opacity-0 transition group-hover:opacity-100 group-focus:opacity-100" />
           <NovelForgeIcon name="chevronRight" className="relative ml-4 h-4 w-4" />
           <span className="relative ml-2 text-[10px] font-semibold uppercase tracking-[0.18em] text-text-secondary opacity-0 transition group-hover:opacity-100 group-focus:opacity-100">Menu</span>
@@ -364,7 +364,7 @@ export function AppShell({ children }: AppShellProps) {
             </span>
             <span className="truncate text-sm font-semibold">NovelForge</span>
           </a>
-          <button type="button" aria-label="收起侧栏" aria-expanded={!sidebarCollapsed} tabIndex={0} data-sidebar-toggle="true" onClick={() => setSidebarCollapsed(true)} className="hidden h-8 w-8 shrink-0 place-items-center rounded-xl border border-white/[0.08] bg-white/[0.018] text-text-tertiary opacity-55 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] transition hover:border-white/[0.16] hover:bg-white/[0.04] hover:text-text-primary lg:grid">
+          <button type="button" aria-label={t("app.collapseSidebar")} aria-expanded={!sidebarCollapsed} tabIndex={0} data-sidebar-toggle="true" onClick={() => setSidebarCollapsed(true)} className="hidden h-8 w-8 shrink-0 place-items-center rounded-xl border border-white/[0.08] bg-white/[0.018] text-text-tertiary opacity-55 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] transition hover:border-white/[0.16] hover:bg-white/[0.04] hover:text-text-primary lg:grid">
             <NovelForgeIcon name="chevronLeft" className="h-4 w-4" />
           </button>
         </div>
@@ -416,8 +416,8 @@ export function AppShell({ children }: AppShellProps) {
         {!isNovelRoute ? <div className="absolute bottom-5 left-5 right-5 flex items-center gap-2 border-t border-border pt-4 max-lg:hidden">
           <button
             type="button"
-            aria-label="切换主题"
-            title="切换主题"
+            aria-label={t("app.toggleTheme")}
+            title={t("app.toggleTheme")}
             onClick={() => setTheme(nextTheme)}
             className="focus-ring flex h-10 w-10 items-center justify-center rounded-full border border-border bg-surface text-muted-foreground transition hover:text-foreground"
           >
@@ -438,8 +438,8 @@ export function AppShell({ children }: AppShellProps) {
           </button>
           <button
             type="button"
-            aria-label="快捷入口"
-            title="快捷入口"
+            aria-label={t("app.quickActions")}
+            title={t("app.quickActions")}
             onClick={() => setIsCreatingNovel(true)}
             className="focus-ring ml-auto flex h-10 w-10 items-center justify-center rounded-full border border-border bg-surface text-muted-foreground transition hover:text-foreground"
           >
@@ -503,6 +503,7 @@ export function AppShell({ children }: AppShellProps) {
                   value={title}
                   onChange={(event) => setTitle(event.target.value)}
                   className="focus-ring h-11 rounded-md border border-border bg-background px-3 text-sm"
+                  maxLength={120}
                   required
                 />
               </label>
@@ -513,6 +514,7 @@ export function AppShell({ children }: AppShellProps) {
                   value={targetReader}
                   onChange={(event) => setTargetReader(event.target.value)}
                   className="focus-ring h-11 rounded-md border border-border bg-background px-3 text-sm"
+                  maxLength={500}
                   required
                 />
               </label>
@@ -523,6 +525,7 @@ export function AppShell({ children }: AppShellProps) {
                   value={longTermPromise}
                   onChange={(event) => setLongTermPromise(event.target.value)}
                   className="focus-ring min-h-24 rounded-md border border-border bg-background px-3 py-2 text-sm"
+                  maxLength={1000}
                   required
                 />
               </label>
@@ -558,7 +561,7 @@ export function AppShell({ children }: AppShellProps) {
 
       {toasts.length > 0 ? (
         <div
-          aria-label="通知"
+          aria-label={t("app.notifications")}
           className="fixed right-4 top-4 z-50 grid w-[min(24rem,calc(100vw-2rem))] gap-3"
         >
           {toasts.map((toast) => (
@@ -576,7 +579,7 @@ export function AppShell({ children }: AppShellProps) {
                 <span>{toast.message}</span>
                 <button
                   type="button"
-                  aria-label="关闭通知"
+                  aria-label={t("app.dismissNotification")}
                   onClick={() => dismissToast(toast.id)}
                   className="focus-ring -mr-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:text-foreground"
                 >
@@ -588,6 +591,5 @@ export function AppShell({ children }: AppShellProps) {
         </div>
       ) : null}
     </div>
-    </>
   );
 }

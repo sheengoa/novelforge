@@ -61,6 +61,7 @@ pub enum DomainEventType {
     MasterOutlineUpserted,
     CharacterUpserted,
     ChapterUpserted,
+    ChapterDeleted,
     ChapterSnapshotUpserted,
     ChapterAnchorUpserted,
     MasterOutlineSnapshotUpserted,

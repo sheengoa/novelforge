@@ -1142,6 +1142,62 @@ export async function updateNovelChapter(
   );
 }
 
+export type CreateNovelChapterRequest = {
+  title: string;
+  draft?: string | null;
+  content?: string | null;
+  length_target_min?: number | null;
+  length_target_max?: number | null;
+};
+
+export type DeleteNovelChapterResponse = {
+  deleted: boolean;
+  chapter_id: string;
+  novel_id: string;
+};
+
+/** 新建章节（BIZ-07）：POST /api/novels/:novel_id/chapters。 */
+export async function createNovelChapter(
+  novelId: string,
+  request_: CreateNovelChapterRequest,
+): Promise<ChapterResponse> {
+  return request(`/api/novels/${encodeURIComponent(novelId)}/chapters`, {
+    method: "POST",
+    headers: apiHeaders(true),
+    body: JSON.stringify(request_),
+    action: "Failed to create novel chapter",
+  });
+}
+
+/** 删除章节及其快照/偏差等子表记录（BIZ-07）：DELETE /api/novels/:novel_id/chapters/:chapter_id。 */
+export async function deleteNovelChapter(
+  novelId: string,
+  chapterId: string,
+): Promise<DeleteNovelChapterResponse> {
+  return request(
+    `/api/novels/${encodeURIComponent(novelId)}/chapters/${encodeURIComponent(chapterId)}`,
+    {
+      method: "DELETE",
+      action: "Failed to delete novel chapter",
+    },
+  );
+}
+
+/** 发布章节快照（BIZ-07）：POST /api/novels/:novel_id/chapters/:chapter_id/publish。 */
+export async function publishNovelChapter(
+  novelId: string,
+  chapterId: string,
+): Promise<ChapterResponse> {
+  return request(
+    `/api/novels/${encodeURIComponent(novelId)}/chapters/${encodeURIComponent(chapterId)}/publish`,
+    {
+      method: "POST",
+      headers: apiHeaders(true),
+      action: "Failed to publish novel chapter",
+    },
+  );
+}
+
 export async function applyRevisionHunk(
   novelId: string,
   chapterId: string,

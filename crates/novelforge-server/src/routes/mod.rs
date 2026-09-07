@@ -64,9 +64,9 @@ pub use legacy_write::{
     legacy_write_chapter, legacy_write_series, legacy_writing_flow,
 };
 pub use novels::{
-    apply_revision_hunk, create_chapter, create_novel, get_chapter, get_novel_settings,
-    get_scene_draft, list_chapter_snapshots, list_chapters, list_novels, publish_chapter,
-    save_scene_draft, update_chapter, upsert_novel_settings,
+    apply_revision_hunk, create_chapter, create_novel, delete_chapter, get_chapter,
+    get_novel_settings, get_scene_draft, list_chapter_snapshots, list_chapters, list_novels,
+    publish_chapter, save_scene_draft, update_chapter, upsert_novel_settings,
 };
 pub use outline::{
     abandon_master_outline_branch, create_master_outline_branch, get_master_outline,

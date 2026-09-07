@@ -1,11 +1,13 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   applyRevisionHunk,
   cancelLegacyNovelJob,
   completeGuidedSetup,
+  createNovelChapter,
   createRevisionRepairJob,
+  deleteNovelChapter,
   getGuidedSetupDraft,
   getMasterOutline,
   getNovelSettings,
@@ -16,7 +18,9 @@ import {
   listChapters,
   listInterventions,
   produceNextChapterPlan,
+  publishNovelChapter,
   resetLegacyNovelProject,
+  saveSceneDraft,
   sendLegacyAgentMessage,
   writeLegacyNovelSeries,
 } from "../api/client";
@@ -31,7 +35,9 @@ vi.mock("../api/client", async () => {
     applyRevisionHunk: vi.fn(),
     cancelLegacyNovelJob: vi.fn(),
     completeGuidedSetup: vi.fn(),
+    createNovelChapter: vi.fn(),
     createRevisionRepairJob: vi.fn(),
+    deleteNovelChapter: vi.fn(),
     getGuidedSetupDraft: vi.fn(),
     getMasterOutline: vi.fn(),
     getNovelSettings: vi.fn(),
@@ -42,7 +48,9 @@ vi.mock("../api/client", async () => {
     listChapters: vi.fn(),
     listInterventions: vi.fn(),
     produceNextChapterPlan: vi.fn(),
+    publishNovelChapter: vi.fn(),
     resetLegacyNovelProject: vi.fn(),
+    saveSceneDraft: vi.fn(),
     sendLegacyAgentMessage: vi.fn(),
     writeLegacyNovelSeries: vi.fn(),
   };
@@ -51,7 +59,9 @@ vi.mock("../api/client", async () => {
 const mockedApplyRevisionHunk = vi.mocked(applyRevisionHunk);
 const mockedCancelLegacyNovelJob = vi.mocked(cancelLegacyNovelJob);
 const mockedCompleteGuidedSetup = vi.mocked(completeGuidedSetup);
+const mockedCreateNovelChapter = vi.mocked(createNovelChapter);
 const mockedCreateRevisionRepairJob = vi.mocked(createRevisionRepairJob);
+const mockedDeleteNovelChapter = vi.mocked(deleteNovelChapter);
 const mockedGetGuidedSetupDraft = vi.mocked(getGuidedSetupDraft);
 const mockedGetMasterOutline = vi.mocked(getMasterOutline);
 const mockedGetNovelSettings = vi.mocked(getNovelSettings);
@@ -62,7 +72,9 @@ const mockedListCharacters = vi.mocked(listCharacters);
 const mockedListChapters = vi.mocked(listChapters);
 const mockedListInterventions = vi.mocked(listInterventions);
 const mockedProduceNextChapterPlan = vi.mocked(produceNextChapterPlan);
+const mockedPublishNovelChapter = vi.mocked(publishNovelChapter);
 const mockedResetLegacyNovelProject = vi.mocked(resetLegacyNovelProject);
+const mockedSaveSceneDraft = vi.mocked(saveSceneDraft);
 const mockedSendLegacyAgentMessage = vi.mocked(sendLegacyAgentMessage);
 const mockedWriteLegacyNovelSeries = vi.mocked(writeLegacyNovelSeries);
 
@@ -559,5 +571,185 @@ describe("Editor", () => {
     expect(screen.getByRole("button", { name: "章节" }).getAttribute("aria-pressed")).toBe("true");
     fireEvent.keyDown(window, { key: "4", ctrlKey: true });
     expect(screen.getByRole("button", { name: "修订" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  describe("chapter management (BIZ-07)", () => {
+    async function openChapterTabs() {
+      selectNovel();
+      render(<Editor />);
+      await waitFor(() => expect(screen.getByRole("button", { name: "章节" })).toBeTruthy());
+      fireEvent.click(screen.getByRole("button", { name: "章节" }));
+      await waitFor(() =>
+        expect(screen.getByTestId(`chapter-tab-${CHAPTER_ID}`)).toBeTruthy(),
+      );
+    }
+
+    it("creates a chapter, appends a tab and switches to it", async () => {
+      await openChapterTabs();
+      mockedCreateNovelChapter.mockResolvedValue({
+        chapter_id: "00000000-0000-0000-0000-000000000302",
+        novel_id: NOVEL_ID,
+        chapter_number: 2,
+        title: "第 2 章",
+        draft: "",
+        content: "",
+        annotations: [],
+        word_count: 0,
+        length_target_min: null,
+        length_target_max: null,
+        status: "draft",
+        created_at: "2026-07-01T00:00:00Z",
+        updated_at: "2026-07-01T00:00:00Z",
+        published_at: null,
+      });
+
+      fireEvent.click(screen.getByTestId("chapter-create"));
+
+      await waitFor(() =>
+        expect(mockedCreateNovelChapter).toHaveBeenCalledWith(NOVEL_ID, {
+          title: "第 2 章",
+        }),
+      );
+      expect(
+        screen.getByTestId("chapter-tab-00000000-0000-0000-0000-000000000302"),
+      ).toBeTruthy();
+      expect(screen.getByRole("status").textContent).toContain("已创建第 2 章");
+    });
+
+    it("publishes a chapter snapshot and reports success", async () => {
+      await openChapterTabs();
+      mockedPublishNovelChapter.mockResolvedValue({
+        chapter_id: CHAPTER_ID,
+        novel_id: NOVEL_ID,
+        chapter_number: 1,
+        title: "第一章 余烬",
+        draft: "",
+        content: "夜色如墨，林越盘膝坐于山巅。",
+        annotations: [],
+        word_count: 14,
+        length_target_min: null,
+        length_target_max: null,
+        status: "published",
+        created_at: "2026-07-01T00:00:00Z",
+        updated_at: "2026-07-01T00:00:00Z",
+        published_at: "2026-07-01T12:00:00Z",
+      });
+
+      fireEvent.click(
+        screen.getByRole("button", { name: `发布快照：第1章 · 第一章 余烬` }),
+      );
+
+      await waitFor(() =>
+        expect(mockedPublishNovelChapter).toHaveBeenCalledWith(
+          NOVEL_ID,
+          CHAPTER_ID,
+        ),
+      );
+      expect(screen.getByRole("status").textContent).toContain(
+        "第 1 章快照已发布",
+      );
+    });
+
+    it("deletes a chapter after confirmation and falls back to the first remaining chapter", async () => {
+      await openChapterTabs();
+      const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+      mockedDeleteNovelChapter.mockResolvedValue({
+        deleted: true,
+        chapter_id: CHAPTER_ID,
+        novel_id: NOVEL_ID,
+      });
+      mockedListChapters.mockResolvedValue({ chapters: [] });
+
+      fireEvent.click(
+        screen.getByRole("button", { name: `删除章节：第1章 · 第一章 余烬` }),
+      );
+
+      await waitFor(() =>
+        expect(mockedDeleteNovelChapter).toHaveBeenCalledWith(
+          NOVEL_ID,
+          CHAPTER_ID,
+        ),
+      );
+      expect(confirmSpy).toHaveBeenCalledWith(
+        expect.stringContaining("确定删除"),
+      );
+      expect(
+        screen.queryByTestId(`chapter-tab-${CHAPTER_ID}`),
+      ).toBeNull();
+      expect(screen.getByRole("status").textContent).toContain("已删除第 1 章");
+    });
+
+    it("keeps the chapter when the delete confirmation is dismissed", async () => {
+      await openChapterTabs();
+      const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+
+      fireEvent.click(
+        screen.getByRole("button", { name: `删除章节：第1章 · 第一章 余烬` }),
+      );
+
+      await waitFor(() => expect(confirmSpy).toHaveBeenCalled());
+      expect(mockedDeleteNovelChapter).not.toHaveBeenCalled();
+      expect(screen.getByTestId(`chapter-tab-${CHAPTER_ID}`)).toBeTruthy();
+    });
+  });
+
+  it("drops an autosave response that races with a scene switch (BIZ-10)", async () => {
+    selectNovel();
+    render(<Editor />);
+    await openExistingContentFlow();
+
+    // 场景 A 的保存请求挂起：响应延迟到用户切走场景之后才回来。
+    let resolveSceneSave: (value: {
+      scene_id: string;
+      revision: number;
+      draft_text: string;
+    }) => void = () => undefined;
+    mockedSaveSceneDraft.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSceneSave = resolve;
+        }),
+    );
+
+    // 触发自动保存 debounce（标记 dirty → 800ms 后请求在途）。
+    await act(async () => {
+      useEditorStore.setState({ saveState: "dirty" });
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 850));
+    });
+    const sceneIdAtSaveStart = useEditorStore.getState().currentSceneId;
+    expect(mockedSaveSceneDraft).toHaveBeenCalledTimes(1);
+    expect(mockedSaveSceneDraft).toHaveBeenCalledWith(
+      NOVEL_ID,
+      sceneIdAtSaveStart,
+      expect.objectContaining({ base_revision: 1 }),
+    );
+
+    // 模拟保存在途期间用户切换到其他场景（直接改 store，绕过
+    // setCurrentScene 自带的 saveState 重置，以便观察防御逻辑是否兜底）。
+    act(() => {
+      useEditorStore.setState({
+        currentSceneId: "00000000-0000-0000-0000-000000000112",
+      });
+    });
+
+    // 响应晚到：整包丢弃，不 markSaved（saveState 保持 dirty），
+    // 也不把旧场景返回的 revision 99 写进 base_revision 状态。
+    await act(async () => {
+      resolveSceneSave({
+        scene_id: sceneIdAtSaveStart,
+        revision: 99,
+        draft_text: "竞态场景下编辑的正文",
+      });
+      await Promise.resolve();
+    });
+
+    expect(useEditorStore.getState().saveState).toBe("dirty");
+    expect(
+      mockedSaveSceneDraft.mock.calls.some(([, , request_]) =>
+        request_ && "base_revision" in request_ && request_.base_revision === 99,
+      ),
+    ).toBe(false);
   });
 });

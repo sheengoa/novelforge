@@ -133,7 +133,8 @@ export function Dashboard() {
   const metrics = [
     {
       label: t("dashboard.elapsed"),
-      value: readModel ? t("dashboard.elapsedMinutes", { minutes: 42 }) : "--",
+      // 当前读模型没有真实的耗时数据来源，接不到就不显示假数据。
+      value: "--",
       detail: readModel ? t("dashboard.persistedWorkflow") : t("dashboard.waitingProjection"),
       icon: Clock3,
     },

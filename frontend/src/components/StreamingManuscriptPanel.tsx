@@ -9,6 +9,7 @@ import {
 } from "react";
 import { clsx } from "clsx";
 
+import { useI18n } from "../i18n";
 import { useSessionStore } from "../stores/sessionStore";
 
 export type ManuscriptAnnotationSeverity =
@@ -186,6 +187,7 @@ export const StreamingManuscriptPanel = memo(function StreamingManuscriptPanel({
   isStreaming = false,
   highlightedQuoteText,
 }: StreamingManuscriptPanelProps) {
+  const { t } = useI18n();
   // 流式正文订阅下沉（PERF-09）：面板直连 sessionStore，Editor 不再逐 token 重渲染。
   const liveGeneratedText = useSessionStore((state) => state.liveGeneratedText);
   const text =
@@ -405,7 +407,8 @@ export const StreamingManuscriptPanel = memo(function StreamingManuscriptPanel({
       return;
     }
 
-    const state = (window.__novelforgePerformance ??= {});
+    window.__novelforgePerformance ??= {};
+    const state = window.__novelforgePerformance;
     const manuscriptRenders = state.manuscriptRenders ?? [];
     state.manuscriptRenders = [
       ...manuscriptRenders.slice(-49),
@@ -518,12 +521,12 @@ export const StreamingManuscriptPanel = memo(function StreamingManuscriptPanel({
           <p className="text-[11px] uppercase tracking-[0.18em] text-muted-foreground">
             Manuscript · {"chapter-draft"}
           </p>
-          <h2 className="mt-2 text-xl font-semibold text-foreground">等待生成章节</h2>
+          <h2 className="mt-2 text-xl font-semibold text-foreground">{t("manuscript.awaitingGeneration")}</h2>
         </header>
         <div data-testid="manuscript-canvas" className="relative min-h-0 flex-1 overflow-auto px-5 py-6 lg:px-8" data-lenis-prevent>
           <div className="mx-auto max-w-[820px] space-y-6">
             <p className="rounded-[14px] border border-dashed border-white/[0.08] px-4 py-5 text-sm text-muted-foreground">
-              还没有章节正文，先生成一章。
+              {t("manuscript.emptyBody")}
             </p>
           </div>
         </div>
@@ -536,7 +539,7 @@ export const StreamingManuscriptPanel = memo(function StreamingManuscriptPanel({
       <header className="border-b border-white/[0.08] bg-white/[0.018] px-4 py-4 sm:px-6">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0">
-            <p className="text-xs font-medium text-muted-foreground">正文预览</p>
+            <p className="text-xs font-medium text-muted-foreground">{t("manuscript.previewLabel")}</p>
             <h1 className="mt-1 text-lg font-semibold">{chapterTitle}</h1>
           </div>
           <div className="min-w-44">
@@ -558,12 +561,12 @@ export const StreamingManuscriptPanel = memo(function StreamingManuscriptPanel({
       <div className="border-b border-white/[0.08] bg-white/[0.012] px-4 py-3 sm:px-6">
         <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
           <div className="flex flex-wrap gap-2 text-xs font-semibold text-muted-foreground">
-            <span className="rounded-md bg-red-500/20 px-2 py-1">致命矛盾</span>
-            <span className="rounded-md bg-yellow-400/25 px-2 py-1">警告</span>
-            <span className="rounded-md bg-purple-500/20 px-2 py-1">世界规则</span>
-            <span className="rounded-md bg-zinc-400/20 px-2 py-1">建议</span>
+            <span className="rounded-md bg-red-500/20 px-2 py-1">{t("manuscript.legendFatal")}</span>
+            <span className="rounded-md bg-yellow-400/25 px-2 py-1">{t("manuscript.legendWarning")}</span>
+            <span className="rounded-md bg-purple-500/20 px-2 py-1">{t("manuscript.legendWorldRule")}</span>
+            <span className="rounded-md bg-zinc-400/20 px-2 py-1">{t("manuscript.legendSuggestion")}</span>
           </div>
-          <div role="tablist" aria-label="正文预览标签" className="flex flex-wrap gap-2">
+          <div role="tablist" aria-label={t("manuscript.tabsAria")} className="flex flex-wrap gap-2">
             <button
               type="button"
               role="tab"
@@ -571,7 +574,7 @@ export const StreamingManuscriptPanel = memo(function StreamingManuscriptPanel({
               onClick={() => setActiveContentTab("manuscript")}
               className="focus-ring rounded-full border border-white/[0.075] px-3 py-1.5 text-[11px] font-semibold aria-selected:border-white/[0.18] aria-selected:bg-white/[0.09] aria-selected:text-foreground"
             >
-              正文
+              {t("manuscript.tabManuscript")}
             </button>
             <button
               type="button"
@@ -580,7 +583,7 @@ export const StreamingManuscriptPanel = memo(function StreamingManuscriptPanel({
               onClick={() => setActiveContentTab("world-rules")}
               className="focus-ring rounded-full border border-white/[0.075] px-3 py-1.5 text-[11px] font-semibold aria-selected:border-white/[0.18] aria-selected:bg-white/[0.09] aria-selected:text-foreground"
             >
-              世界规则
+              {t("manuscript.tabWorldRules")}
             </button>
           </div>
         </div>
@@ -590,9 +593,12 @@ export const StreamingManuscriptPanel = memo(function StreamingManuscriptPanel({
 
       {interruption ? (
         <div className="border-b border-risk/30 bg-risk/10 px-6 py-3">
-          <p className="text-sm font-semibold text-risk">生成已中断，等待返修结果</p>
+          <p className="text-sm font-semibold text-risk">{t("manuscript.interrupted")}</p>
           <p className="mt-1 text-xs font-semibold text-muted-foreground">
-            {interruption.reason} · 位置 {interruption.position}
+            {t("manuscript.interruptionDetail", {
+              reason: interruption.reason,
+              position: interruption.position,
+            })}
           </p>
         </div>
       ) : null}
@@ -605,10 +611,10 @@ export const StreamingManuscriptPanel = memo(function StreamingManuscriptPanel({
           isLoading ? (
             <div
               role="status"
-              aria-label="正文"
+              aria-label={t("manuscript.manuscriptAria")}
               className="mx-auto max-w-3xl space-y-4 rounded-md border border-border bg-surface-raised p-5"
             >
-              <span className="sr-only">正文加载中</span>
+              <span className="sr-only">{t("manuscript.loadingManuscript")}</span>
               {[0, 1, 2].map((line) => (
                 <div
                   key={line}
@@ -625,7 +631,7 @@ export const StreamingManuscriptPanel = memo(function StreamingManuscriptPanel({
           ) : (
             <div
               role="tabpanel"
-              aria-label="正文"
+              aria-label={t("manuscript.manuscriptAria")}
               data-testid="manuscript-text"
               onMouseUp={captureSelection}
               className="mx-auto max-w-3xl whitespace-pre-wrap font-serif text-[17px] leading-9 text-foreground"
@@ -636,7 +642,7 @@ export const StreamingManuscriptPanel = memo(function StreamingManuscriptPanel({
         ) : (
           <div
             role="tabpanel"
-            aria-label="世界规则"
+            aria-label={t("manuscript.tabWorldRules")}
             className="mx-auto max-w-3xl space-y-3 text-sm"
           >
             {relatedWorldRules.length > 0 ? (
@@ -652,7 +658,7 @@ export const StreamingManuscriptPanel = memo(function StreamingManuscriptPanel({
                       </span>
                     ) : null}
                     <span className="rounded-md bg-muted px-2 py-1 text-xs font-semibold text-muted-foreground">
-                      {rule.breakable ? "可打破" : "不可打破"}
+                      {rule.breakable ? t("manuscript.breakable") : t("manuscript.notBreakable")}
                     </span>
                   </div>
                   <p className="mt-2 font-medium text-foreground">{rule.description}</p>
@@ -660,7 +666,7 @@ export const StreamingManuscriptPanel = memo(function StreamingManuscriptPanel({
               ))
             ) : (
               <p className="rounded-md border border-dashed border-border bg-background px-3 py-4 text-sm text-muted-foreground">
-                本章暂无绑定世界规则
+                {t("manuscript.noWorldRules")}
               </p>
             )}
           </div>
@@ -669,7 +675,7 @@ export const StreamingManuscriptPanel = memo(function StreamingManuscriptPanel({
         {activeAnnotation && activeContentTab === "manuscript" ? (
           <aside
             role="dialog"
-            aria-label="审查标记详情"
+            aria-label={t("manuscript.annotationDialogAria")}
             className="sticky bottom-4 left-6 mt-4 max-w-md rounded-md border border-border bg-surface px-4 py-3 text-sm shadow"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -687,7 +693,7 @@ export const StreamingManuscriptPanel = memo(function StreamingManuscriptPanel({
               onClick={quoteAnnotation}
               className="focus-ring mt-3 rounded-md border border-border px-3 py-1 text-xs font-semibold"
             >
-              引用 {activeAnnotation.annotation.id} 标记
+              {t("manuscript.quoteAnnotation", { id: activeAnnotation.annotation.id })}
             </button>
           </aside>
         ) : null}
@@ -706,7 +712,7 @@ export const StreamingManuscriptPanel = memo(function StreamingManuscriptPanel({
                 : undefined
             }
           >
-            引用并修改
+            {t("manuscript.quoteAndRevise")}
           </button>
         ) : null}
       </div>

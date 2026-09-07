@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Network } from "lucide-react";
+import { Network, Plus, Trash2, Upload } from "lucide-react";
 
 import {
   AgentChatPanel,
@@ -26,6 +26,8 @@ import {
   type RelatedWorldRule,
 } from "./StreamingManuscriptPanel";
 import { RevisionDiffPanel, type RevisionDiffHunk } from "./RevisionDiffPanel";
+import { PanelErrorBoundary } from "../app/PageErrorBoundary";
+import { useI18n } from "../i18n";
 
 export type { AgentMessage, SendAgentMessagePayload } from "./AgentChatPanel";
 export type { AgentQuickReply } from "./AgentChatPanel";
@@ -102,6 +104,12 @@ type SeriesWorkbenchProps = {
   };
   chapters?: WorkbenchChapter[];
   onSelectChapter?: (chapterId: string) => void;
+  /** BIZ-07：章节管理操作。由 Editor 注入实际请求与状态更新。 */
+  onCreateChapter?: () => void;
+  onPublishChapterSnapshot?: (chapterId: string) => void;
+  onDeleteChapter?: (chapterId: string) => void;
+  /** 进行中的章节操作（用于禁用对应按钮，避免重复提交）。 */
+  chapterActionPending?: "create" | "publish" | "delete" | null;
   onUpdateWordCountTarget?: (
     chapterId: string,
     target: { min: number; max: number },
@@ -202,6 +210,10 @@ export const SeriesWorkbench = memo(function SeriesWorkbench({
   wordCountTarget,
   chapters = [],
   onSelectChapter,
+  onCreateChapter,
+  onPublishChapterSnapshot,
+  onDeleteChapter,
+  chapterActionPending = null,
   onUpdateWordCountTarget,
   outlineNodes = [],
   hooks = [],
@@ -237,6 +249,7 @@ export const SeriesWorkbench = memo(function SeriesWorkbench({
   onAcceptRevisionHunk = noop,
   onRevertRevisionHunk = noop,
 }: SeriesWorkbenchProps) {
+  const { t } = useI18n();
   const [pendingQuote, setPendingQuote] = useState<QuoteRef | null>(null);
   const hasManuscriptText = manuscriptCharCount > 0;
   const initialTab = defaultWorkspaceTab({
@@ -445,32 +458,35 @@ export const SeriesWorkbench = memo(function SeriesWorkbench({
       }
     >
       <aside className="min-h-0 min-w-0 overflow-hidden">
-        <AgentChatPanel
-          messages={messages}
-          hideTimestamps
-          agents={agents}
-          pendingQuote={pendingQuote}
-          isThinking={agents.some((agent) => agent.status === "working")}
-          isLoadingMessages={isMessagesLoading}
-          quickReplies={quickReplies}
-          decisionCards={decisionCards}
-          onDecisionAction={onDecisionAction}
-          decisionMode={decisionMode}
-          decisionPending={decisionPending}
-          pendingDecisionActionId={pendingDecisionActionId}
-          activeAgent={activeAgent}
-          activeOperation={activeOperation}
-          jobStatus={jobStatus}
-          startChoice={startChoice}
-          setupChoice={setupChoice}
-          setupChoiceSelected={setupChoiceSelected}
-          onStartChoiceSelect={onStartChoiceSelect}
-          onSetupChoiceSelect={onSetupChoiceSelect}
-          onAcceptRevisionHunk={onAcceptRevisionHunk}
-          onRevertRevisionHunk={onRevertRevisionHunk}
-          onClearQuote={clearPendingQuote}
-          onSendMessage={sendMessage}
-        />
+        {/* BIZ-08：聊天面板单独包一层内层边界，崩溃只降级该面板。 */}
+        <PanelErrorBoundary>
+          <AgentChatPanel
+            messages={messages}
+            hideTimestamps
+            agents={agents}
+            pendingQuote={pendingQuote}
+            isThinking={agents.some((agent) => agent.status === "working")}
+            isLoadingMessages={isMessagesLoading}
+            quickReplies={quickReplies}
+            decisionCards={decisionCards}
+            onDecisionAction={onDecisionAction}
+            decisionMode={decisionMode}
+            decisionPending={decisionPending}
+            pendingDecisionActionId={pendingDecisionActionId}
+            activeAgent={activeAgent}
+            activeOperation={activeOperation}
+            jobStatus={jobStatus}
+            startChoice={startChoice}
+            setupChoice={setupChoice}
+            setupChoiceSelected={setupChoiceSelected}
+            onStartChoiceSelect={onStartChoiceSelect}
+            onSetupChoiceSelect={onSetupChoiceSelect}
+            onAcceptRevisionHunk={onAcceptRevisionHunk}
+            onRevertRevisionHunk={onRevertRevisionHunk}
+            onClearQuote={clearPendingQuote}
+            onSendMessage={sendMessage}
+          />
+        </PanelErrorBoundary>
       </aside>
       <button
         type="button"
@@ -608,6 +624,7 @@ export const SeriesWorkbench = memo(function SeriesWorkbench({
                 return (
                   <div
                     key={chapter.id}
+                    data-testid={`chapter-tab-${chapter.id}`}
                     className={`group flex h-9 shrink-0 items-center overflow-hidden rounded-full border text-[11px] font-semibold transition ${selected ? "border-white/[0.18] bg-white/[0.08] text-foreground" : "border-white/[0.07] bg-white/[0.014] text-text-tertiary hover:border-white/[0.14] hover:text-foreground"}`}
                   >
                     <button
@@ -617,6 +634,34 @@ export const SeriesWorkbench = memo(function SeriesWorkbench({
                     >
                       {label}
                     </button>
+                    {/* BIZ-07：每章的发布快照操作，选中常显、悬停显现。 */}
+                    {onPublishChapterSnapshot ? (
+                      <button
+                        type="button"
+                        data-testid={`chapter-publish-${chapter.id}`}
+                        aria-label={`${t("editor.publishSnapshot")}：${label}`}
+                        title={t("editor.publishSnapshot")}
+                        disabled={chapterActionPending !== null}
+                        onClick={() => onPublishChapterSnapshot?.(chapter.id)}
+                        className={`grid h-6 w-6 shrink-0 place-items-center rounded-full transition ${selected ? "text-text-tertiary hover:bg-white/[0.1] hover:text-foreground" : "text-text-tertiary opacity-0 hover:bg-white/[0.08] hover:text-foreground group-hover:opacity-100"} disabled:cursor-not-allowed disabled:opacity-40`}
+                      >
+                        <Upload aria-hidden="true" className="h-3.5 w-3.5" />
+                      </button>
+                    ) : null}
+                    {/* BIZ-07：删除章节（带 confirm，由 Editor 侧实现）。 */}
+                    {onDeleteChapter ? (
+                      <button
+                        type="button"
+                        data-testid={`chapter-delete-${chapter.id}`}
+                        aria-label={`${t("editor.deleteChapter")}：${label}`}
+                        title={t("editor.deleteChapter")}
+                        disabled={chapterActionPending !== null}
+                        onClick={() => onDeleteChapter?.(chapter.id)}
+                        className={`grid h-6 w-6 shrink-0 place-items-center rounded-full transition ${selected ? "text-text-tertiary hover:bg-blocker/40 hover:text-foreground" : "text-text-tertiary opacity-0 hover:bg-blocker/30 hover:text-foreground group-hover:opacity-100"} disabled:cursor-not-allowed disabled:opacity-40`}
+                      >
+                        <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
+                      </button>
+                    ) : null}
                     {visibleChapters.length > 1 ? (
                       <button
                         type="button"
@@ -631,6 +676,21 @@ export const SeriesWorkbench = memo(function SeriesWorkbench({
                   </div>
                 );
               })}
+              {/* BIZ-07：新建章节入口。 */}
+              {onCreateChapter ? (
+                <button
+                  type="button"
+                  data-testid="chapter-create"
+                  onClick={onCreateChapter}
+                  disabled={chapterActionPending !== null}
+                  className="flex h-9 shrink-0 items-center gap-1 rounded-full border border-dashed border-white/[0.16] px-3 text-[11px] font-semibold text-text-tertiary transition hover:border-white/[0.28] hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <Plus aria-hidden="true" className="h-3.5 w-3.5" />
+                  {chapterActionPending === "create"
+                    ? t("editor.chapterCreating")
+                    : t("editor.newChapter")}
+                </button>
+              ) : null}
             </div>
           ) : null}
 
@@ -660,19 +720,22 @@ export const SeriesWorkbench = memo(function SeriesWorkbench({
               </div>
             ) : null}
             {activeTab === "writing" ? (
-              <StreamingManuscriptPanel
-                chapterTitle={chapterTitle}
-                fallbackText={fallbackText}
-                chapterId={chapterId}
-                annotations={annotations}
-                wordCountTarget={wordCountTarget}
-                relatedWorldRules={relatedWorldRules}
-                onQuoteSelection={setPendingManuscriptQuote}
-                interruption={interruption}
-                isLoading={isManuscriptLoading}
-                isStreaming={isManuscriptStreaming}
-                highlightedQuoteText={pendingQuote?.text ?? null}
-              />
+              /* BIZ-08：正文面板单独包一层内层边界，崩溃只降级该面板。 */
+              <PanelErrorBoundary>
+                <StreamingManuscriptPanel
+                  chapterTitle={chapterTitle}
+                  fallbackText={fallbackText}
+                  chapterId={chapterId}
+                  annotations={annotations}
+                  wordCountTarget={wordCountTarget}
+                  relatedWorldRules={relatedWorldRules}
+                  onQuoteSelection={setPendingManuscriptQuote}
+                  interruption={interruption}
+                  isLoading={isManuscriptLoading}
+                  isStreaming={isManuscriptStreaming}
+                  highlightedQuoteText={pendingQuote?.text ?? null}
+                />
+              </PanelErrorBoundary>
             ) : null}
             {activeTab === "revision" ? (
               <div className="space-y-4">

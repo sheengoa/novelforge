@@ -57,7 +57,6 @@ export function pathForPage(page: WorkbenchPage, novelId: string | null): string
       return "/world-bible";
     case "editor":
       return novelId ? `/studio/novel/${novelId}` : "/studio/novel";
-    case "dashboard":
     default:
       return "/dashboard";
   }

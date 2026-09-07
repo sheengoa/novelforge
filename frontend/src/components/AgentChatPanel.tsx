@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode
 
 import { AgentRosterPopover } from "./AgentRosterPopover";
 import { RevisionDiffPanel, type RevisionDiffHunk } from "./RevisionDiffPanel";
+import { useI18n } from "../i18n";
 import type { AgentStatus } from "./AgentStatusIndicator";
 
 export type QuoteRef = {
@@ -72,11 +73,6 @@ type AgentChatPanelProps = {
 
 function quoteText(quote: AgentQuote) {
   return typeof quote === "string" ? quote : quote.text;
-}
-function displayName(role: string) {
-  return role.toLowerCase() === "user" || role.toLowerCase() === "me"
-    ? "我"
-    : "Director";
 }
 function parseMessageInput(value: string) {
   const text = value.trim();
@@ -161,6 +157,7 @@ const MessageBubble = memo(function MessageBubble({
   onQuickReply: (reply: string) => void;
 }) {
   const isUser = message.role.toLowerCase() === "user";
+  const { t } = useI18n();
   const quickReplies =
     showQuickReplies && !isUser
       ? sanitizeChoices(message.quickReplies, 6, 24)
@@ -176,12 +173,12 @@ const MessageBubble = memo(function MessageBubble({
           isUser ? "bg-[#8a8792]" : "bg-[#8f4d4f]",
         ].join(" ")}
       >
-        {isUser ? "我" : "编"}
+        {isUser ? t("agent.avatarUser") : t("agent.avatarAgent")}
       </span>
       <div className={["max-w-[88%]", isUser ? "text-right" : ""].join(" ")}>
         <div className="mb-1 flex items-center gap-2 text-[11px] text-text-tertiary">
           <span className="font-semibold text-text-secondary">
-            {displayName(message.role)}
+            {isUser ? t("agent.you") : t("agent.director")}
           </span>
           {!hideTimestamp && message.timestamp ? <span>{message.timestamp}</span> : null}
         </div>
@@ -224,7 +221,9 @@ const MessageBubble = memo(function MessageBubble({
               className="mt-3 border-t border-white/[0.08] pt-3"
             >
               <p className="text-xs leading-5 text-text-tertiary">
-                接下来需要你补充：{questions.join("；")}
+                {t("agent.followUpQuestions", {
+                  questions: questions.join(t("agent.followUpSeparator")),
+                })}
               </p>
             </div>
           ) : null}
@@ -245,6 +244,7 @@ function OpeningChoiceShell({
   children: ReactNode;
   isExiting?: boolean;
 }) {
+  const { t } = useI18n();
   return (
     <article
       data-testid={testId}
@@ -254,11 +254,13 @@ function OpeningChoiceShell({
       ].join(" ")}
     >
       <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#8f4d4f] text-xs font-bold text-white">
-        编
+        {t("agent.avatarAgent")}
       </span>
       <div className="max-w-[88%]">
         <div className="mb-1 flex items-center gap-2 text-[11px] text-text-tertiary">
-          <span className="font-semibold text-text-secondary">Director</span>
+          <span className="font-semibold text-text-secondary">
+            {t("agent.director")}
+          </span>
           <span>{stage}</span>
         </div>
         <div className="rounded-[14px] rounded-tl-[4px] border border-white/[0.07] bg-white/[0.025] px-3.5 py-3 text-sm leading-6 text-text-secondary shadow-[inset_0_1px_0_rgba(255,255,255,0.035)]">
@@ -308,31 +310,32 @@ function OpeningStartMessage({
   disabled: boolean;
   onSelect: (choice: NovelStartMode) => void;
 }) {
+  const { t } = useI18n();
   return (
-    <OpeningChoiceShell stage="如何开始" testId="start-choice-message">
-      <p>这本书你想怎么开始？</p>
+    <OpeningChoiceShell stage={t("agent.stageHowToStart")} testId="start-choice-message">
+      <p>{t("agent.startChoicePrompt")}</p>
       <div
         data-testid="start-choice-actions"
         className="mt-3 grid grid-cols-1 gap-2"
       >
         <ChoiceButton
           testId="start-choice-from-scratch"
-          title="从零开书"
-          description="从题材、主角和核心冲突开始搭建"
+          title={t("agent.startFromScratch")}
+          description={t("agent.startFromScratchDesc")}
           disabled={disabled}
           onClick={() => onSelect("from_scratch")}
         />
         <ChoiceButton
           testId="start-choice-continue-existing"
-          title="续写已有内容"
-          description="基于已有正文继续规划和写作"
+          title={t("agent.startContinueExisting")}
+          description={t("agent.startContinueExistingDesc")}
           disabled={disabled}
           onClick={() => onSelect("continue_existing")}
         />
         <ChoiceButton
           testId="start-choice-import-material"
-          title="导入设定或章节"
-          description="先整理已有设定、章节或素材"
+          title={t("agent.startImportMaterial")}
+          description={t("agent.startImportMaterialDesc")}
           disabled={disabled}
           onClick={() => onSelect("import_material")}
         />
@@ -349,13 +352,14 @@ function OpeningSetupMessage({
   isExiting: boolean;
   onSelect: (choice: SetupMode) => void;
 }) {
+  const { t } = useI18n();
   return (
     <OpeningChoiceShell
-      stage="开书准备"
+      stage={t("agent.stageSetup")}
       testId="setup-choice-message"
       isExiting={isExiting}
     >
-      <p>开书前我先确认沟通节奏：你想先抓重点，还是把设定拆细聊清楚？</p>
+      <p>{t("agent.setupPrompt")}</p>
       <div
         data-testid="setup-choice-actions"
         className={[
@@ -367,15 +371,15 @@ function OpeningSetupMessage({
       >
         <ChoiceButton
           testId="setup-choice-focused"
-          title="重点沟通"
-          description="先定题材、主角和核心冲突"
+          title={t("agent.setupFocused")}
+          description={t("agent.setupFocusedDesc")}
           disabled={disabled}
           onClick={() => onSelect("focused")}
         />
         <ChoiceButton
           testId="setup-choice-detailed"
-          title="详细沟通"
-          description="逐项拆世界观、人设和剧情线"
+          title={t("agent.setupDetailed")}
+          description={t("agent.setupDetailedDesc")}
           disabled={disabled}
           onClick={() => onSelect("detailed")}
         />
@@ -410,6 +414,7 @@ export const AgentChatPanel = memo(function AgentChatPanel({
   onClearQuote,
   onSendMessage,
 }: AgentChatPanelProps) {
+  const { t } = useI18n();
   const [input, setInput] = useState("");
   const [rosterOpen, setRosterOpen] = useState(false);
   const [exitingSetupChoice, setExitingSetupChoice] =
@@ -430,14 +435,14 @@ export const AgentChatPanel = memo(function AgentChatPanel({
   const openingFlowEnabled = onStartChoiceSelect !== undefined;
   const openingInputHint =
     startChoice === null
-      ? "请先选择开书方式。"
+      ? t("agent.requireStartChoice")
       : startChoice === "from_scratch" && !setupChoiceSelected
-        ? "请先选择沟通方式。"
+        ? t("agent.requireSetupChoice")
         : startChoice === "continue_existing"
-          ? "输入前文摘要或粘贴已有章节"
+          ? t("agent.inputHintContinue")
           : startChoice === "import_material"
-            ? "粘贴设定、片段或章节材料"
-            : "输入指令或与 Agent 讨论";
+            ? t("agent.inputHintImport")
+            : t("agent.inputHintDefault");
   const blockedByOpeningFlow =
     openingFlowEnabled &&
     (startChoice === null ||
@@ -447,9 +452,9 @@ export const AgentChatPanel = memo(function AgentChatPanel({
   const textInputDisabled = agentExecutionPending || decisionPending;
   const setupRequirementText =
     startChoice === null
-      ? "请先选择开书方式"
+      ? t("agent.requireStartChoice")
       : !setupChoiceSelected
-        ? "请先选择沟通方式"
+        ? t("agent.requireSetupChoice")
         : "";
   const latestMessage = messages[messages.length - 1];
   const showMessageChoices =
@@ -496,22 +501,24 @@ export const AgentChatPanel = memo(function AgentChatPanel({
         <div className="min-w-0">
           <h2 className="flex items-center gap-2 text-sm font-semibold text-text-primary">
             <span className="h-1.5 w-1.5 rounded-full bg-text-accent shadow-[0_0_16px_rgba(220,232,237,0.24)]" />
-            Director 对话
+            {t("agent.panelTitle")}
           </h2>
           <p className="mt-1 text-xs text-text-tertiary">
-            Director 统一沟通，内部 Agent 负责执行
+            {t("agent.panelSubtitle")}
           </p>
           {decisionMode ? (
             <p
               data-testid="decision-mode-status"
               className="mt-2 inline-flex rounded-full border border-white/[0.08] bg-white/[0.018] px-2.5 py-1 text-[11px] text-text-tertiary"
             >
-              决策方式：
-              {decisionMode === "auto_progress"
-                ? "后续全由你决策"
-                : decisionMode === "ask_each_time"
-                  ? "逐项确认"
-                  : "关键节点再问我"}
+              {t("agent.decisionModeLabel", {
+                mode:
+                  decisionMode === "auto_progress"
+                    ? t("agent.decisionAutoProgress")
+                    : decisionMode === "ask_each_time"
+                      ? t("agent.decisionAskEachTime")
+                      : t("agent.decisionKeyPoints"),
+              })}
             </p>
           ) : null}
           {jobStatus && ["queued", "running", "blocked"].includes(jobStatus) ? (
@@ -521,10 +528,10 @@ export const AgentChatPanel = memo(function AgentChatPanel({
             >
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-text-accent" />
               {jobStatus === "queued"
-                ? "任务已排队"
+                ? t("agent.jobQueued")
                 : jobStatus === "blocked"
-                  ? "等待确认"
-                  : "正在执行"}
+                  ? t("agent.jobBlocked")
+                  : t("agent.jobRunning")}
               {activeAgent ? ` · ${activeAgent}` : ""}
               {activeOperation ? ` · ${activeOperation}` : ""}
             </p>
@@ -534,7 +541,7 @@ export const AgentChatPanel = memo(function AgentChatPanel({
               className="mt-2 flex items-center gap-2 text-[11px] text-text-secondary"
             >
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-text-accent" />
-              正在执行 · 等待下一阶段
+              {t("agent.executionWaiting")}
             </p>
           ) : null}
         </div>
@@ -544,13 +551,13 @@ export const AgentChatPanel = memo(function AgentChatPanel({
             onClick={() => setRosterOpen(true)}
             className="rounded-full border border-white/[0.08] bg-white/[0.018] px-3 py-1.5 text-xs font-semibold text-text-tertiary transition hover:border-white/[0.16] hover:bg-white/[0.035] hover:text-text-primary"
           >
-            内部协作
+            {t("agent.internalCollaboration")}
           </button>
           {rosterOpen ? (
             <>
               <button
                 type="button"
-                aria-label="关闭 Agent 状态面板"
+                aria-label={t("agent.closeRoster")}
                 className="fixed inset-0 z-30 cursor-default"
                 onPointerDown={() => setRosterOpen(false)}
               />
@@ -567,8 +574,8 @@ export const AgentChatPanel = memo(function AgentChatPanel({
         data-lenis-prevent
       >
         {isLoadingMessages ? (
-          <div role="status" className="space-y-3" aria-label="消息">
-            <span className="sr-only">消息加载中</span>
+          <div role="status" className="space-y-3" aria-label={t("agent.messagesAria")}>
+            <span className="sr-only">{t("agent.loadingMessages")}</span>
             {[0, 1, 2].map((index) => (
               <div key={index} className="flex gap-3">
                 <div
@@ -614,21 +621,21 @@ export const AgentChatPanel = memo(function AgentChatPanel({
         {isThinking ? (
           <div data-testid="agent-typing-indicator" className="flex gap-3">
             <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#8f4d4f] text-xs font-bold text-white">
-              编
+              {t("agent.avatarAgent")}
             </span>
             <div className="max-w-[88%]">
               <div className="mb-1 flex items-center gap-2 text-[11px] text-text-tertiary">
                 <span className="font-semibold text-text-secondary">
-                  Director
+                  {t("agent.director")}
                 </span>
-                <span>正在输入</span>
+                <span>{t("agent.typing")}</span>
               </div>
               <div className="rounded-[14px] rounded-tl-[4px] border border-white/[0.07] bg-white/[0.025] px-3.5 py-3 text-sm leading-6 text-text-secondary">
                 <span className="inline-flex items-center gap-1.5">
                   <span>
                     {jobStatus === "running"
-                      ? "Director 正在执行当前任务"
-                      : "思考中"}
+                      ? t("agent.directorExecuting")
+                      : t("agent.thinking")}
                   </span>
                   <span className="inline-flex gap-1">
                     <span
@@ -677,7 +684,7 @@ export const AgentChatPanel = memo(function AgentChatPanel({
                   }
                 >
                   {decisionPending && pendingDecisionActionId === action.id
-                    ? "正在提交..."
+                    ? t("agent.submittingAction")
                     : action.label}
                 </button>
               ))}
@@ -724,11 +731,11 @@ export const AgentChatPanel = memo(function AgentChatPanel({
           <div className="mb-3 grid grid-cols-[3px_minmax(0,1fr)_24px] gap-3 rounded-[13px] border border-white/[0.08] bg-white/[0.022] p-3 text-xs leading-5 text-text-tertiary">
             <span className="rounded-full bg-text-accent/70" />
             <p className="min-w-0 truncate">
-              引用返修：{quoteText(pendingQuote)}
+              {t("agent.quotedRevision", { quote: quoteText(pendingQuote) })}
             </p>
             <button
               type="button"
-              aria-label="清除引用返修"
+              aria-label={t("agent.clearQuotedRevision")}
               onClick={onClearQuote}
               className="grid h-6 w-6 place-items-center rounded-full border border-white/[0.08] text-text-tertiary transition hover:border-white/[0.16] hover:text-text-primary"
             >
@@ -747,7 +754,11 @@ export const AgentChatPanel = memo(function AgentChatPanel({
                 submitMessage();
               }
             }}
-            placeholder={pendingQuote ? "输入引用返修指令" : openingInputHint}
+            placeholder={
+              pendingQuote
+                ? t("agent.quotedRevisionPlaceholder")
+                : openingInputHint
+            }
             disabled={textInputDisabled}
             className="min-w-0 flex-1 rounded-full border border-white/[0.08] bg-black/20 px-4 py-2.5 text-sm text-text-secondary outline-none transition focus:border-white/[0.18]"
           />
@@ -758,12 +769,12 @@ export const AgentChatPanel = memo(function AgentChatPanel({
             className="btn-primary h-10 rounded-full px-4 text-xs disabled:cursor-not-allowed disabled:opacity-60"
             disabled={inputDisabled}
           >
-            发送
+            {t("agent.send")}
           </button>
         </div>
         {blockedByOpeningFlow ? (
           <p className="mt-2 text-[11px] leading-4 text-text-tertiary">
-            {setupRequirementText}。
+            {setupRequirementText}
           </p>
         ) : null}
       </div>

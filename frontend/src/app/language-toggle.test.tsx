@@ -65,7 +65,8 @@ describe("language toggle", () => {
 
     render(<App />);
 
-    expect(screen.getByRole("heading", { name: "NovelForge 工作台" })).toBeTruthy();
+    // PERF-11：页面经 React.lazy 挂载，首帧是 Suspense 占位，需等待 chunk 解析。
+    await screen.findByRole("heading", { name: "NovelForge 工作台" });
     expect((await screen.findAllByRole("button", { name: "新建小说" })).length).toBeGreaterThan(0);
     expectNoRepresentativeOldEnglishCopy();
 
@@ -78,7 +79,7 @@ describe("language toggle", () => {
     expectNoRepresentativeOldEnglishCopy();
 
     fireEvent.click(screen.getAllByRole("link", { name: "小说" })[0]);
-    expect(screen.getByRole("heading", { name: "编辑器" })).toBeTruthy();
+    await screen.findByRole("heading", { name: "编辑器" });
     expect(screen.getByText("请先创建或选择一部小说，再打开工作台。")).toBeTruthy();
     expect(screen.queryByText("第七章：债炉")).toBeNull();
     expectNoRepresentativeOldEnglishCopy();

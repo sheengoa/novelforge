@@ -461,6 +461,8 @@ pub fn project_demo_read_model(events: &[EventEnvelope]) -> Result<CurrentReadMo
             | DomainEventType::CandidateArtifactSaved
             | DomainEventType::WorkflowEventRecorded
             | DomainEventType::LlmCallRecorded
+            // ChapterDeleted 只表达章节行删除，demo 读模型按章节全量快照重建，无需回放。
+            | DomainEventType::ChapterDeleted
             | DomainEventType::OperationRecorded => {}
         }
     }

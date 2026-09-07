@@ -332,7 +332,8 @@ fn app_with_pool_token_and_static(
             "/api/novels/{novel_id}/chapters/{chapter_id}",
             get(routes::get_chapter)
                 .put(routes::update_chapter)
-                .patch(routes::update_chapter),
+                .patch(routes::update_chapter)
+                .delete(routes::delete_chapter),
         )
         .route(
             "/api/novels/{novel_id}/chapters/{chapter_id}/publish",
@@ -2924,6 +2925,203 @@ mod tests {
             .map(|snapshot| snapshot["snapshot_type"].as_str().unwrap())
             .collect::<Vec<_>>();
         assert_eq!(snapshot_types, vec!["pre_revise", "post_revise"]);
+    }
+
+    #[tokio::test]
+    async fn delete_chapter_route_removes_chapter_children_and_returns_404_when_missing() {
+        let pool = novelforge_store::db::connect_memory().await.unwrap();
+        let app = super::app_with_pool(pool.clone());
+
+        let create_novel_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/novels")
+                    .header("content-type", "application/json")
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::from(
+                        r#"{"title":"Ash Crown","target_reader":"Progression readers","long_term_promise":"A fallen heir rebuilds a flame empire."}"#,
+                    ))
+                    .expect("request should build"),
+            )
+            .await
+            .expect("create novel request should succeed");
+        assert_eq!(create_novel_response.status(), StatusCode::CREATED);
+        let body = to_bytes(create_novel_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let created: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let novel_id = created["novel_id"].as_str().expect("novel_id should exist");
+
+        // 建两章，第一章写入正文并发布以产生快照子表数据。
+        let mut chapter_ids = Vec::new();
+        for (title, draft) in [
+            ("第一章 余烬", "林越在雨夜醒来。"),
+            ("第二章 复燃", "掌心的余烬再次亮起。"),
+        ] {
+            let create_chapter_response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!("/api/novels/{novel_id}/chapters"))
+                        .header("content-type", "application/json")
+                        .header("x-novelforge-session", "local-dev-token")
+                        .body(Body::from(format!(
+                            r#"{{"title":"{title}","draft":"{draft}","content":"{draft}"}}"#
+                        )))
+                        .expect("request should build"),
+                )
+                .await
+                .expect("create chapter request should succeed");
+            assert_eq!(create_chapter_response.status(), StatusCode::CREATED);
+            let body = to_bytes(create_chapter_response.into_body(), usize::MAX)
+                .await
+                .expect("body should read");
+            let chapter: Value = serde_json::from_slice(&body).expect("body should be JSON");
+            chapter_ids.push(
+                chapter["chapter_id"]
+                    .as_str()
+                    .expect("chapter_id should exist")
+                    .to_owned(),
+            );
+        }
+
+        let publish_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/novels/{novel_id}/chapters/{}/publish",
+                        chapter_ids[0]
+                    ))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("publish chapter request should succeed");
+        assert_eq!(publish_response.status(), StatusCode::OK);
+
+        let delete_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!(
+                        "/api/novels/{novel_id}/chapters/{}",
+                        chapter_ids[0]
+                    ))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("delete chapter request should succeed");
+        assert_eq!(delete_response.status(), StatusCode::OK);
+        let body = to_bytes(delete_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let deleted: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        assert_eq!(deleted["deleted"], true);
+        assert_eq!(deleted["chapter_id"], chapter_ids[0]);
+
+        // 删除后：列表只剩第二章，被删章节的快照为空。
+        let list_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/novels/{novel_id}/chapters"))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("list chapters request should succeed");
+        assert_eq!(list_response.status(), StatusCode::OK);
+        let body = to_bytes(list_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let list: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        let remaining = list["chapters"].as_array().unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0]["chapter_id"], chapter_ids[1]);
+
+        let snapshots_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/novels/{novel_id}/chapters/{}/snapshots",
+                        chapter_ids[0]
+                    ))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("snapshots request should succeed");
+        // 章节行已删除，快照端点按"章节不存在"返回 404。
+        assert_eq!(snapshots_response.status(), StatusCode::NOT_FOUND);
+
+        // 子表残留直接查表校验：被删章节的快照、偏差、锚点行数均为 0。
+        let chapter_id_param = chapter_ids[0].clone();
+        for (sql, label) in [
+            (
+                "SELECT COUNT(*) FROM chapter_snapshots WHERE chapter_id = ?",
+                "快照",
+            ),
+            (
+                "SELECT COUNT(*) FROM chapter_anchor WHERE chapter_id = ?",
+                "锚点",
+            ),
+            (
+                "SELECT COUNT(*) FROM deviation_log WHERE chapter_id = ?",
+                "偏差",
+            ),
+        ] {
+            let remaining: i64 = sqlx::query_scalar(sql)
+                .bind(&chapter_id_param)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(remaining, 0, "{label} 记录应随章节一并删除");
+        }
+
+        // ChapterDeleted 事件已写入事件流。
+        let novel_uuid = novel_id.parse::<uuid::Uuid>().unwrap();
+        let events = novelforge_store::EventStore::new(pool.clone())
+            .load_all(novelforge_core::ids::NovelId(novel_uuid))
+            .await
+            .unwrap();
+        assert!(events.iter().any(|event| {
+            event.event_type == novelforge_core::events::DomainEventType::ChapterDeleted
+                && event.payload_json["chapter_id"] == chapter_ids[0]
+        }));
+
+        // 重复删除同一章节：404。
+        let missing_response = app
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!(
+                        "/api/novels/{novel_id}/chapters/{}",
+                        chapter_ids[0]
+                    ))
+                    .header("x-novelforge-session", "local-dev-token")
+                    .body(Body::empty())
+                    .expect("request should build"),
+            )
+            .await
+            .expect("delete missing chapter request should succeed");
+        assert_eq!(missing_response.status(), StatusCode::NOT_FOUND);
+        let body = to_bytes(missing_response.into_body(), usize::MAX)
+            .await
+            .expect("body should read");
+        let missing: Value = serde_json::from_slice(&body).expect("body should be JSON");
+        assert_eq!(missing["error"], "chapter_not_found");
     }
 
     #[tokio::test]

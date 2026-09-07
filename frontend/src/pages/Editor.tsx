@@ -36,6 +36,9 @@ import {
   listLegacyPlotlines,
   listLegacyChapters,
   listChapters,
+  createNovelChapter,
+  deleteNovelChapter,
+  publishNovelChapter,
   cancelLegacyNovelJob,
   getLegacyNovelJob,
   resetLegacyNovelProject,
@@ -1048,6 +1051,10 @@ export function Editor() {
     null,
   );
   const [actionMessage, setActionMessage] = useState<string | null>(null);
+  // BIZ-07：章节管理操作进行中标记（新建/发布快照/删除互斥，防重复提交）。
+  const [chapterActionPending, setChapterActionPending] = useState<
+    "create" | "publish" | "delete" | null
+  >(null);
   const [pendingIntervention, setPendingIntervention] =
     useState<ProduceNextChapterResponse["pending_intervention"]>(null);
   const [pendingInterventionCount, setPendingInterventionCount] = useState(0);
@@ -1236,12 +1243,18 @@ export function Editor() {
   const handleSetupChoiceSelectRef = useRef(handleSetupChoiceSelect);
   const handleDecisionActionRef = useRef(handleDecisionAction);
   const handleRevisionHunkRef = useRef(handleRevisionHunk);
+  const handleCreateChapterRef = useRef(handleCreateChapter);
+  const handlePublishChapterSnapshotRef = useRef(handlePublishChapterSnapshot);
+  const handleDeleteChapterRef = useRef(handleDeleteChapter);
   useEffect(() => {
     handleSendAgentMessageRef.current = handleSendAgentMessage;
     handleStartChoiceSelectRef.current = handleStartChoiceSelect;
     handleSetupChoiceSelectRef.current = handleSetupChoiceSelect;
     handleDecisionActionRef.current = handleDecisionAction;
     handleRevisionHunkRef.current = handleRevisionHunk;
+    handleCreateChapterRef.current = handleCreateChapter;
+    handlePublishChapterSnapshotRef.current = handlePublishChapterSnapshot;
+    handleDeleteChapterRef.current = handleDeleteChapter;
   });
   const sendMessageToAgent = useCallback((payload: SendAgentMessagePayload) => {
     handleSendAgentMessageRef.current(payload);
@@ -1266,6 +1279,17 @@ export function Editor() {
   );
   const revertRevisionHunk = useCallback((hunkId: string) => {
     void handleRevisionHunkRef.current(hunkId, "revert");
+  }, []);
+  // BIZ-07：章节管理回调同样经 ref 转发，保持传给 memo 化 SeriesWorkbench 的
+  // props 引用稳定，避免内联箭头函数打破子树 memo（PERF-09）。
+  const createChapter = useCallback(() => {
+    void handleCreateChapterRef.current();
+  }, []);
+  const publishChapterSnapshot = useCallback((chapterId: string) => {
+    void handlePublishChapterSnapshotRef.current(chapterId);
+  }, []);
+  const deleteChapter = useCallback((chapterId: string) => {
+    void handleDeleteChapterRef.current(chapterId);
   }, []);
   const selectWorkbenchChapter = useCallback(
     (chapterId: string) => {
@@ -2008,18 +2032,34 @@ export function Editor() {
       return undefined;
     }
 
+    // BIZ-10：自动保存竞态防护。请求以发起时的场景 id（闭包捕获）发出；
+    // 响应回来时若用户已切换到其他场景，则整包丢弃——不写 base_revision、
+    // 不更新 draftRevision/markSaved/draftConflict，避免旧场景的保存结果
+    // 污染新场景的编辑状态。同场景内的在途请求行为保持不变。
+    const sceneIdAtSaveStart = currentSceneId;
+
+    function sceneChangedMidSave(): boolean {
+      return useEditorStore.getState().currentSceneId !== sceneIdAtSaveStart;
+    }
+
     const timeout = window.setTimeout(() => {
       void (async () => {
         try {
-          const saved = await saveSceneDraft(currentNovelId, currentSceneId, {
+          const saved = await saveSceneDraft(currentNovelId, sceneIdAtSaveStart, {
             base_revision: draftRevision,
             draft_text: draft,
           });
 
+          if (sceneChangedMidSave()) {
+            return;
+          }
           setDraftConflict(null);
           setDraftRevision(saved.revision);
           markSaved();
         } catch (error) {
+          if (sceneChangedMidSave()) {
+            return;
+          }
           setDraftConflict(
             error instanceof Error && error.message.includes("409")
               ? { key: "editor.draftChangedElsewhere" }
@@ -2066,6 +2106,130 @@ export function Editor() {
       setSubmitError(error instanceof Error ? error.message : "导出失败。");
     } finally {
       setIsExportingChapters(false);
+    }
+  }
+
+  // BIZ-07：新建章节。成功后并入工作台章节列表并切换到新章。
+  async function handleCreateChapter() {
+    if (!currentNovelId || chapterActionPending) {
+      return;
+    }
+    setChapterActionPending("create");
+    try {
+      const nextNumber = workbenchChapters.length + 1;
+      const chapter = await createNovelChapter(currentNovelId, {
+        title: t("editor.newChapterDefaultTitle", { number: nextNumber }),
+      });
+      const created: WorkbenchChapter = {
+        id: chapter.chapter_id,
+        index: chapter.chapter_number,
+        title: chapter.title,
+        status: chapter.status,
+        content: chapter.content ?? "",
+      };
+      setWorkbenchChapters((chapters) => [...chapters, created]);
+      setWorkbenchChapterCount((count) => count + 1);
+      setCurrentChapterId(created.id);
+      setChapterPreviewText("");
+      setActionMessage(
+        t("editor.chapterCreated", { number: chapter.chapter_number }),
+      );
+    } catch (error) {
+      setSubmitError(
+        error instanceof Error
+          ? error.message
+          : t("editor.chapterCreateFailed"),
+      );
+    } finally {
+      setChapterActionPending(null);
+    }
+  }
+
+  // BIZ-07：发布当前章节快照（pre/post 双快照由后端在发布事务中生成）。
+  async function handlePublishChapterSnapshot(chapterId: string) {
+    if (!currentNovelId || chapterActionPending) {
+      return;
+    }
+    const chapter = workbenchChapters.find(
+      (item) => item.id === chapterId,
+    );
+    setChapterActionPending("publish");
+    try {
+      const published = await publishNovelChapter(currentNovelId, chapterId);
+      setWorkbenchChapters((chapters) =>
+        chapters.map((item) =>
+          item.id === chapterId
+            ? {
+                ...item,
+                status: published.status,
+                content: published.content ?? item.content ?? "",
+              }
+            : item,
+        ),
+      );
+      if (chapterId === currentChapterId) {
+        setChapterPreviewText(published.content ?? chapterPreviewText);
+      }
+      setActionMessage(
+        t("editor.chapterSnapshotPublished", {
+          number: published.chapter_number,
+        }),
+      );
+    } catch (error) {
+      setSubmitError(
+        error instanceof Error
+          ? error.message
+          : t("editor.chapterSnapshotPublishFailed"),
+      );
+    } finally {
+      setChapterActionPending(null);
+    }
+  }
+
+  // BIZ-07：删除章节（硬删除，后端同事务清理快照/偏差等子表）。
+  // 当前章节被删时切到剩余首章，避免正文面板悬空。
+  async function handleDeleteChapter(chapterId: string) {
+    if (!currentNovelId || chapterActionPending) {
+      return;
+    }
+    const chapter = workbenchChapters.find((item) => item.id === chapterId);
+    if (!chapter) {
+      return;
+    }
+    const confirmed = window.confirm(
+      t("editor.deleteChapterConfirm", {
+        number: chapter.index ?? 0,
+        title: chapter.title,
+      }),
+    );
+    if (!confirmed) {
+      return;
+    }
+
+    setChapterActionPending("delete");
+    try {
+      await deleteNovelChapter(currentNovelId, chapterId);
+      const remaining = workbenchChapters.filter(
+        (item) => item.id !== chapterId,
+      );
+      setWorkbenchChapters(remaining);
+      setWorkbenchChapterCount(remaining.length);
+      if (chapterId === currentChapterId) {
+        const fallback = remaining[0] ?? null;
+        setCurrentChapterId(fallback?.id ?? null);
+        setChapterPreviewText(fallback?.content ?? null);
+      }
+      setActionMessage(
+        t("editor.chapterDeleted", { number: chapter.index ?? 0 }),
+      );
+    } catch (error) {
+      setSubmitError(
+        error instanceof Error
+          ? error.message
+          : t("editor.chapterDeleteFailed"),
+      );
+    } finally {
+      setChapterActionPending(null);
     }
   }
 
@@ -3368,6 +3532,10 @@ export function Editor() {
               wordCountTarget={chapterWordCountTarget}
               chapters={workbenchChapters}
               onSelectChapter={selectWorkbenchChapter}
+              onCreateChapter={createChapter}
+              onPublishChapterSnapshot={publishChapterSnapshot}
+              onDeleteChapter={deleteChapter}
+              chapterActionPending={chapterActionPending}
               onUpdateWordCountTarget={updateWorkbenchWordCountTarget}
               outlineNodes={workbenchOutlineNodes}
               hooks={workbenchHooks}

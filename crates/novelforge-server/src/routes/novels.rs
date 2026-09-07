@@ -552,6 +552,36 @@ fn relationship_relation_for_target(
     })
 }
 
+pub async fn delete_chapter(
+    State(state): State<AppState>,
+    Path((novel_id, chapter_id)): Path<(String, String)>,
+) -> Response {
+    let Some((novel_id, chapter_id)) = parse_novel_chapter_ids(&novel_id, &chapter_id) else {
+        return bad_request("invalid_chapter_id");
+    };
+
+    // 删除行、子表清理与 ChapterDeleted 事件共享同一事务（BIZ-07）；
+    // store 返回 false 表示章节不存在，映射为 404。
+    match novelforge_store::chapters::delete_chapter_with_event(&state.pool, novel_id, chapter_id)
+        .await
+    {
+        Ok(true) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "deleted": true,
+                "chapter_id": chapter_id,
+                "novel_id": novel_id,
+            })),
+        )
+            .into_response(),
+        Ok(false) => not_found("chapter_not_found"),
+        Err(error) => {
+            tracing::error!(error = %error, "failed to delete chapter");
+            internal_error("chapter_unavailable")
+        }
+    }
+}
+
 pub async fn list_chapter_snapshots(
     State(state): State<AppState>,
     Path((novel_id, chapter_id)): Path<(String, String)>,

@@ -97,7 +97,7 @@ describe("Dashboard", () => {
     expect(screen.getByText("已起草")).toBeTruthy();
     expect(screen.getByText("已审计")).toBeTruthy();
     expect(screen.getByText("已规划")).toBeTruthy();
-    expect(screen.getByText("42 分钟")).toBeTruthy();
+    expect(screen.getByText("--")).toBeTruthy();
     expect(screen.getByText("3 个场景")).toBeTruthy();
   });
 
