@@ -5,6 +5,11 @@ primary_target: "frontend/src/pages/Editor.tsx"
 related_targets: ["frontend/src/app/AppShell.tsx","frontend/src/components/SeriesWorkbench.tsx"]
 ---
 
+## 来源说明（2026-09-07 补充）
+
+- 本文件引用的 Sheengo commit `a7ff4645f4689d67c5242979f48b751abc3e1713` 与 `artifacts/browser-smoke-final-9/` 均为前代项目遗留产物，未随当前仓库分发，仅作历史设计背景参考。
+- 当前实现以本仓库代码为准：结构、视觉与交互的权威来源是 `frontend/src/` 现有代码与 `docs/` 现有文档；两者与上述遗留引用冲突时，一律以仓库代码为准。
+
 ## Scope And Mode
 
 - 范围：NovelForge 全局应用壳、Editor、世界观和剧情线的小说生产工作台表面。
