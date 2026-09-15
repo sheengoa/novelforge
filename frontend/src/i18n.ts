@@ -38,6 +38,16 @@ const translations = {
     "projects.empty": "No novels yet",
     "projects.emptyDetail": "Create the first novel to open the Director, planning, writing, and review workflow.",
     "projects.unknownGenre": "Unclassified",
+    "genre.xuanhuan": "Xuanhuan",
+    "genre.xianxia": "Xianxia",
+    "genre.wuxia": "Wuxia",
+    "genre.urban": "Urban",
+    "genre.scifi": "Sci-fi",
+    "genre.fantasy": "Fantasy",
+    "genre.history": "Historical",
+    "genre.mystery": "Mystery",
+    "genre.romance": "Romance",
+    "genre.game": "Game",
     "projects.current": "Current project",
     "projects.available": "Ready to open",
     "projects.open": "Open workbench",
@@ -86,6 +96,9 @@ const translations = {
     "status.blocked": "Blocked",
     "status.locked": "Locked",
     "status.drafted": "Drafted",
+    "status.draft": "Draft",
+    "status.reviewing": "Reviewing",
+    "status.verified": "Verified",
     "status.planned": "Planned",
     "status.drafting": "Drafting",
     "status.audited": "Audited",
@@ -425,6 +438,9 @@ const translations = {
     "task.accepted": "Accepted",
     "task.blocked": "Blocked",
     "task.risk": "Risk",
+    "task.acceptedLive": "Accepted (live)",
+    "task.blockedLive": "Blocked (live)",
+    "task.riskLive": "Risk (live)",
     "task.noActiveJob": "No active job",
     "task.waiting": "Waiting",
     "task.statusAria": "Task status",
@@ -537,6 +553,7 @@ const translations = {
     "manuscript.annotationDialogAria": "Annotation details",
     "manuscript.quoteAnnotation": "Quote annotation {id}",
     "manuscript.quoteAndRevise": "Quote and revise",
+    "dossier.snapshot": "Dossier snapshot",
   },
   zh: {
     "app.name": "NovelForge",
@@ -575,6 +592,16 @@ const translations = {
     "projects.empty": "还没有小说",
     "projects.emptyDetail": "创建第一部小说后，即可进入 Director、规划、写作和审稿工作流。",
     "projects.unknownGenre": "未分类",
+    "genre.xuanhuan": "玄幻",
+    "genre.xianxia": "仙侠",
+    "genre.wuxia": "武侠",
+    "genre.urban": "都市",
+    "genre.scifi": "科幻",
+    "genre.fantasy": "奇幻",
+    "genre.history": "历史",
+    "genre.mystery": "悬疑",
+    "genre.romance": "言情",
+    "genre.game": "游戏",
     "projects.current": "当前项目",
     "projects.available": "可打开",
     "projects.open": "打开工作台",
@@ -623,6 +650,9 @@ const translations = {
     "status.blocked": "已阻断",
     "status.locked": "已锁定",
     "status.drafted": "已起草",
+    "status.draft": "草稿",
+    "status.reviewing": "审校中",
+    "status.verified": "已校验",
     "status.planned": "已规划",
     "status.drafting": "起草中",
     "status.audited": "已审计",
@@ -952,6 +982,9 @@ const translations = {
     "task.accepted": "已接受",
     "task.blocked": "已阻断",
     "task.risk": "风险",
+    "task.acceptedLive": "实时已接受",
+    "task.blockedLive": "实时已阻断",
+    "task.riskLive": "实时风险",
     "task.noActiveJob": "无活跃任务",
     "task.waiting": "等待中",
     "task.statusAria": "任务状态",
@@ -1061,6 +1094,7 @@ const translations = {
     "manuscript.annotationDialogAria": "审查标记详情",
     "manuscript.quoteAnnotation": "引用 {id} 标记",
     "manuscript.quoteAndRevise": "引用并修改",
+    "dossier.snapshot": "档案快照",
   },
 } as const;
 
@@ -1075,6 +1109,9 @@ const statusTranslationKeys: Record<string, TranslationKey> = {
   blocked: "status.blocked",
   locked: "status.locked",
   drafted: "status.drafted",
+  draft: "status.draft",
+  reviewing: "status.reviewing",
+  verified: "status.verified",
   planned: "status.planned",
   drafting: "status.drafting",
   audited: "status.audited",
@@ -1113,6 +1150,7 @@ const statusTranslationKeys: Record<string, TranslationKey> = {
   required: "status.required",
   optional: "status.optional",
   pause_for_human: "status.pauseForHuman",
+  needs_human_review: "status.humanReview",
   write_chapter_accepted: "status.writeChapterAccepted",
   mock_chapter_started: "status.mockChapterStarted",
   job_completed: "status.jobCompleted",
@@ -1138,6 +1176,21 @@ const saveStateTranslationKeys: Record<string, TranslationKey> = {
 const categoryTranslationKeys: Record<string, TranslationKey> = {
   secret_leak: "category.secretLeak",
   hidden_knowledge: "category.hiddenKnowledge",
+};
+
+// 小说题材（Novel.genre / GenreId）为自由字符串，后端当前使用 xuanhuan/xianxia 等
+// 小写 key；此处收录常见取值，未知 key 回退显示原始值。
+const genreTranslationKeys: Record<string, TranslationKey> = {
+  xuanhuan: "genre.xuanhuan",
+  xianxia: "genre.xianxia",
+  wuxia: "genre.wuxia",
+  urban: "genre.urban",
+  scifi: "genre.scifi",
+  fantasy: "genre.fantasy",
+  history: "genre.history",
+  mystery: "genre.mystery",
+  romance: "genre.romance",
+  game: "genre.game",
 };
 
 function normalizedValue(value: string): string {
@@ -1204,6 +1257,26 @@ export function formatCategory(language: Language, value: string | undefined): s
   }
 
   return humanizeValue(value);
+}
+
+/** 题材原始 key 转展示标签；未知值回退显示原 key。 */
+export function formatGenre(language: Language, value: string | undefined): string {
+  if (!value) {
+    return translate(language, "projects.unknownGenre");
+  }
+
+  const normalized = normalizedValue(value);
+  if (!normalized) {
+    return translate(language, "projects.unknownGenre");
+  }
+
+  const key = genreTranslationKeys[normalized];
+
+  if (key) {
+    return translate(language, key);
+  }
+
+  return value.trim();
 }
 
 export function formatErrorDetail(error: unknown): string | null {

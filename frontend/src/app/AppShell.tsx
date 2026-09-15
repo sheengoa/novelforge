@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 import { clsx } from "clsx";
 
-import { createNovel, listChapters, listNovels, type NovelSummary } from "../api/client";
+import { createNovel, listChaptersWithFallback, listNovels, type NovelSummary } from "../api/client";
 import { NovelForgeIcon } from "../components/NovelForgeIcon";
 import { useI18n, type TranslationKey } from "../i18n";
 import { useSessionStore, type WorkbenchPage } from "../stores/sessionStore";
@@ -243,7 +243,8 @@ export function AppShell({ children }: AppShellProps) {
 
     let active = true;
     setIsLoadingChapterCount(true);
-    void listChapters(currentNovelId)
+    // 与 Editor 一致的 legacy 回退：演示种子只写 legacy 章节，v2 列表为空。
+    void listChaptersWithFallback(currentNovelId)
       .then((response) => {
         if (active) setCurrentNovelChapterCount(response.chapters.length);
       })

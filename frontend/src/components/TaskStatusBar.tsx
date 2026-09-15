@@ -28,9 +28,11 @@ export function TaskStatusBar({ accepted, blocked, step }: TaskStatusBarProps) {
   const items = [
     { label: t("task.task"), value: currentTaskId ?? t("task.noActiveJob"), icon: Radio },
     { label: t("task.step"), value: stepValue ? formatStatus(language, stepValue) : t("task.waiting"), icon: Clock3 },
-    { label: t("task.accepted"), value: String(acceptedValue), icon: CheckCircle2 },
-    { label: t("task.blocked"), value: String(blockedValue), icon: ShieldX },
-    { label: t("task.risk"), value: riskValue, icon: AlertTriangle },
+    // 以下三项是实时会话遥测（写作任务/事件流推送，初始为 0），
+    // 与页面内来自审稿快照的统计口径不同，标签标注"实时"以免误读。
+    { label: t("task.acceptedLive"), value: String(acceptedValue), icon: CheckCircle2 },
+    { label: t("task.blockedLive"), value: String(blockedValue), icon: ShieldX },
+    { label: t("task.riskLive"), value: riskValue, icon: AlertTriangle },
   ];
 
   return (

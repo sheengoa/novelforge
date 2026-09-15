@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi, afterEach } from "vitest";
 import {
   getCreationReadinessImpactMessages,
   getCreationReadinessMessages,
   getSessionToken,
+  listChaptersWithFallback,
   mapLegacyChapter,
   resetSessionTokenForTests,
 } from "./client";
@@ -141,5 +142,99 @@ describe("legacy chapter mapping", () => {
     expect(() => mapLegacyChapter({ index: 1 }, "novel-1")).toThrow(
       "Legacy chapter payload is missing id",
     );
+  });
+});
+
+describe("listChaptersWithFallback", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("falls back to the legacy endpoint when the v2 chapter list is empty", async () => {
+    // 演示种子的实际形态：v2 列表返回空数组，legacy 兼容接口才有章节。
+    const urls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        urls.push(String(input));
+        if (String(input).includes("/api/novels/")) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ chapters: [] }),
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              items: [{ id: "legacy-1", index: 1, title: "第一章", draft: "正文" }],
+            }),
+        });
+      }),
+    );
+
+    const response = await listChaptersWithFallback(
+      "00000000-0000-0000-0000-000000000101",
+    );
+
+    expect(response.chapters).toHaveLength(1);
+    expect(response.chapters[0]).toMatchObject({
+      chapter_id: "legacy-1",
+      chapter_number: 1,
+      title: "第一章",
+    });
+    expect(urls[0]).toContain("/api/novels/");
+    expect(urls[1]).toContain("/api/v1/novel/v2/");
+  });
+
+  it("keeps a non-empty v2 chapter list without calling the legacy endpoint", async () => {
+    const fetchMock = vi.fn((input: RequestInfo | URL) =>
+      Promise.resolve({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            chapters: [
+              {
+                chapter_id: "v2-1",
+                novel_id: "novel-1",
+                chapter_number: 1,
+                title: "第一章",
+                draft: "",
+                content: "正文",
+                annotations: [],
+                word_count: 2,
+                status: "published",
+                created_at: "2026-07-01T00:00:00Z",
+                updated_at: "2026-07-01T00:00:00Z",
+              },
+            ],
+          }),
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await listChaptersWithFallback("00000000-0000-0000-0000-000000000202");
+
+    expect(response.chapters).toHaveLength(1);
+    expect(response.chapters[0]).toMatchObject({ chapter_id: "v2-1" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("surfaces the legacy error when both endpoints fail", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve({
+          ok: false,
+          status: 503,
+          statusText: "Service Unavailable",
+          text: () => Promise.resolve("offline"),
+        }),
+      ),
+    );
+
+    await expect(
+      listChaptersWithFallback("00000000-0000-0000-0000-000000000203"),
+    ).rejects.toThrow("chapters");
   });
 });

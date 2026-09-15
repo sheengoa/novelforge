@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { exportNovel, listChapters, type ChapterResponse } from "../api/client";
+import { exportNovel, listChaptersWithFallback, type ChapterResponse } from "../api/client";
 import { useSessionStore } from "../stores/sessionStore";
 import { Publish } from "./Publish";
 
@@ -12,11 +12,12 @@ vi.mock("../api/client", async () => {
   return {
     ...actual,
     exportNovel: vi.fn(),
-    listChapters: vi.fn(),
+    // Publish 页改用带回退的统一章节列表入口（与 Editor 口径一致），mock 随之切换。
+    listChaptersWithFallback: vi.fn(),
   };
 });
 
-const mockedListChapters = vi.mocked(listChapters);
+const mockedListChapters = vi.mocked(listChaptersWithFallback);
 const mockedExportNovel = vi.mocked(exportNovel);
 
 const NOVEL_ID = "00000000-0000-0000-0000-000000000201";
@@ -79,9 +80,9 @@ describe("Publish", () => {
     expect(screen.getByText(/第 1 章 · 第一章 余烬/)).toBeTruthy();
     expect(screen.getByText(/第 2 章 · 第二章 复燃/)).toBeTruthy();
     // "draft" 状态词未收录到状态词典时按原文展示（Publish 页面既有行为）。
-    // "draft" 状态词未收录到状态词典时按原文展示（Publish 页面既有行为）；
+    // "draft" 状态词已收录到状态词典（本次 i18n 补齐），Publish 页按中文展示；
     // 状态文本与字数拼接在同一 span 中，用正则匹配结尾。
-    expect(screen.getAllByText(/ · draft$/).length).toBe(2);
+    expect(screen.getAllByText(/ · 草稿$/).length).toBe(2);
   });
 
   it("downloads the export and reports success", async () => {

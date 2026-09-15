@@ -2,7 +2,7 @@ import { FolderOpen, Plus, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { listNovels, type NovelSummary } from "../api/client";
-import { formatStatus, useI18n } from "../i18n";
+import { formatGenre, formatStatus, useI18n } from "../i18n";
 import { navigateTo, requestCreateNovel } from "../app/navigation";
 import { useSessionStore } from "../stores/sessionStore";
 
@@ -122,7 +122,8 @@ export function Projects() {
               <div className="flex items-start justify-between gap-4">
                 <div className="min-w-0">
                   <p className="truncate text-lg font-semibold">{novel.title}</p>
-                  <p className="mt-2 text-sm text-muted-foreground">{novel.genre || t("projects.unknownGenre")}</p>
+                  {/* 题材原始 key（如 xuanhuan）转中文标签，未知 key 回退显示原值。 */}
+                  <p className="mt-2 text-sm text-muted-foreground">{novel.genre ? formatGenre(language, novel.genre) : t("projects.unknownGenre")}</p>
                 </div>
                 <span className="shrink-0 rounded-md border border-border bg-surface-raised px-2 py-1 text-xs text-muted-foreground">
                   {novel.status ? formatStatus(language, novel.status) : t("common.unknown")}

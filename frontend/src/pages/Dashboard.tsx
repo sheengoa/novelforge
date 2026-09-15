@@ -374,16 +374,18 @@ export function Dashboard() {
           </div>
           {chapterText ? (
             <>
+              {/* 竖排挤压修复：右侧栏宽度有限，4 列网格会把标签压成逐字换行；
+                  改为可换行的 flex 行，各条目整体换行且文本不再逐字断行。 */}
               {chapterLength ? (
-                <div className="mt-5 grid gap-3 rounded-md border border-border bg-surface-raised p-4 text-sm sm:grid-cols-[minmax(0,1fr)_auto] lg:grid-cols-[minmax(0,1fr)_auto_auto_auto] lg:items-center">
-                  <div className="min-w-0">
-                    <div className="font-semibold">{t("dashboard.chapterLengthDiagnostics")}</div>
-                    <div className="mt-1 text-muted-foreground tabular-nums">
+                <div className="mt-5 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-md border border-border bg-surface-raised p-4 text-sm">
+                  <div className="min-w-0 grow basis-40">
+                    <div className="whitespace-nowrap font-semibold">{t("dashboard.chapterLengthDiagnostics")}</div>
+                    <div className="mt-1 whitespace-nowrap text-muted-foreground tabular-nums">
                       {chapterLength.actual_chars} / {chapterLength.target_chars}
                     </div>
                   </div>
                   <div
-                    className={`inline-flex h-8 items-center rounded-full border px-3 text-xs font-semibold ${
+                    className={`inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-full border px-3 text-xs font-semibold ${
                       chapterLength.needs_continuation
                         ? "border-risk/30 bg-risk/10 text-risk-foreground"
                         : "border-pass/30 bg-pass/10 text-pass"
@@ -393,12 +395,12 @@ export function Dashboard() {
                       ? t("dashboard.needsContinuation")
                       : t("dashboard.lengthOk")}
                   </div>
-                  <div className="text-sm text-muted-foreground">
+                  <div className="whitespace-nowrap text-sm text-muted-foreground">
                     {t("dashboard.usedContinuationRounds", {
                       count: chapterLength.continuation_rounds_used ?? 0,
                     })}
                   </div>
-                  <div className="text-sm text-muted-foreground">
+                  <div className="whitespace-nowrap text-sm text-muted-foreground">
                     {t("dashboard.remainingContinuationRounds", {
                       count: chapterLength.remaining_rounds,
                     })}

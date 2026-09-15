@@ -3482,7 +3482,7 @@ export function Editor() {
         data-testid="novel-v2-workbench"
         data-parity="revision.review_ui"
         data-layout="novel-agent-chat-split"
-        className="flex h-[calc(100dvh-120px)] w-full max-w-none flex-col overflow-hidden xl:h-[calc(100dvh-136px)]"
+        className="flex h-[calc(100dvh-120px)] w-full max-w-none flex-col overflow-hidden xl:h-[calc(100dvh-136px)] max-lg:h-auto max-lg:overflow-visible"
       >
         {!currentNovelId ? (
           <section

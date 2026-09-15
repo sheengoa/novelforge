@@ -27,7 +27,7 @@ import {
 } from "./StreamingManuscriptPanel";
 import { RevisionDiffPanel, type RevisionDiffHunk } from "./RevisionDiffPanel";
 import { PanelErrorBoundary } from "../app/PageErrorBoundary";
-import { useI18n } from "../i18n";
+import { formatStatus, useI18n } from "../i18n";
 
 export type { AgentMessage, SendAgentMessagePayload } from "./AgentChatPanel";
 export type { AgentQuickReply } from "./AgentChatPanel";
@@ -249,7 +249,7 @@ export const SeriesWorkbench = memo(function SeriesWorkbench({
   onAcceptRevisionHunk = noop,
   onRevertRevisionHunk = noop,
 }: SeriesWorkbenchProps) {
-  const { t } = useI18n();
+  const { language, t } = useI18n();
   const [pendingQuote, setPendingQuote] = useState<QuoteRef | null>(null);
   const hasManuscriptText = manuscriptCharCount > 0;
   const initialTab = defaultWorkspaceTab({
@@ -445,12 +445,15 @@ export const SeriesWorkbench = memo(function SeriesWorkbench({
     }));
   }
 
+  // 移动端不再强行切成两个半屏滚动窗（grid-rows-[1fr_1fr]，消息区会被压缩到
+  // 几十像素导致 Director 开场消息不可见）：聊天行给足最小高度让消息列表可见，
+  // 工作区行按内容自然展开；桌面端 lg 起仍走可拖拽分栏，视觉不变。
   return (
     <div
       data-testid="novel-split-layout"
       data-left-panel="Agent chat"
       data-right-panel="workspace"
-      className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)_minmax(0,1fr)] gap-3 lg:grid-rows-none lg:gap-0 lg:[grid-template-columns:var(--novel-split-columns)]"
+      className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(26rem,auto)_minmax(24rem,auto)] gap-3 lg:grid-rows-none lg:gap-0 lg:[grid-template-columns:var(--novel-split-columns)]"
       style={
         {
           "--novel-split-columns": `${splitPercent}% 8px minmax(0, 1fr)`,
@@ -607,8 +610,10 @@ export const SeriesWorkbench = memo(function SeriesWorkbench({
                 </div>
               ) : null}
               <span className="hidden rounded-full border border-white/[0.08] px-2.5 py-1 sm:inline-flex">
-                {chapters.find((chapter) => chapter.id === chapterId)?.status ??
-                  "draft"}
+                {formatStatus(
+                  language,
+                  chapters.find((chapter) => chapter.id === chapterId)?.status ?? "draft",
+                )}
               </span>
             </div>
           </header>
@@ -790,6 +795,7 @@ function DossierWorkspace({
   characters: WorkbenchCharacter[];
   relatedWorldRules: RelatedWorldRule[];
 }) {
+  const { t } = useI18n();
   const fields = [
     ["题材", readText(dossier.genre)],
     ["主角", readText(dossier.protagonist)],
@@ -832,7 +838,7 @@ function DossierWorkspace({
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0">
                 <p className="text-[11px] font-semibold uppercase text-text-tertiary">
-                  Dossier Snapshot
+                  {t("dossier.snapshot")}
                 </p>
                 <h3 className="mt-1 text-base font-semibold text-text-primary">
                   档案

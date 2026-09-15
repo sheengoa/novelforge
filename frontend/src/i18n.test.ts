@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatCategory, formatStatus, translate } from "./i18n";
+import { formatCategory, formatGenre, formatStatus, translate } from "./i18n";
 
 describe("formatStatus", () => {
   it("translates PlotLineKind values to Chinese", () => {
@@ -17,6 +17,33 @@ describe("formatStatus", () => {
     expect(formatStatus("zh", "auto_continue")).toBe("自动继续");
     expect(formatStatus("zh", "auto_review")).toBe("自动审核");
     expect(formatStatus("zh", "escalate_audit")).toBe("升级审计");
+  });
+
+  it("translates chapter status values to Chinese", () => {
+    // 演示种子与 legacy 管线的章节状态取值（crates 内 grep 确认）。
+    expect(formatStatus("zh", "draft")).toBe("草稿");
+    expect(formatStatus("zh", "drafted")).toBe("已起草");
+    expect(formatStatus("zh", "reviewing")).toBe("审校中");
+    expect(formatStatus("zh", "verified")).toBe("已校验");
+    expect(formatStatus("zh", "published")).toBe("已发布");
+    expect(formatStatus("zh", "needs_human_review")).toBe("人工复核");
+  });
+});
+
+describe("formatGenre", () => {
+  it("translates known genre keys to Chinese", () => {
+    expect(formatGenre("zh", "xuanhuan")).toBe("玄幻");
+    expect(formatGenre("zh", "xianxia")).toBe("仙侠");
+    expect(formatGenre("zh", "urban")).toBe("都市");
+    expect(formatGenre("zh", "scifi")).toBe("科幻");
+  });
+
+  it("falls back to the raw key for unknown genres", () => {
+    expect(formatGenre("zh", "Progression")).toBe("Progression");
+  });
+
+  it("returns the unclassified label for empty genres", () => {
+    expect(formatGenre("zh", "")).toBe("未分类");
   });
 });
 

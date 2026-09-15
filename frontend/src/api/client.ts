@@ -1123,6 +1123,36 @@ export async function listChapters(novelId: string): Promise<ListChaptersRespons
   });
 }
 
+/**
+ * 章节列表统一入口：v2 列表为空或请求失败时回退到 legacy 兼容接口。
+ * 演示种子（legacy pipeline）只写 legacy 章节，v2 列表返回空数组；
+ * Editor 的章节预览早已按"取不到就用另一路"的方式处理（Editor loadChapterPreview），
+ * 这里抽取共用辅助，保证侧栏计数、发布页与编辑器的章节数口径一致。
+ * 两路都失败时抛出与 listChapters 一致前缀的错误。
+ */
+export async function listChaptersWithFallback(
+  novelId: string,
+): Promise<ListChaptersResponse> {
+  let v2Response: ListChaptersResponse | null = null;
+  try {
+    v2Response = await listChapters(novelId);
+    if (v2Response.chapters.length > 0) {
+      return v2Response;
+    }
+  } catch {
+    v2Response = null;
+  }
+
+  try {
+    return await listLegacyChapters(novelId);
+  } catch (legacyError) {
+    if (v2Response) {
+      return v2Response;
+    }
+    throw legacyError instanceof Error ? legacyError : new Error("Failed to fetch chapters");
+  }
+}
+
 export async function updateNovelChapter(
   novelId: string,
   chapterId: string,

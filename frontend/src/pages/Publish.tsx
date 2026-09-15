@@ -1,7 +1,7 @@
 import { ArrowLeft, Download, FileText, PackageCheck } from "lucide-react";
 import { useEffect, useState } from "react";
 
-import { exportNovel, listChapters, type ChapterResponse, type NovelExportFormat } from "../api/client";
+import { exportNovel, listChaptersWithFallback, type ChapterResponse, type NovelExportFormat } from "../api/client";
 import { formatStatus, useI18n, type TranslationKey } from "../i18n";
 import { navigateTo } from "../app/navigation";
 import { useSessionStore } from "../stores/sessionStore";
@@ -46,7 +46,8 @@ export function Publish() {
     setIsLoading(true);
     setChapters([]);
     setError(null);
-    void listChapters(currentNovelId)
+    // 与 Editor 一致的 legacy 回退：演示种子只写 legacy 章节，v2 列表为空。
+    void listChaptersWithFallback(currentNovelId)
       .then((response) => {
         if (active) setChapters(response.chapters);
       })
