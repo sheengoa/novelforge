@@ -8,7 +8,11 @@ import {
   createNovelChapter,
   createRevisionRepairJob,
   deleteNovelChapter,
+  getCreationReadiness,
   getGuidedSetupDraft,
+  getLegacyAgentFlow,
+  getLegacyContextDetails,
+  getLegacyContextOverview,
   getMasterOutline,
   getNovelSettings,
   getSceneDraft,
@@ -17,6 +21,8 @@ import {
   listCharacters,
   listChapters,
   listInterventions,
+  listLegacyCharacters,
+  listLegacyPlotlines,
   produceNextChapterPlan,
   publishNovelChapter,
   resetLegacyNovelProject,
@@ -47,6 +53,13 @@ vi.mock("../api/client", async () => {
     listCharacters: vi.fn(),
     listChapters: vi.fn(),
     listInterventions: vi.fn(),
+    // PERF-13 并行预取：不 mock 会走真实 fetch，测试环境全数失败并覆盖 actionMessage。
+    getCreationReadiness: vi.fn(),
+    getLegacyAgentFlow: vi.fn(),
+    getLegacyContextDetails: vi.fn(),
+    getLegacyContextOverview: vi.fn(),
+    listLegacyCharacters: vi.fn(),
+    listLegacyPlotlines: vi.fn(),
     produceNextChapterPlan: vi.fn(),
     publishNovelChapter: vi.fn(),
     resetLegacyNovelProject: vi.fn(),
@@ -77,6 +90,12 @@ const mockedResetLegacyNovelProject = vi.mocked(resetLegacyNovelProject);
 const mockedSaveSceneDraft = vi.mocked(saveSceneDraft);
 const mockedSendLegacyAgentMessage = vi.mocked(sendLegacyAgentMessage);
 const mockedWriteLegacyNovelSeries = vi.mocked(writeLegacyNovelSeries);
+const mockedGetCreationReadiness = vi.mocked(getCreationReadiness);
+const mockedGetLegacyAgentFlow = vi.mocked(getLegacyAgentFlow);
+const mockedGetLegacyContextDetails = vi.mocked(getLegacyContextDetails);
+const mockedGetLegacyContextOverview = vi.mocked(getLegacyContextOverview);
+const mockedListLegacyCharacters = vi.mocked(listLegacyCharacters);
+const mockedListLegacyPlotlines = vi.mocked(listLegacyPlotlines);
 
 const NOVEL_ID = "00000000-0000-0000-0000-000000000201";
 const CHAPTER_ID = "00000000-0000-0000-0000-000000000301";
@@ -187,6 +206,13 @@ async function openExistingContentFlow() {
 
 function mockCommonApis() {
   mockedGetWorkbenchSnapshot.mockResolvedValue(snapshot());
+  // PERF-13 并行预取的默认成功返回，避免聚合失败提示覆盖测试断言的消息。
+  mockedGetCreationReadiness.mockResolvedValue({ status: "ready", checks: {} });
+  mockedGetLegacyAgentFlow.mockResolvedValue({ messages: [] });
+  mockedGetLegacyContextDetails.mockResolvedValue({});
+  mockedGetLegacyContextOverview.mockResolvedValue({});
+  mockedListLegacyCharacters.mockResolvedValue({ characters: [] });
+  mockedListLegacyPlotlines.mockResolvedValue({ plotlines: [] });
   mockedGetSceneDraft.mockResolvedValue({ scene_id: "scene-1", draft_text: "夜色如墨，林越盘膝坐于山巅。", revision: 1 });
   mockedGetNovelSettings.mockResolvedValue({
     novel_id: NOVEL_ID,

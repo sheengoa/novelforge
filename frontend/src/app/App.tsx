@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect } from "react";
+import { Suspense, lazy, useEffect, useRef } from "react";
 
 import { connectJobEvents } from "../api/websocket";
 import { useI18n } from "../i18n";
@@ -116,6 +116,12 @@ export function App() {
   const recordIncomingChatMessage = useSessionStore(
     (state) => state.recordIncomingChatMessage,
   );
+  const resetLiveGeneration = useSessionStore((state) => state.resetLiveGeneration);
+  const { t } = useI18n();
+  // useI18n 的 t 每次渲染都是新引用，进 effect 依赖会导致 WS 连接反复重建；
+  // 用 latest-ref 模式让回调读取最新语言，而不破坏连接生命周期。
+  const translateRef = useRef(t);
+  translateRef.current = t;
 
   useEffect(() => {
     if (!currentTaskId) {
@@ -147,7 +153,7 @@ export function App() {
             recordInterventionNotification();
             pushToast({
               tone: "warning",
-              message: "新的人工介入请求",
+              message: translateRef.current("app.interventionToast"),
             });
           }
           if (event.type === "revision.hunk") {
@@ -206,6 +212,16 @@ export function App() {
         // BIZ-11：重连状态机统一由 connectJobEvents 上报，写入 sessionStore 后
         // TaskStatusBar 的 "reconnecting"（重连中）文案才会真实生效。
         onStatus: setWebsocketStatus,
+        // ARCH-09：events_missed 重连前清空流式缓冲并保持 jobId，让服务端全量
+        // 重放从 sequence 1 重建正文；否则重放帧 sequence ≤ 已见最大值会被
+        // appendLiveGeneratedText 全部去重，正文缺口永久残留。
+        // 重放帧不带 chapter_id，resetLiveGeneration 的章节过滤保持 null 以放行。
+        onEventsMissed: () => {
+          const state = useSessionStore.getState();
+          if (state.liveGenerationStatus === "streaming" && currentTaskId) {
+            resetLiveGeneration(currentTaskId);
+          }
+        },
       },
     );
     setV2FrameSender(connection.sendFrame);
@@ -224,6 +240,7 @@ export function App() {
     recordIncomingChatMessage,
     recordInterventionNotification,
     recordRevisionHunk,
+    resetLiveGeneration,
     recordStreamAnnotation,
     setAgentStatuses,
     setCurrentJobStep,

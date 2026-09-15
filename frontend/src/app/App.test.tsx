@@ -413,7 +413,78 @@ describe("App job stream", () => {
     });
 
     expect(useSessionStore.getState().interventionNotificationVersion).toBe(1);
-    expect((await screen.findByRole("status")).textContent).toContain("新的人工介入请求");
+    // Suspense fallback 与 toast 都带 role="status"，按 toast 文本定位。
+    const toasts = await screen.findAllByRole("status");
+    expect(
+      toasts.some((toast) => toast.textContent?.includes("新的人工介入请求")),
+    ).toBe(true);
+  });
+
+  it("renders the intervention toast with the i18n key in the active language", async () => {
+    useSessionStore.setState({
+      currentTaskId: "job-123",
+      websocketStatus: "idle",
+      language: "en",
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(mockedConnectJobEvents).toHaveBeenCalled();
+    });
+
+    const onEvent = mockedConnectJobEvents.mock.calls[0][1];
+    act(() => {
+      onEvent({
+        type: "intervention.created",
+        intervention_id: "intervention-2",
+        novel_id: "novel-1",
+        chapter_id: null,
+        point: "outline_expansion",
+        label: "Outline expansion",
+        status: "pending",
+      });
+    });
+
+    const toasts = await screen.findAllByRole("status");
+    expect(
+      toasts.some((toast) =>
+        toast.textContent?.includes("New human intervention request"),
+      ),
+    ).toBe(true);
+  });
+
+  it("clears the live generation buffer via onEventsMissed while streaming", async () => {
+    useSessionStore.setState({
+      currentTaskId: "job-123",
+      websocketStatus: "idle",
+      liveGenerationJobId: "job-123",
+      liveGenerationOperation: "draft_chapter",
+      liveGenerationChapterId: null,
+      liveGeneratedText: "重放前已积累的正文",
+      liveGenerationSequence: 5,
+      liveGenerationStatus: "streaming",
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(mockedConnectJobEvents).toHaveBeenCalled();
+    });
+
+    const options = mockedConnectJobEvents.mock.calls[0][2];
+    act(() => {
+      options?.onEventsMissed?.();
+    });
+
+    const state = useSessionStore.getState();
+    // ARCH-09：events_missed 后清空正文缓冲与 sequence、保持 jobId 继续流式，
+    // 重连后的全量重放（无 chapter_id）可从 sequence 1 重建正文。
+    expect(state.liveGeneratedText).toBe("");
+    expect(state.liveGenerationSequence).toBe(0);
+    expect(state.liveGenerationJobId).toBe("job-123");
+    expect(state.liveGenerationStatus).toBe("streaming");
+    expect(state.liveGenerationChapterId).toBeNull();
   });
 
   it("records realtime revision hunk frames in session state", async () => {

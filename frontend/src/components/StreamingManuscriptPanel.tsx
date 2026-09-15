@@ -172,6 +172,9 @@ function buildManuscriptSegments(
 // 打字机每 tick 前进的字符数（PERF-10）：由逐字符步进改为 chunk 步进，
 // 在保持视觉平滑的同时把 2000 字的揭示帧数从 ~2000 帧降到 ~60 帧。
 const TYPEWRITER_CHUNK_CHARS = 32;
+// 字数缓存低频刷新间隔：打字机每累计约 20 个 tick（约 0.5s）重算一次可见文本
+// 字数，避免流式期间头部字数恒为 0，同时不做逐帧 O(n) 统计。
+const WORD_COUNT_REFRESH_TICKS = 20;
 
 export const StreamingManuscriptPanel = memo(function StreamingManuscriptPanel({
   chapterTitle,
@@ -384,14 +387,28 @@ export const StreamingManuscriptPanel = memo(function StreamingManuscriptPanel({
   }, [activateAnnotation, isStreaming, segments, text, visibleEnd]);
   const annotatedText = annotatedRender.content;
   // 字数统计（PERF-10）：流式打字机期间不逐帧重算——文本为追加式增长时沿用
-  // 上次计数；文本被整体替换（切章回退、定稿刷新）或非流式渲染时才重新统计。
+  // 上次计数，并按 WORD_COUNT_REFRESH_TICKS 低频刷新（或打字机追平全文时刷新，
+  // 保证流结束/揭示完成时收敛到准确值）；文本被整体替换（切章回退、定稿刷新）
+  // 或非流式渲染时才全量重新统计。
   const wordCountCacheRef = useRef({ text: "", count: 0 });
+  const wordCountTickRef = useRef(0);
   let wordCount: number;
   if (isStreaming && text.startsWith(wordCountCacheRef.current.text)) {
     wordCount = wordCountCacheRef.current.count;
+    wordCountTickRef.current += 1;
+    const typewriterCaughtUp = visibleEnd >= text.length;
+    if (
+      wordCountTickRef.current >= WORD_COUNT_REFRESH_TICKS ||
+      (typewriterCaughtUp && wordCountCacheRef.current.text !== text)
+    ) {
+      wordCountTickRef.current = 0;
+      wordCount = countWords(text.slice(0, visibleEnd));
+      wordCountCacheRef.current = { text, count: wordCount };
+    }
   } else {
     wordCount = countWords(text);
     wordCountCacheRef.current = { text, count: wordCount };
+    wordCountTickRef.current = 0;
   }
   const navigableAnnotations = useMemo(
     () =>

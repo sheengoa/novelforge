@@ -61,6 +61,7 @@ import {
   getCreationReadinessMessages,
   upsertWorldBible,
   type CharacterResponse,
+  type CreationReadiness,
   type CrossEntityFinding,
   type GuidedSetupRequest,
   type ChapterAnnotation,
@@ -154,6 +155,14 @@ function isReadinessMessage(message: { id?: string; text?: string }) {
     message.text?.includes("模型生成暂不可用") ||
     message.text?.includes("未列出的创作能力仍可正常使用"),
   );
+}
+
+// 终态任务的 WS 全量重放只会把旧正文重新灌进 liveGeneratedText，
+// 快照加载时不为其建立实时通道（setCurrentTaskId 保持 null）。
+const TERMINAL_JOB_STATUSES = new Set(["succeeded", "completed", "failed", "cancelled"]);
+
+function isTerminalJobStatus(status: string): boolean {
+  return TERMINAL_JOB_STATUSES.has(status);
 }
 
 function legacyAgentMessagesForEditor(
@@ -1786,7 +1795,11 @@ export function Editor() {
         setWorkbenchContext(snapshot.context);
         setWorkbenchDecisionCards(snapshot.decision_cards);
 
-        setCurrentTaskId(snapshot.job?.id ?? null);
+        setCurrentTaskId(
+          snapshot.job && !isTerminalJobStatus(snapshot.job.status)
+            ? snapshot.job.id
+            : null,
+        );
         setCurrentJobStep(
           snapshot.job ? `${snapshot.job.kind}:${snapshot.job.status}` : null,
         );
@@ -2131,6 +2144,9 @@ export function Editor() {
       setWorkbenchChapterCount((count) => count + 1);
       setCurrentChapterId(created.id);
       setChapterPreviewText("");
+      // 切到新章时清空上一章的流式正文（同 selectWorkbenchChapter），
+      // 防止旧章节的流式内容串入新章节视图。
+      resetLiveGeneration(null, created.id);
       setActionMessage(
         t("editor.chapterCreated", { number: chapter.chapter_number }),
       );
@@ -2218,6 +2234,9 @@ export function Editor() {
         const fallback = remaining[0] ?? null;
         setCurrentChapterId(fallback?.id ?? null);
         setChapterPreviewText(fallback?.content ?? null);
+        // 当前章被删除后立即清空其流式状态，防止已删章节的流式正文
+        // 串入剩余章节视图（章节已不存在，后续帧也不应再写入）。
+        resetLiveGeneration(null, fallback?.id ?? null);
       }
       setActionMessage(
         t("editor.chapterDeleted", { number: chapter.index ?? 0 }),
@@ -2348,6 +2367,14 @@ export function Editor() {
       setRelatedWorldRules([]);
       setWorkbenchDecisionCards([]);
       setAgentMessages([]);
+      // 重置后清空工作台章节镜像与流式状态，并 bump reload key 触发快照重载，
+      // 让 UI 与服务端已清空的数据对齐（旧章节列表/字数不得残留）。
+      setWorkbenchChapters([]);
+      setWorkbenchChapterCount(0);
+      setWorkbenchTotalWords(0);
+      setCurrentChapterId(null);
+      resetLiveGeneration(null);
+      setWorkbenchReloadKey((key) => key + 1);
       setActionMessage("项目已清空，可以重新开始。");
     } catch (error) {
       setSubmitError(error instanceof Error ? error.message : "项目重置失败。");
@@ -2741,10 +2768,13 @@ export function Editor() {
       },
     ).format(new Date());
 
+    // 记录本次发送的乐观回执 id：响应返回后只移除这一条，
+    // 历史消息中同文本的 User 发言不得被误删。
+    const optimisticMessageId = createOptimisticMessageId("user");
     setAgentMessages((messages) => [
       ...messages,
       {
-        id: createOptimisticMessageId("user"),
+        id: optimisticMessageId,
         role: "User",
         text: payload.text,
         timestamp,
@@ -2828,8 +2858,7 @@ export function Editor() {
               (message) =>
                 !response.agent_messages.some(
                   (item) => item.id === message.id,
-                ) &&
-                !(message.role === "User" && message.text === payload.text),
+                ) && message.id !== optimisticMessageId,
             );
             return [...localMessages, ...nextMessages];
           });
@@ -2892,31 +2921,45 @@ export function Editor() {
     if (choice === "from_scratch") {
       setSetupChoice(null);
       setStartChoice(choice);
-      const readiness = currentNovelId
-        ? await getCreationReadiness().catch(() => undefined)
-        : undefined;
-      const infrastructureWarnings = getCreationReadinessMessages(
-        readiness ?? {},
-      );
-      const readinessSummary =
-        infrastructureWarnings.length > 0
-          ? `我检测到创作能力处于降级状态：${infrastructureWarnings.join("；")}。`
-          : "我检测到创作能力处于降级状态：DATABASE_URL is not configured；REDIS_URL is not configured；MINIO_ENDPOINT is not configured。";
-      setAgentMessages((messages) => [
-        ...(messages.some(isReadinessMessage)
-          ? messages
-          : [
-              ...messages,
+      // 就绪状态只在有项目上下文时拉取；拉取失败才提示无法确认，健康时不输出
+      // 任何降级话术，有 warnings 时按列表展示（对齐 loadWorkbenchSnapshot 模式），
+      // 不得在就绪状态未知/健康时硬编码虚假降级信息。
+      let readiness: CreationReadiness = {};
+      let readinessUnavailable = false;
+      if (currentNovelId) {
+        try {
+          readiness = await getCreationReadiness();
+        } catch {
+          readinessUnavailable = true;
+        }
+      }
+      const infrastructureWarnings = getCreationReadinessMessages(readiness);
+      const degradedMessages: Array<{
+        id: string;
+        role: string;
+        text: string;
+        timestamp: string;
+      }> = readinessUnavailable
+        ? [
+            {
+              id: "opening-capability-degraded",
+              role: "Director",
+              text: t("editor.readinessUnavailable"),
+              timestamp: "",
+            },
+          ]
+        : infrastructureWarnings.length > 0
+          ? [
               {
                 id: "opening-capability-degraded",
                 role: "Director",
-                text: readinessSummary,
+                text: `我检测到创作能力处于降级状态：${infrastructureWarnings.join("；")}。`,
                 timestamp: "",
               },
               {
                 id: "opening-capability-degraded-details",
                 role: "Director",
-                text: readinessImpactText(readiness ?? {}),
+                text: readinessImpactText(readiness),
                 timestamp: "",
               },
               {
@@ -2925,7 +2968,12 @@ export function Editor() {
                 text: "未列出的创作能力仍可正常使用。",
                 timestamp: "",
               },
-            ]),
+            ]
+          : [];
+      setAgentMessages((messages) => [
+        ...(messages.some(isReadinessMessage)
+          ? messages
+          : [...messages, ...degradedMessages]),
         {
           id: "opening-start-choice-user-from_scratch",
           role: "User",
@@ -3411,6 +3459,11 @@ export function Editor() {
         },
       );
       setChapterPreviewText(response.content);
+      if (action === "accept") {
+        // 接受返修后章节正文已更新，清空流式状态让面板回退显示
+        // 已更新的章节正文，而不是继续展示返修前的流式缓冲。
+        resetLiveGeneration(null, currentChapterId);
+      }
       setActionMessage(
         action === "accept" ? "已确认返修段落。" : "已回退返修段落。",
       );

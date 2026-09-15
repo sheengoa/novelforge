@@ -259,6 +259,8 @@ describe("connectJobEvents", () => {
         Accept: "application/json",
         "x-novelforge-session": "rotated-token",
       },
+      // BIZ-12：ticket 请求必须携带 30s 超时信号，不得无超时挂起。
+      signal: expect.anything(),
     });
     expect(MockWebSocket.instances).toHaveLength(1);
     expect(MockWebSocket.instances[0].url).toContain("/api/ws/jobs/job-123?ticket=ticket-123");
@@ -289,6 +291,64 @@ describe("connectJobEvents", () => {
 
     connection.disconnect();
     expect(statuses).toEqual(["connecting", "reconnecting", "closed"]);
+  });
+
+  it("schedules a reconnect when the ticket request throws (e.g. timeout abort)", async () => {
+    const statuses: Array<"connecting" | "connected" | "reconnecting" | "closed"> = [];
+    vi.useFakeTimers();
+    try {
+      // BIZ-12：fetch 异常（超时 abort、网络不可达）与 HTTP 失败同等对待，
+      // 进入既有退避重连状态机，而不是让 connecting 永久卡死。
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockRejectedValue(new Error("signal is aborted without reason")),
+      );
+      vi.stubGlobal("WebSocket", MockWebSocket);
+
+      const connection = connectJobEvents("job-123", vi.fn(), {
+        onStatus: (status) => statuses.push(status),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(statuses).toEqual(["connecting", "reconnecting"]);
+      expect(MockWebSocket.instances).toHaveLength(0);
+
+      // 1s 退避后重新发起 ticket 请求（仍然失败，继续退避，不抛出未捕获异常）。
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(statuses).toEqual(["connecting", "reconnecting", "reconnecting"]);
+      expect(MockWebSocket.instances).toHaveLength(0);
+
+      connection.disconnect();
+      expect(statuses[statuses.length - 1]).toBe("closed");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("passes a 30s timeout signal to the ticket request when AbortSignal.timeout exists", async () => {
+    const timeoutSignal = new AbortController().signal;
+    const timeoutSpy = vi.fn(() => timeoutSignal);
+    vi.stubGlobal("AbortSignal", { timeout: timeoutSpy });
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 201,
+      statusText: "Created",
+      json: () => Promise.resolve({ ticket: "ticket-123" }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("WebSocket", MockWebSocket);
+
+    const connection = connectJobEvents("job-123", vi.fn());
+    await flushAsyncWork();
+
+    // BIZ-12：AbortSignal.timeout 可用时必须挂 30s 超时信号。
+    expect(timeoutSpy).toHaveBeenCalledWith(30_000);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/ws/jobs/job-123/ticket",
+      expect.objectContaining({ signal: timeoutSignal }),
+    );
+
+    connection.disconnect();
   });
 
   it("closes an opened socket during cleanup", async () => {
@@ -402,21 +462,29 @@ describe("connectJobEvents", () => {
       vi.stubGlobal("fetch", fetchMock);
       vi.stubGlobal("WebSocket", MockWebSocket);
       const onEvent = vi.fn();
+      // 记录回调触发时刻的 readyState，验证 onEventsMissed 先于 close 调用。
+      const onEventsMissedReadyStates: number[] = [];
+      const onEventsMissed = vi.fn(() => {
+        onEventsMissedReadyStates.push(MockWebSocket.instances[0].readyState);
+      });
 
-      const connection = connectJobEvents("job-123", onEvent);
+      const connection = connectJobEvents("job-123", onEvent, { onEventsMissed });
       await vi.advanceTimersByTimeAsync(0);
 
       const socket = MockWebSocket.instances[0];
       socket.readyState = MockWebSocket.OPEN;
       socket.emit("open");
 
-      // ARCH-09：events_missed 不转发给 onEvent，而是主动断开走既有重连路径；
-      // 重连后服务端全量重放事件历史，完成"重新拉快照"补偿。
+      // ARCH-09：events_missed 不转发给 onEvent，而是先通知应用层（清空流式
+      // 缓冲），再主动断开走既有重连路径；重连后服务端全量重放事件历史，
+      // 完成"重新拉快照"补偿。
       socket.emit("message", {
         data: JSON.stringify({ kind: "events_missed" }),
       });
 
       expect(onEvent).not.toHaveBeenCalled();
+      expect(onEventsMissed).toHaveBeenCalledTimes(1);
+      expect(onEventsMissedReadyStates).toEqual([MockWebSocket.OPEN]);
       expect(socket.readyState).toBe(3);
 
       socket.emit("close");

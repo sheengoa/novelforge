@@ -131,6 +131,12 @@ export type WebsocketEvent = JobEvent | V2Frame;
 type JobEventConnectionOptions = {
   /** 连接状态回调：connecting 首次连接、connected 已建立、reconnecting 退避重连中、closed 主动断开。 */
   onStatus?: (status: "connecting" | "connected" | "reconnecting" | "closed") => void;
+  /**
+   * ARCH-09：收到 events_missed（广播队列溢出）后、断开重连之前调用。
+   * 应用层借此清空流式正文缓冲，让重连后的全量重放能从 sequence 1 重建，
+   * 否则重放帧 sequence ≤ 已见最大值会被下游按序去重，正文缺口永久残留。
+   */
+  onEventsMissed?: () => void;
 };
 
 export type JobEventConnection = {
@@ -159,16 +165,29 @@ function getWebsocketUrl(jobId: string, ticket: string): string {
   return `${protocol}//${window.location.host}${path}`;
 }
 
+// BIZ-12：ticket 请求同样不得无超时；jsdom 的 AbortSignal 未实现 timeout()，
+// 测试环境降级为不挂信号（与 client.ts 的 request<T> 同模式）。
+function createTicketTimeoutSignal(ms: number): AbortSignal | undefined {
+  return typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(ms) : undefined;
+}
+
 async function requestJobTicket(jobId: string): Promise<string> {
   const sessionToken = getSessionToken();
-  const response = await fetch(`/api/ws/jobs/${encodeURIComponent(jobId)}/ticket`, {
-    method: "POST",
-    headers: {
-      Accept: "application/json",
-      // 无可用令牌时不发送会话头，由后端 require_session 返回 401 显式暴露鉴权问题。
-      ...(sessionToken ? { "x-novelforge-session": sessionToken } : {}),
+  const timeoutSignal = createTicketTimeoutSignal(30_000);
+  const response = await fetch(
+    `/api/ws/jobs/${encodeURIComponent(jobId)}/ticket`,
+    {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        // 无可用令牌时不发送会话头，由后端 require_session 返回 401 显式暴露鉴权问题。
+        ...(sessionToken ? { "x-novelforge-session": sessionToken } : {}),
+      },
+      // 30s 超时：超时/网络异常时 fetch reject，由调用方走 scheduleReconnect 退避，
+      // 而不是让 connecting 状态永久卡死。
+      ...(timeoutSignal ? { signal: timeoutSignal } : {}),
     },
-  });
+  );
 
   if (!response.ok) {
     throw new Error(`Ticket request failed: ${response.status} ${response.statusText}`);
@@ -545,7 +564,11 @@ export function connectJobEvents(
       return;
     }
 
-    options.onStatus?.(attempt === 0 ? "connecting" : "reconnecting");
+    // 首次连接上报 connecting；退避重连在 scheduleReconnect 里已上报
+    // reconnecting，这里不重复上报，保持每个重连周期一次状态通知。
+    if (attempt === 0) {
+      options.onStatus?.("connecting");
+    }
 
     let ticket: string;
     try {
@@ -590,9 +613,11 @@ export function connectJobEvents(
         return;
       }
 
-      // ARCH-09：events_missed 是连接层信号，不转发给 onEvent；主动断开走下方
-      // 既有重连路径，重连后服务端全量重放事件历史，完成"重新拉快照"补偿。
+      // ARCH-09：events_missed 是连接层信号，不转发给 onEvent；先通知应用层
+      // （如清空流式缓冲），再主动断开走下方既有重连路径，重连后服务端全量
+      // 重放事件历史，完成"重新拉快照"补偿。
       if ("kind" in event && event.kind === "events_missed") {
+        options.onEventsMissed?.();
         target.close();
         return;
       }

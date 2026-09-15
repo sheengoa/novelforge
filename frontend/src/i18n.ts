@@ -7,6 +7,7 @@ const translations = {
     "app.primary": "Primary",
     "app.noNovel": "No novel selected",
     "app.chaptersUnavailable": "Chapter count unavailable",
+    "app.interventionToast": "New human intervention request",
     "app.localWorkspace": "Local novel workbench",
     "app.configureAI": "Configure AI service",
     "app.currentWork": "Current work · local workspace",
@@ -242,6 +243,7 @@ const translations = {
     "editor.startJobUnavailableWithMessage": "Unable to start chapter writing job: {message}",
     "editor.workbenchSnapshotUnavailable":
       "The workbench snapshot is unavailable for this novel. Please check that the local service is running.",
+    "editor.readinessUnavailable": "Unable to verify creation readiness.",
     "editor.providerTimedOutHint":
       "Provider timed out. Retry the job, or keep editing while provider health is checked.",
     "editor.nonJsonHint": "Model returned non-JSON output. Retry the job or switch the provider route in Settings.",
@@ -542,6 +544,7 @@ const translations = {
     "app.primary": "主导航",
     "app.noNovel": "未选择小说",
     "app.chaptersUnavailable": "章节数不可用",
+    "app.interventionToast": "新的人工介入请求",
     "app.localWorkspace": "本地小说工作台",
     "app.configureAI": "配置 AI 服务",
     "app.currentWork": "当前作品 · 本地工作区",
@@ -774,6 +777,7 @@ const translations = {
     "editor.startJobUnavailableWithMessage": "无法启动章节写作任务：{message}",
     "editor.workbenchSnapshotUnavailable":
       "当前小说的工作台快照不可用，请检查本地服务是否在运行。",
+    "editor.readinessUnavailable": "暂时无法确认创作就绪状态。",
     "editor.providerTimedOutHint": "AI 服务响应超时。请重试任务，或继续编辑草稿。",
     "editor.nonJsonHint": "模型返回了非 JSON 格式的输出。请重试任务，或在设置中更换服务。",
     "editor.submitRecoveryHint": "请先检查服务状态和本地草稿，再重试任务。",
