@@ -102,7 +102,9 @@ async fn run_restore(database_url: &str, backup_path: &str) -> anyhow::Result<St
 /// 无法取得写锁时拒绝执行，防止覆盖正在被服务使用的数据库。
 ///
 /// 空闲运行中的 server 在 WAL 模式下不持有写锁，写锁探测探不到它，
-/// 因此补充默认服务端口的连通性预检：有监听即视为服务可能在运行。
+/// 因此补充默认服务端口的连通性预检。端口有监听时再做一次 HTTP 指纹
+/// 确认（/api/health 返回 {"status":"ok"}）：确认是 NovelForge 才拒绝；
+/// 恰好占用同端口的其他服务不阻断恢复，仅输出提示。
 ///
 /// 残留的 WAL/SHM 边车文件（如上次进程崩溃遗留）只输出警告——
 /// 它们会在覆盖完成后被强制删除，避免旧日志被应用到恢复出的数据库。
@@ -128,11 +130,21 @@ async fn ensure_target_database_is_idle(target_path: &Path) -> anyhow::Result<()
         .ok()
         .and_then(|bind_addr| bind_addr.rsplit(':').next()?.parse::<u16>().ok())
         .unwrap_or(3000);
-    if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-        anyhow::bail!(
-            "port {port} is accepting connections; a NovelForge server (or another service) \
-             may be running. stop it before restoring"
-        );
+    if let Some(verdict) = probe_novelforge_health(port) {
+        match verdict {
+            HealthProbe::NovelForge => {
+                anyhow::bail!(
+                    "a NovelForge server is responding on port {port}; \
+                     stop it before restoring"
+                );
+            }
+            HealthProbe::OtherService => {
+                eprintln!(
+                    "note: port {port} is used by another (non-NovelForge) service; \
+                     continuing with the restore"
+                );
+            }
+        }
     }
 
     let options = sqlx::sqlite::SqliteConnectOptions::from_str(&format!(
@@ -154,6 +166,52 @@ async fn ensure_target_database_is_idle(target_path: &Path) -> anyhow::Result<()
     connection.close().await?;
 
     Ok(())
+}
+
+/// 端口健康探测结论。
+enum HealthProbe {
+    /// 端口上的服务应答了 NovelForge 的 /api/health 指纹。
+    NovelForge,
+    /// 端口被其他（非 NovelForge）服务占用。
+    OtherService,
+}
+
+/// 探测本机端口的服务是否为 NovelForge server。
+///
+/// 无监听（连接失败）返回 None；用裸 TCP 发送 HTTP 请求避免引入
+/// HTTP 客户端依赖。整体限时 2 秒，任何 IO/解析异常一律按
+/// OtherService 处理——探测的目的是识别在跑的 NovelForge，而不是
+/// 阻断恢复。
+fn probe_novelforge_health(port: u16) -> Option<HealthProbe> {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::Duration;
+
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+    let request =
+        format!("GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    if stream.write_all(request.as_bytes()).is_err() {
+        return Some(HealthProbe::OtherService);
+    }
+    let mut response = Vec::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let mut buffer = [0u8; 1024];
+    while response.len() < 8 * 1024 && std::time::Instant::now() < deadline {
+        match stream.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => response.extend_from_slice(&buffer[..read]),
+            Err(_) => break,
+        }
+    }
+    let body = String::from_utf8_lossy(&response);
+    // NovelForge /api/health 的响应体固定为 {"status":"ok"}。
+    if body.contains(r#""status":"ok""#) {
+        Some(HealthProbe::NovelForge)
+    } else {
+        Some(HealthProbe::OtherService)
+    }
 }
 
 fn render_version() -> String {
@@ -1538,5 +1596,55 @@ mod tests {
         assert!(error.to_string().contains("locked by another process"));
 
         holder.close().await.unwrap();
+    }
+
+    /// 指纹探测：NovelForge 应答拒绝恢复；异己服务（如开发服务器）
+    /// 占用同端口时只提示不阻断。真实场景来自开发机 3000 端口被
+    /// 其他项目占用导致的误判。
+    #[test]
+    fn health_probe_distinguishes_novelforge_from_other_services() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let fingerprint = |body: &'static str| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut buffer = [0u8; 1024];
+                let _ = socket.read(&mut buffer);
+                let response =
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{body}");
+                let _ = socket.write_all(response.as_bytes());
+            });
+            let verdict = probe_novelforge_health(port);
+            server.join().unwrap();
+            verdict
+        };
+
+        assert!(matches!(
+            fingerprint(r#"{"status":"ok"}"#),
+            Some(HealthProbe::NovelForge)
+        ));
+        // 异己服务对 /api/health 的典型响应（HTML 404 或其他 JSON）不得误判。
+        assert!(matches!(
+            fingerprint("<!doctype html><html></html>"),
+            Some(HealthProbe::OtherService)
+        ));
+        assert!(matches!(
+            fingerprint(r#"{"error":"not_found"}"#),
+            Some(HealthProbe::OtherService)
+        ));
+    }
+
+    #[test]
+    fn health_probe_returns_none_when_nothing_listens() {
+        // 绑定后立刻释放拿到一个大概率空闲的端口。
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        assert!(probe_novelforge_health(port).is_none());
     }
 }

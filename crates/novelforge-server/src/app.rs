@@ -40,6 +40,43 @@ const JOB_WATCHDOG_INTERVAL_SECS: u64 = 60;
 const WAL_CHECKPOINT_INTERVAL_SECS: u64 = 300;
 const JOB_WORKER_POLL_INTERVAL_SECS: u64 = 1;
 
+/// write_series 长流程任务的看门狗中断阈值 = 任务自身 deadline + 普通阈值缓冲。
+///
+/// run_write_series_job 只在每章完成后刷新 updated_at，单章 LLM 生成可能
+/// 远超普通阈值；若按普通阈值中断，会与仍在执行的原始任务形成双执行。
+fn write_series_interrupted_threshold_nanos() -> i128 {
+    (novelforge_engine::job_runner::WRITE_SERIES_JOB_DEADLINE.as_secs() as i128
+        + DEFAULT_INTERRUPTED_JOB_THRESHOLD_SECS)
+        * 1_000_000_000
+}
+
+/// 执行一轮滞留 running 任务扫描：write_series 与其余 worker 类型按各自
+/// 阈值分别处理。两次扫描按 job_kind 互斥，不会重复处理同一任务。
+async fn sweep_interrupted_jobs(
+    pool: &SqlitePool,
+    default_threshold_nanos: i128,
+) -> anyhow::Result<()> {
+    novelforge_store::job_queue::mark_interrupted_running_jobs_for_kinds(
+        pool,
+        &["write_series"],
+        write_series_interrupted_threshold_nanos(),
+    )
+    .await?;
+    // 其余 worker 类型（当前为 revision_repair）维持普通阈值。
+    let other_kinds: Vec<&str> = novelforge_engine::job_runner::WORKER_JOB_KINDS
+        .iter()
+        .copied()
+        .filter(|kind| *kind != "write_series")
+        .collect();
+    novelforge_store::job_queue::mark_interrupted_running_jobs_for_kinds(
+        pool,
+        &other_kinds,
+        default_threshold_nanos,
+    )
+    .await?;
+    Ok(())
+}
+
 /// `.env` 查找的向上层级上限：起始目录本身 + 向上最多 2 级（SEC-07）。
 ///
 /// 避免从深层目录运行时沿祖先链加载到仓库上层或其他项目的无关 `.env`。
@@ -209,11 +246,7 @@ pub async fn app_with_config(config: &ServerConfig) -> anyhow::Result<Router> {
         config.db_max_connections,
     )
     .await?;
-    novelforge_store::job_queue::mark_interrupted_running_jobs(
-        &pool,
-        config.interrupted_job_threshold_nanos,
-    )
-    .await?;
+    sweep_interrupted_jobs(&pool, config.interrupted_job_threshold_nanos).await?;
 
     // Background: periodic job watchdog
     let watchdog_pool = pool.clone();
@@ -226,12 +259,7 @@ pub async fn app_with_config(config: &ServerConfig) -> anyhow::Result<Router> {
             if SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
                 return;
             }
-            if let Err(err) = novelforge_store::job_queue::mark_interrupted_running_jobs(
-                &watchdog_pool,
-                watchdog_threshold,
-            )
-            .await
-            {
+            if let Err(err) = sweep_interrupted_jobs(&watchdog_pool, watchdog_threshold).await {
                 tracing::warn!(error = %err, "job watchdog sweep failed");
             }
         }

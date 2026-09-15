@@ -14,7 +14,10 @@ pub const WORKER_JOB_KINDS: [&str; 2] = ["revision_repair", "write_series"];
 
 /// write_series 单次执行的总时长上限：超过即按失败处理并进入重试，
 /// 防止长流程任务长期占住唯一的 worker。
-const WRITE_SERIES_JOB_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+///
+/// pub 供 server 看门狗推导 write_series 专属的中断阈值
+/// （deadline + 普通阈值缓冲），避免长任务被按普通阈值误中断后双执行。
+pub const WRITE_SERIES_JOB_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 pub async fn enqueue_background_job(
     pool: &SqlitePool,

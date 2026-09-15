@@ -317,35 +317,73 @@ pub async fn mark_interrupted_running_jobs(
     pool: &SqlitePool,
     older_than_nanos: i128,
 ) -> Result<u64> {
+    mark_interrupted_running_jobs_for_kinds(pool, &[], older_than_nanos).await
+}
+
+/// [`mark_interrupted_running_jobs`] 的按 job_kind 过滤变体。
+///
+/// `kinds` 为空切片时不过滤（覆盖全部类型）；非空时只处理命中的类型。
+/// 看门狗对不同 job_kind 采用不同中断阈值（如 write_series 长流程任务的
+/// 单章生成可能远超普通阈值），按类型分别扫描时两次扫描 kind 互斥，
+/// 不会竞争或重复处理同一任务。
+pub async fn mark_interrupted_running_jobs_for_kinds(
+    pool: &SqlitePool,
+    kinds: &[&str],
+    older_than_nanos: i128,
+) -> Result<u64> {
     // updated_at 一律由 now_nanos() 写入：真实墙钟值 ≥ 10^18 纳秒（2001 年后）
     // 恒为 19 位，与定长零填充形态字典序一致，因此 `updated_at < ?` 的字符串
     // 比较与数值比较等价，无需再 CAST 阻断 idx_job_queue_status_updated 的
     // 范围过滤。cutoff 同样按 19 位定长绑定。
     let cutoff = format_nanos(OffsetDateTime::now_utc().unix_timestamp_nanos() - older_than_nanos);
-    let job_ids = sqlx::query_scalar::<_, String>(
+    let kind_filter = if kinds.is_empty() {
+        String::new()
+    } else {
+        let placeholders = kinds.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
+        format!(" AND job_kind IN ({placeholders})")
+    };
+    let sql = format!(
         r#"
         SELECT queue_job_id
         FROM job_queue
-        WHERE status = 'running' AND updated_at < ?
-        "#,
-    )
-    .bind(cutoff)
-    .fetch_all(pool)
-    .await?;
+        WHERE status = 'running' AND updated_at < ?{kind_filter}
+        "#
+    );
+    let mut query = sqlx::query_scalar::<_, String>(&sql).bind(cutoff);
+    for kind in kinds {
+        query = query.bind(kind);
+    }
+    let job_ids = query.fetch_all(pool).await?;
 
+    let mut interrupted = 0u64;
     for queue_job_id in &job_ids {
-        update_job_progress(pool, queue_job_id, "failed", "interrupted", 0).await?;
-        record_attempt(pool, queue_job_id, "failed", Some("interrupted")).await?;
-        if let Err(error) = retry_job(pool, queue_job_id).await {
-            tracing::info!(
+        // 单个任务处理失败不应中断整轮扫描：记 warn 后继续处理其余滞留任务。
+        if let Err(error) = interrupt_stalled_job(pool, queue_job_id).await {
+            tracing::warn!(
                 error = %error,
                 queue_job_id = %queue_job_id,
-                "interrupted job left in failed state"
+                "failed to interrupt stalled job; continuing with remaining jobs"
             );
+            continue;
         }
+        interrupted += 1;
     }
 
-    Ok(job_ids.len() as u64)
+    Ok(interrupted)
+}
+
+/// 将单个滞留任务标记为 failed("interrupted") 并尝试自动重排。
+async fn interrupt_stalled_job(pool: &SqlitePool, queue_job_id: &str) -> Result<()> {
+    update_job_progress(pool, queue_job_id, "failed", "interrupted", 0).await?;
+    record_attempt(pool, queue_job_id, "failed", Some("interrupted")).await?;
+    if let Err(error) = retry_job(pool, queue_job_id).await {
+        tracing::info!(
+            error = %error,
+            queue_job_id = %queue_job_id,
+            "interrupted job left in failed state"
+        );
+    }
+    Ok(())
 }
 
 async fn load_job_status_in_tx(
@@ -1115,6 +1153,115 @@ mod tests {
         assert_eq!(interrupted, 1);
         assert_eq!(failed.status, "failed");
         assert_eq!(failed.progress_step, "interrupted");
+    }
+
+    #[tokio::test]
+    async fn write_series_jobs_survive_default_threshold_window() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let job = enqueue_job(&pool, None, "write_series", serde_json::json!({}))
+            .await
+            .unwrap();
+        update_job_progress(&pool, &job.queue_job_id, "running", "writing_chapter_1", 40)
+            .await
+            .unwrap();
+        // updated_at 距今 6 分钟：已超过普通任务的 5 分钟阈值。
+        let six_minutes_ago =
+            OffsetDateTime::now_utc().unix_timestamp_nanos() - 6 * 60 * 1_000_000_000;
+        sqlx::query("UPDATE job_queue SET updated_at = ? WHERE queue_job_id = ?")
+            .bind(format_nanos(six_minutes_ago))
+            .bind(&job.queue_job_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // 模拟看门狗一轮两次扫描：write_series 用 35 分钟专属阈值，其余类型用 5 分钟。
+        let write_series_hits = mark_interrupted_running_jobs_for_kinds(
+            &pool,
+            &["write_series"],
+            35 * 60 * 1_000_000_000,
+        )
+        .await
+        .unwrap();
+        let other_hits = mark_interrupted_running_jobs_for_kinds(
+            &pool,
+            &["revision_repair"],
+            5 * 60 * 1_000_000_000,
+        )
+        .await
+        .unwrap();
+
+        // 单章生成耗时超过普通阈值的长任务既不被专属阈值中断，
+        // 也不被普通阈值的其余类型扫描误伤，避免与原始执行形成双执行。
+        assert_eq!(write_series_hits, 0);
+        assert_eq!(other_hits, 0);
+        let running = load_job(&pool, &job.queue_job_id).await.unwrap().unwrap();
+        assert_eq!(running.status, "running");
+    }
+
+    #[tokio::test]
+    async fn revision_repair_jobs_interrupted_at_default_threshold() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let job = enqueue_job(&pool, None, "revision_repair", serde_json::json!({}))
+            .await
+            .unwrap();
+        update_job_progress(&pool, &job.queue_job_id, "running", "repairing", 40)
+            .await
+            .unwrap();
+        let six_minutes_ago =
+            OffsetDateTime::now_utc().unix_timestamp_nanos() - 6 * 60 * 1_000_000_000;
+        sqlx::query("UPDATE job_queue SET updated_at = ? WHERE queue_job_id = ?")
+            .bind(format_nanos(six_minutes_ago))
+            .bind(&job.queue_job_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let interrupted = mark_interrupted_running_jobs_for_kinds(
+            &pool,
+            &["revision_repair"],
+            5 * 60 * 1_000_000_000,
+        )
+        .await
+        .unwrap();
+        let requeued = load_job(&pool, &job.queue_job_id).await.unwrap().unwrap();
+
+        // 普通任务在同样的停滞时长下仍按 5 分钟阈值中断并自动重排。
+        assert_eq!(interrupted, 1);
+        assert_eq!(requeued.status, "retry_queued");
+        assert_eq!(requeued.progress_step, "retry_queued");
+    }
+
+    #[tokio::test]
+    async fn write_series_jobs_interrupted_after_series_deadline_buffer() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let job = enqueue_job(&pool, None, "write_series", serde_json::json!({}))
+            .await
+            .unwrap();
+        update_job_progress(&pool, &job.queue_job_id, "running", "writing_chapter_1", 40)
+            .await
+            .unwrap();
+        // 距今 36 分钟：超过 write_series 专属阈值 35 分钟（30 分钟 deadline + 5 分钟缓冲）。
+        let thirty_six_minutes_ago =
+            OffsetDateTime::now_utc().unix_timestamp_nanos() - 36 * 60 * 1_000_000_000;
+        sqlx::query("UPDATE job_queue SET updated_at = ? WHERE queue_job_id = ?")
+            .bind(format_nanos(thirty_six_minutes_ago))
+            .bind(&job.queue_job_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let interrupted = mark_interrupted_running_jobs_for_kinds(
+            &pool,
+            &["write_series"],
+            35 * 60 * 1_000_000_000,
+        )
+        .await
+        .unwrap();
+        let requeued = load_job(&pool, &job.queue_job_id).await.unwrap().unwrap();
+
+        // 真正超过任务 deadline + 缓冲的滞留任务仍会被中断重排。
+        assert_eq!(interrupted, 1);
+        assert_eq!(requeued.status, "retry_queued");
     }
 
     #[tokio::test]
