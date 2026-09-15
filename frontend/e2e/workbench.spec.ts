@@ -46,8 +46,12 @@ async function openEditor(page: Page) {
 
 async function selectWorkspaceTab(page: Page, name: "档案" | "章节" | "写作" | "修订") {
   const workspace = page.getByTestId("novel-right-workspace");
-  await workspace.getByRole("button", { name }).click();
-  await expect(workspace.getByRole("button", { name })).toHaveAttribute("aria-pressed", "true");
+  // 章节面板内的删除/新建按钮 aria-label 含"章节"，必须精确匹配 tab 按钮。
+  await workspace.getByRole("button", { name, exact: true }).click();
+  await expect(workspace.getByRole("button", { name, exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
 }
 
 test("shows a clean empty state without demo data", async ({ page }) => {
@@ -78,7 +82,10 @@ test("shows the seeded demo novel as a selectable workbench novel", async ({ pag
 
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "NovelForge 工作台" })).toBeVisible();
-  await expect(page.getByText("Ember Ascendant", { exact: true })).toBeVisible();
+  // 侧栏"当前作品"卡与仪表盘眉题都渲染书名，断言可点击的作品卡本身。
+  await expect(
+    page.getByRole("button", { name: /Ember Ascendant/ }),
+  ).toBeVisible();
   await expect(page.getByRole("button", { name: "继续写作" })).toBeVisible();
 });
 
