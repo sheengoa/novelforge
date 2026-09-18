@@ -1675,6 +1675,21 @@ export function Editor() {
         if (snapshot.title) {
           setCurrentNovel(currentNovelId, snapshot.title);
         }
+        // 开书方式与沟通节奏持久化在引导草稿（dossier.draft）中：刷新后恢复
+        // 引导进度，不让用户重选；未知值或缺字段（旧项目）忽略，保持首访的选择卡。
+        const flowDraft = snapshot.dossier?.draft;
+        const startMode = isRecord(flowDraft) ? flowDraft.start_mode : undefined;
+        if (
+          startMode === "from_scratch" ||
+          startMode === "continue_existing" ||
+          startMode === "import_material"
+        ) {
+          setStartChoice(startMode);
+        }
+        const setupMode = isRecord(flowDraft) ? flowDraft.setup_mode : undefined;
+        if (setupMode === "focused" || setupMode === "detailed") {
+          setSetupChoice(setupMode);
+        }
         setLegacyWorkbenchReady(true);
 
         setAgentMessages(
