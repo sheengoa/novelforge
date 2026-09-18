@@ -1899,7 +1899,24 @@ pub async fn legacy_get_job(
         if job.novel_id != Some(requested_novel) {
             return not_found("job_not_found");
         }
-        return (StatusCode::OK, Json(legacy_queue_job_json(&job))).into_response();
+        let mut job_json = legacy_queue_job_json(&job);
+        // 失败详情只在 attempt 记录里：终态 failed 时回填最新一次失败原因，
+        // 否则前端只能看到"任务失败"而拿不到 error 字段。
+        if job.status == "failed" {
+            match novelforge_store::job_queue::latest_failed_attempt_error(
+                &state.pool,
+                &job.queue_job_id,
+            )
+            .await
+            {
+                Ok(Some(error)) => job_json["error"] = serde_json::Value::String(error),
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(error = %error, "failed to load job attempt error");
+                }
+            }
+        }
+        return (StatusCode::OK, Json(job_json)).into_response();
     }
     let row = sqlx::query_as::<_, (String, String, Option<String>)>(
         "SELECT job_id, status, payload_json FROM jobs WHERE job_id = ? AND novel_id = ?",

@@ -407,6 +407,36 @@ pub async fn load_job(pool: &SqlitePool, queue_job_id: &str) -> Result<Option<Qu
     load_job_in_tx(&mut conn, queue_job_id).await
 }
 
+/// 取任务最近一次失败 attempt 的错误原因，供任务详情接口回填 error 字段。
+///
+/// 失败时 `error_kind` 写入的是 `failed: <原因>`（见 job_runner 的
+/// `failure_step`），这里剥掉前缀只返回原因；无失败记录时返回 None。
+pub async fn latest_failed_attempt_error(
+    pool: &SqlitePool,
+    queue_job_id: &str,
+) -> Result<Option<String>> {
+    let mut conn = pool.acquire().await?;
+    let error_kind: Option<String> =
+        sqlx::query_scalar::<_, Option<String>>(
+            r#"
+            SELECT error_kind
+            FROM job_attempts
+            WHERE queue_job_id = ? AND status = 'failed' AND error_kind IS NOT NULL
+            ORDER BY attempt_number DESC
+            LIMIT 1
+            "#,
+        )
+        .bind(queue_job_id)
+        .fetch_optional(&mut *conn)
+        .await?
+        .flatten();
+    Ok(error_kind.map(|kind| {
+        kind.strip_prefix("failed: ")
+            .unwrap_or(&kind)
+            .to_string()
+    }))
+}
+
 async fn load_job_in_tx(
     conn: &mut SqliteConnection,
     queue_job_id: &str,
@@ -1006,6 +1036,60 @@ mod tests {
             let latest = load_job(&pool, &job.queue_job_id).await.unwrap().unwrap();
             assert_eq!(latest.status, terminal);
         }
+    }
+
+    #[tokio::test]
+    async fn latest_failed_attempt_error_returns_newest_reason_without_prefix() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let job = enqueue_job(&pool, None, "write_series", serde_json::json!({}))
+            .await
+            .unwrap();
+
+        // 无失败记录时返回 None。
+        let missing =
+            latest_failed_attempt_error(&pool, &job.queue_job_id).await.unwrap();
+        assert_eq!(missing, None);
+
+        update_job_progress(&pool, &job.queue_job_id, "running", "drafting", 10)
+            .await
+            .unwrap();
+        update_job_progress(&pool, &job.queue_job_id, "failed", "failed: provider timeout", 0)
+            .await
+            .unwrap();
+        record_attempt(
+            &pool,
+            &job.queue_job_id,
+            "failed",
+            Some("failed: provider timeout"),
+        )
+        .await
+        .unwrap();
+        // 与 mark_failed_with_retry 相同的合法重试链：failed -> retry_queued -> running。
+        retry_job(&pool, &job.queue_job_id).await.unwrap();
+        update_job_progress(&pool, &job.queue_job_id, "running", "drafting", 10)
+            .await
+            .unwrap();
+        update_job_progress(
+            &pool,
+            &job.queue_job_id,
+            "failed",
+            "failed: 长流程任务超时中断",
+            0,
+        )
+        .await
+        .unwrap();
+        record_attempt(
+            &pool,
+            &job.queue_job_id,
+            "failed",
+            Some("failed: 长流程任务超时中断"),
+        )
+        .await
+        .unwrap();
+
+        let error =
+            latest_failed_attempt_error(&pool, &job.queue_job_id).await.unwrap();
+        assert_eq!(error.as_deref(), Some("长流程任务超时中断"));
     }
 
     #[tokio::test]
