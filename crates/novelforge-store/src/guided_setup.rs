@@ -21,13 +21,17 @@ async fn upsert_guided_setup_draft_in_tx(
     conn: &mut SqliteConnection,
     row: &GuidedSetupDraftRow,
 ) -> Result<()> {
+    // draft_json 是多写方共享的引导状态（writing flow 的 start_mode/setup_mode
+    // 与引导对话草稿的 premise 等键）：冲突时按 json_patch 浅合并而非整行覆盖，
+    // 避免引导对话草稿写回时抹掉开书方式等已有键。调用方传入"读-改-写"的完整
+    // 对象时结果一致；删除键需要走清空流程（DELETE），不依赖覆盖语义。
     sqlx::query(
         r#"
         INSERT INTO guided_setup_drafts (novel_id, current_step, draft_json, updated_at)
         VALUES (?, ?, ?, ?)
         ON CONFLICT(novel_id) DO UPDATE SET
             current_step = excluded.current_step,
-            draft_json = excluded.draft_json,
+            draft_json = json_patch(guided_setup_drafts.draft_json, excluded.draft_json),
             updated_at = excluded.updated_at
         "#,
     )
@@ -149,5 +153,45 @@ mod tests {
             .expect("guided setup draft upsert should write a domain event");
         assert_eq!(event.payload_json["current_step"], "world");
         assert_eq!(event.payload_json["draft"]["premise"], "废柴觉醒封印灵根");
+    }
+
+    #[tokio::test]
+    async fn guided_setup_draft_upsert_merges_instead_of_overwriting() {
+        let pool = crate::db::connect_memory().await.unwrap();
+        let novel_id = NovelId::new();
+        upsert_guided_setup_draft(
+            &pool,
+            &GuidedSetupDraftRow {
+                novel_id,
+                current_step: Some("setup_chat".to_owned()),
+                draft_json: r#"{"start_mode":"from_scratch","setup_mode":"focused"}"#.to_owned(),
+                updated_at: "2026-07-01T00:00:00Z".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+
+        // 引导对话草稿写回只带部分键，不得抹掉 writing flow 已有的 start_mode。
+        upsert_guided_setup_draft(
+            &pool,
+            &GuidedSetupDraftRow {
+                novel_id,
+                current_step: Some("setup_dossier".to_owned()),
+                draft_json: r#"{"premise":"东方玄幻"}"#.to_owned(),
+                updated_at: "2026-07-01T00:01:00Z".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+
+        let loaded = load_guided_setup_draft(&pool, novel_id)
+            .await
+            .unwrap()
+            .expect("draft should exist");
+        let draft: serde_json::Value = serde_json::from_str(&loaded.draft_json).unwrap();
+        assert_eq!(draft["start_mode"], "from_scratch");
+        assert_eq!(draft["setup_mode"], "focused");
+        assert_eq!(draft["premise"], "东方玄幻");
+        assert_eq!(loaded.current_step, Some("setup_dossier".to_owned()));
     }
 }
