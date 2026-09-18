@@ -25,6 +25,7 @@ type WritingProgressHeaderProps = {
   onWritingChapterCountChange: (count: number) => void;
   onRequestSerialStart: () => void;
   onCancelWriting: () => void;
+  onOpenNovelLibrary: () => void;
   onResetProject: () => void;
   exportControl: ReactNode;
 };
@@ -52,6 +53,7 @@ export function WritingProgressHeader({
   onWritingChapterCountChange,
   onRequestSerialStart,
   onCancelWriting,
+  onOpenNovelLibrary,
   onResetProject,
   exportControl,
 }: WritingProgressHeaderProps) {
@@ -161,6 +163,16 @@ export function WritingProgressHeader({
             </button>
             {projectMenuOpen ? (
               <div className="absolute right-0 top-[calc(100%+8px)] z-30 w-44 rounded-[8px] border border-white/[0.12] bg-[#071013] p-1.5 shadow-[0_20px_60px_rgba(0,0,0,0.42)]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProjectMenuOpen(false);
+                    onOpenNovelLibrary();
+                  }}
+                  className="h-9 w-full rounded-[6px] px-3 text-left text-sm font-semibold text-text-secondary transition hover:bg-white/[0.06] hover:text-text-primary"
+                >
+                  我的小说
+                </button>
                 <button
                   type="button"
                   onClick={() => {

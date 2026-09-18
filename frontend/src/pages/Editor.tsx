@@ -70,6 +70,7 @@ import {
   type LegacyAgentMessage,
 } from "../api/client";
 import { NovelChapterExportControl } from "../components/NovelChapterExportControl";
+import { NovelLibraryDialog } from "../components/NovelLibraryDialog";
 import { useI18n, type TranslationKey } from "../i18n";
 import { useEditorStore } from "../stores/editorStore";
 import { useSessionStore } from "../stores/sessionStore";
@@ -1128,6 +1129,7 @@ export function Editor() {
   const [writingMode, setWritingMode] = useState<WritingMode>("single");
   const [writingChapterCount, setWritingChapterCount] = useState(3);
   const [resetProjectOpen, setResetProjectOpen] = useState(false);
+  const [novelLibraryOpen, setNovelLibraryOpen] = useState(false);
   const [resetProjectPending, setResetProjectPending] = useState(false);
   const [guidedInterviewStep, setGuidedInterviewStep] =
     useState<GuidedInterviewStep | null>(null);
@@ -3503,6 +3505,7 @@ export function Editor() {
               onWritingChapterCountChange={setWritingChapterCount}
               onRequestSerialStart={() => void handleRequestSerialStart()}
               onCancelWriting={() => void handleCancelSerialWriting()}
+              onOpenNovelLibrary={() => setNovelLibraryOpen(true)}
               onResetProject={() => setResetProjectOpen(true)}
               exportControl={
                 <NovelChapterExportControl
@@ -3614,6 +3617,12 @@ export function Editor() {
             />
         </>
       </section>
+      {novelLibraryOpen ? (
+        <NovelLibraryDialog
+          currentNovelId={currentNovelId}
+          onClose={() => setNovelLibraryOpen(false)}
+        />
+      ) : null}
       {resetProjectOpen ? (
         <div
           className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4"
