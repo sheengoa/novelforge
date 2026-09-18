@@ -2303,21 +2303,22 @@ export function Editor() {
         continue;
       }
       setCurrentJobStep(`write_series:${job.status}`);
-      if (job.status === "succeeded") {
+      if (TERMINAL_JOB_STATUSES.has(job.status)) {
         poll.active = false;
         setCurrentTaskId(null);
+        // legacy 契约把队列终态 succeeded 映射为 completed，两者都视为成功。
+        if (job.status === "failed") {
+          setSubmitError(
+            `连续写作任务失败：${job.error ?? "请查看任务详情。"}`,
+          );
+          return;
+        }
+        if (job.status === "cancelled") {
+          setSubmitError("连续写作任务已取消。");
+          return;
+        }
         setActionMessage("连续写作已完成，工作台已刷新。");
         setWorkbenchReloadKey((key) => key + 1);
-        return;
-      }
-      if (job.status === "failed" || job.status === "cancelled") {
-        poll.active = false;
-        setCurrentTaskId(null);
-        setSubmitError(
-          job.status === "failed"
-            ? `连续写作任务失败：${job.error ?? "请查看任务详情。"}`
-            : "连续写作任务已取消。",
-        );
         return;
       }
     }
