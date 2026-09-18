@@ -164,7 +164,6 @@ function resetSessionState() {
   useSessionStore.setState({
     currentNovelId: null,
     currentNovelName: "Ember Ascendant",
-    currentPage: "dashboard",
     currentTaskId: null,
     websocketStatus: "idle",
     acceptedSceneCount: 0,
@@ -182,8 +181,6 @@ function resetSessionState() {
     agentStatuses: [],
     v2FrameSender: null,
     toasts: [],
-    characterChangeDetailContext: null,
-    masterOutlineBranchDetailContext: null,
     interventionNotificationVersion: 0,
     riskScore: 0,
     riskAction: null,
@@ -194,7 +191,6 @@ function selectNovel() {
   useSessionStore.setState({
     currentNovelId: NOVEL_ID,
     currentNovelName: "Ash Crown",
-    currentPage: "editor",
   });
 }
 
@@ -356,15 +352,6 @@ describe("Editor", () => {
   afterEach(() => {
     vi.clearAllMocks();
     vi.restoreAllMocks();
-  });
-
-  it("shows the empty state without legacy writing controls", () => {
-    render(<Editor />);
-
-    expect(screen.getByTestId("novel-empty-editor")).toBeTruthy();
-    expect(screen.getByText("请先创建或选择一部小说，再打开工作台。")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "请求写作" })).toBeNull();
-    expect(screen.queryByText("场景草稿")).toBeNull();
   });
 
   it("renders the frozen workbench tabs and internal Agent roster", async () => {

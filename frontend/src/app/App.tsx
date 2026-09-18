@@ -4,49 +4,15 @@ import { connectJobEvents } from "../api/websocket";
 import { useI18n } from "../i18n";
 import { useSessionStore } from "../stores/sessionStore";
 import type { RealtimeStreamAnnotation } from "../stores/sessionStore";
-import { AppShell } from "./AppShell";
 import { PageErrorBoundary } from "./PageErrorBoundary";
+import { WorkbenchRoot } from "./WorkbenchRoot";
 
-// PERF-11：页面级代码分割。十个页面全部改为 React.lazy 按需加载，
-// 首屏只携带当前页面的代码；ErrorBoundary 仍按页隔离。
-const Dashboard = lazy(() =>
-  import("../pages/Dashboard").then((module) => ({ default: module.Dashboard })),
-);
-const Projects = lazy(() =>
-  import("../pages/Projects").then((module) => ({ default: module.Projects })),
-);
-const Publish = lazy(() =>
-  import("../pages/Publish").then((module) => ({ default: module.Publish })),
-);
-const PlotLines = lazy(() =>
-  import("../pages/PlotLines").then((module) => ({ default: module.PlotLines })),
-);
-const WorldBible = lazy(() =>
-  import("../pages/WorldBible").then((module) => ({
-    default: module.WorldBible,
-  })),
-);
-const CharacterChangeDetail = lazy(() =>
-  import("../pages/CharacterChangeDetail").then((module) => ({
-    default: module.CharacterChangeDetail,
-  })),
-);
-const MasterOutlineBranchDetail = lazy(() =>
-  import("../pages/MasterOutlineBranchDetail").then((module) => ({
-    default: module.MasterOutlineBranchDetail,
-  })),
-);
+// PERF-11：工作台是唯一页面，仍保持 React.lazy 按需加载与按页 ErrorBoundary。
 const Editor = lazy(() =>
   import("../pages/Editor").then((module) => ({ default: module.Editor })),
 );
-const Review = lazy(() =>
-  import("../pages/Review").then((module) => ({ default: module.Review })),
-);
-const Settings = lazy(() =>
-  import("../pages/Settings").then((module) => ({ default: module.Settings })),
-);
 
-/** 懒加载页面时的骨架占位：与 AppShell 内容区等高的最小占位，避免布局跳动。 */
+/** 懒加载工作台时的骨架占位：与页面等高的最小占位，避免布局跳动。 */
 function PageFallback() {
   const { t } = useI18n();
   return (
@@ -95,7 +61,6 @@ function streamAnnotationFromFrame(
 }
 
 export function App() {
-  const currentPage = useSessionStore((state) => state.currentPage);
   const currentTaskId = useSessionStore((state) => state.currentTaskId);
   const theme = useSessionStore((state) => state.theme);
   const setWebsocketStatus = useSessionStore((state) => state.setWebsocketStatus);
@@ -209,8 +174,8 @@ export function App() {
         setRiskState(event.score, event.action);
       },
       {
-        // BIZ-11：重连状态机统一由 connectJobEvents 上报，写入 sessionStore 后
-        // TaskStatusBar 的 "reconnecting"（重连中）文案才会真实生效。
+        // BIZ-11：重连状态机统一由 connectJobEvents 上报并写入 sessionStore，
+        // 保持连接生命周期可观测（重连中、已连接等）。
         onStatus: setWebsocketStatus,
         // ARCH-09：events_missed 重连前清空流式缓冲并保持 jobId，让服务端全量
         // 重放从 sequence 1 重建正文；否则重放帧 sequence ≤ 已见最大值会被
@@ -253,24 +218,13 @@ export function App() {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
 
-  const page = {
-    dashboard: <Dashboard />,
-    projects: <Projects />,
-    publish: <Publish />,
-    "plot-lines": <PlotLines />,
-    "world-bible": <WorldBible />,
-    "character-change-detail": <CharacterChangeDetail />,
-    "master-outline-branch-detail": <MasterOutlineBranchDetail />,
-    editor: <Editor />,
-    review: <Review />,
-    settings: <Settings />,
-  }[currentPage];
-
   return (
-    <AppShell>
-      <PageErrorBoundary key={currentPage}>
-        <Suspense fallback={<PageFallback />}>{page}</Suspense>
+    <WorkbenchRoot>
+      <PageErrorBoundary>
+        <Suspense fallback={<PageFallback />}>
+          <Editor />
+        </Suspense>
       </PageErrorBoundary>
-    </AppShell>
+    </WorkbenchRoot>
   );
 }

@@ -36,10 +36,8 @@ async function createChapterViaApi(page: Page, novelId: string, content = "") {
 }
 
 async function openEditor(page: Page) {
+  // 启动即工作台：根路径直接解析（或自动创建）当前小说并渲染。
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "NovelForge 工作台" })).toBeVisible();
-  await expect(page.getByRole("link", { name: "小说" }).first()).toHaveAttribute("href", /\/studio\/novel\//);
-  await page.getByRole("link", { name: "小说" }).first().click();
   await expect(page.getByTestId("novel-v2-workbench")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Director 对话" })).toBeVisible();
 }
@@ -54,7 +52,7 @@ async function selectWorkspaceTab(page: Page, name: "档案" | "章节" | "写�
   );
 }
 
-test("shows a clean empty state without demo data", async ({ page }) => {
+test("auto-creates a default novel on a clean database", async ({ page }) => {
   await page.route("**/api/novels", async (route) => {
     if (route.request().method() === "GET") {
       await route.fulfill({
@@ -68,9 +66,11 @@ test("shows a clean empty state without demo data", async ({ page }) => {
 
   const startedAt = Date.now();
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "NovelForge 工作台" })).toBeVisible();
+  await expect(page.getByTestId("novel-v2-workbench")).toBeVisible();
   expect(Date.now() - startedAt).toBeLessThan(2_000);
-  await expect(page.getByText("请先创建或选择一部小说。")).toBeVisible();
+  // 空库自动建默认小说，Director 对话引导开书方式。
+  await expect(page.getByRole("heading", { name: "未命名小说" })).toBeVisible();
+  await expect(page.getByTestId("start-choice-from-scratch")).toBeVisible();
   await expect(page.getByText("Hidden ember path")).toHaveCount(0);
 });
 
@@ -81,12 +81,10 @@ test("shows the seeded demo novel as a selectable workbench novel", async ({ pag
   });
 
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "NovelForge 工作台" })).toBeVisible();
-  // 侧栏"当前作品"卡与仪表盘眉题都渲染书名，断言可点击的作品卡本身。
-  await expect(
-    page.getByRole("button", { name: /Ember Ascendant/ }),
-  ).toBeVisible();
-  await expect(page.getByRole("button", { name: "继续写作" })).toBeVisible();
+  // 启动直达工作台：最新小说（演示种子）自动成为当前作品。
+  await expect(page.getByTestId("novel-v2-workbench")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Ember Ascendant" })).toBeVisible();
+  await expect(page.getByTestId("serial-request-button")).toBeVisible();
 });
 
 test("renders the frozen split workbench and opening choices", async ({ page }) => {
@@ -212,16 +210,6 @@ test("persists a chapter preview after refresh", async ({ page }) => {
   await expect(page.getByTestId("novel-v2-workbench")).toBeVisible();
   await selectWorkspaceTab(page, "写作");
   await expect(page.getByTestId("manuscript-text")).toContainText("刷新后仍应保留");
-});
-
-test("switches the core workbench copy between Chinese and English", async ({ page }) => {
-  await createNovelViaApi(page);
-  await page.goto("/");
-  await expect(page.getByRole("heading", { name: "NovelForge 工作台" })).toBeVisible();
-  await page.getByRole("button", { name: "English" }).click();
-  await expect(page.getByRole("heading", { name: "NovelForge Workbench" })).toBeVisible();
-  await page.getByRole("button", { name: "中文" }).click();
-  await expect(page.getByRole("heading", { name: "NovelForge 工作台" })).toBeVisible();
 });
 
 test("keeps navigation actions within the local performance budget", async ({ page }) => {

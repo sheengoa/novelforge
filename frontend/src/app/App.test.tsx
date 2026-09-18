@@ -1,5 +1,5 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useSessionStore } from "../stores/sessionStore";
 import { App } from "./App";
@@ -11,28 +11,26 @@ vi.mock("../api/websocket", () => ({
   })),
 }));
 
-vi.mock("../pages/Dashboard", () => ({
-  Dashboard: () => {
-    if (useSessionStore.getState().currentNovelName === "__throw_dashboard__") {
-      throw new Error("dashboard exploded");
-    }
-
-    return <div>Dashboard page</div>;
-  },
-}));
-
 import { connectJobEvents } from "../api/websocket";
 
 const mockedConnectJobEvents = vi.mocked(connectJobEvents);
 
 describe("App job stream", () => {
+  beforeEach(() => {
+    // WorkbenchRoot 启动时会解析当前小说；这里让 GET /api/novels 挂起，
+    // 使本文件的用例聚焦在 job stream 状态机而不实际挂载工作台页面。
+    // jsdom 的 location 跨用例保留，先复位到根路径避免命中 URL 小说分支。
+    window.history.replaceState({}, "", "/");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(() => new Promise<void>(() => {})),
+    );
+  });
+
   afterEach(() => {
     mockedConnectJobEvents.mockClear();
     vi.unstubAllGlobals();
     useSessionStore.setState({
-      currentPage: "dashboard",
-      characterChangeDetailContext: null,
-      masterOutlineBranchDetailContext: null,
       currentNovelId: null,
       currentNovelName: "Ember Ascendant",
       currentTaskId: null,
@@ -547,67 +545,29 @@ describe("App job stream", () => {
     ]);
   });
 
-  it("renders the independent character change detail page", async () => {
-    // AppShell 挂载时会把路由路径同步回 currentPage（未知路径会重置为 dashboard），
-    // 因此先让应用落在 /dashboard，再通过 store action 打开独立详情页。
-    window.history.pushState({}, "", "/dashboard");
 
-    render(<App />);
-
-    await screen.findByText("Dashboard page");
-
-    act(() => {
-      useSessionStore.getState().openCharacterChangeDetail({
-        interventionId: "019f1b5a-0000-7000-8000-000000000003",
-        description: '审阅人物库更新建议：{"name":"林越","traits":["沉默"]}',
-      });
-    });
-
-    expect(await screen.findByRole("heading", { name: "人物变更详情页" })).toBeTruthy();
-    expect(screen.getByText("目标人物：林越")).toBeTruthy();
-  });
-
-  it("renders the independent master outline branch detail page", async () => {
-    window.history.pushState({}, "", "/dashboard");
-
-    render(<App />);
-
-    await screen.findByText("Dashboard page");
-
-    act(() => {
-      useSessionStore.getState().openMasterOutlineBranchDetail({
-        id: "branch-1",
-        label: "主角黑化线",
-        status: "Active",
-        parent_label: "九霄之巅",
-        diff_summary: "第二卷改为主角主动复仇",
-        conflict_count: 2,
-        diff_items: [
-          {
-            kind: "outline_title",
-            label: "总纲标题",
-            before: "九霄之巅",
-            after: "九霄之巅：黑化线",
-          },
-        ],
-      });
-    });
-
-    expect(await screen.findByRole("heading", { name: "总纲分支详情页" })).toBeTruthy();
-    expect(screen.getByText("分支：主角黑化线")).toBeTruthy();
-  });
-
-  it("shows a new novel entry when no novels are loaded", async () => {
+  it("creates a default novel and enters the workbench when the library is empty", async () => {
+    const calls: Array<{ url: string; method?: RequestInit["method"] }> = [];
     vi.stubGlobal(
       "fetch",
-      vi.fn().mockImplementation((url: string) => {
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        calls.push({ url, method: init?.method });
+        if (url === "/api/novels" && init?.method === "POST") {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                novel_id: "019f1b5a-0000-7000-8000-0000000000a1",
+                title: "未命名小说",
+              }),
+          });
+        }
         if (url === "/api/novels") {
           return Promise.resolve({
             ok: true,
             json: () => Promise.resolve({ novels: [] }),
           });
         }
-
         return Promise.resolve({
           ok: false,
           status: 404,
@@ -619,38 +579,27 @@ describe("App job stream", () => {
 
     render(<App />);
 
-    expect(await screen.findByRole("button", { name: "新建小说" })).toBeTruthy();
-  });
-
-  it("keeps the app shell usable when the active page crashes", async () => {
-    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const preventExpectedError = (event: ErrorEvent) => {
-      if (event.error instanceof Error && event.error.message === "dashboard exploded") {
-        event.preventDefault();
-      }
-    };
-    window.addEventListener("error", preventExpectedError);
-    useSessionStore.setState({
-      currentPage: "dashboard",
-      currentNovelName: "__throw_dashboard__",
-      language: "zh",
+    await waitFor(() => {
+      expect(useSessionStore.getState().currentNovelId).toBe(
+        "019f1b5a-0000-7000-8000-0000000000a1",
+      );
     });
-
-    try {
-      render(<App />);
-
-      expect(await screen.findByRole("button", { name: "新建小说" })).toBeTruthy();
-      expect(screen.getByRole("alert").textContent).toContain("当前页面暂时不可用");
-    } finally {
-      window.removeEventListener("error", preventExpectedError);
-      consoleError.mockRestore();
-    }
+    expect(useSessionStore.getState().currentNovelName).toBe("未命名小说");
+    expect(window.location.pathname).toBe(
+      "/studio/novel/019f1b5a-0000-7000-8000-0000000000a1",
+    );
+    expect(calls.some((call) => call.method === "POST")).toBe(true);
   });
 
-  it("opens the independent world bible page from primary navigation", async () => {
+  it("reopens the persisted novel instead of creating a new one", async () => {
+    useSessionStore.setState({ currentNovelId: "novel-keep" });
+    let createCalled = false;
     vi.stubGlobal(
       "fetch",
-      vi.fn().mockImplementation((url: string) => {
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (init?.method === "POST") {
+          createCalled = true;
+        }
         if (url === "/api/novels") {
           return Promise.resolve({
             ok: true,
@@ -658,7 +607,7 @@ describe("App job stream", () => {
               Promise.resolve({
                 novels: [
                   {
-                    novel_id: "00000000-0000-0000-0000-000000000201",
+                    novel_id: "novel-keep",
                     title: "Ash Crown",
                     genre: "xuanhuan",
                     status: "drafting",
@@ -667,22 +616,6 @@ describe("App job stream", () => {
               }),
           });
         }
-
-        if (url.endsWith("/world-bible")) {
-          return Promise.resolve({
-            ok: true,
-            json: () =>
-              Promise.resolve({
-                novel_id: "00000000-0000-0000-0000-000000000201",
-                settings: [],
-                rules: [],
-                locations: [],
-                timeline: [],
-                version: 1,
-              }),
-          });
-        }
-
         return Promise.resolve({
           ok: false,
           status: 404,
@@ -692,17 +625,13 @@ describe("App job stream", () => {
       }),
     );
 
-    useSessionStore.setState({
-      currentNovelId: "00000000-0000-0000-0000-000000000201",
-      currentNovelName: "Ash Crown",
-    });
     render(<App />);
 
-    act(() => {
-      useSessionStore.getState().setCurrentPage("world-bible");
+    await waitFor(() => {
+      expect(useSessionStore.getState().currentNovelId).toBe("novel-keep");
     });
-
-    expect(await screen.findByRole("heading", { name: "世界观" })).toBeTruthy();
-    expect(screen.getByText("世界观编辑器")).toBeTruthy();
+    expect(useSessionStore.getState().currentNovelName).toBe("Ash Crown");
+    expect(window.location.pathname).toBe("/studio/novel/novel-keep");
+    expect(createCalled).toBe(false);
   });
 });

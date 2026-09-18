@@ -2,17 +2,6 @@ import { create } from "zustand";
 
 import type { V2Frame } from "../api/websocket";
 
-export type WorkbenchPage =
-  | "dashboard"
-  | "projects"
-  | "publish"
-  | "plot-lines"
-  | "world-bible"
-  | "character-change-detail"
-  | "master-outline-branch-detail"
-  | "editor"
-  | "review"
-  | "settings";
 export type WebsocketStatus = "idle" | "connecting" | "connected" | "reconnecting" | "closed";
 export type Language = "en" | "zh";
 export type Theme = "light" | "dark";
@@ -54,33 +43,12 @@ export type ToastNotification = {
   message: string;
 };
 
-export type CharacterChangeDetailContext = {
-  interventionId: string | null;
-  description: string;
-};
-
-export type MasterOutlineBranchDetailContext = {
-  id: string;
-  label: string;
-  status: string;
-  parent_label?: string;
-  diff_summary?: string;
-  conflict_count?: number;
-  diff_items?: Array<{
-    kind: string;
-    label: string;
-    before: string;
-    after: string;
-  }>;
-};
-
 export const SESSION_STORAGE_KEY = "novelforge.session.v1";
 
 type PersistedSessionState = {
   version: 1;
   currentNovelId: string | null;
   currentNovelName: string;
-  currentPage: WorkbenchPage;
   language: Language;
   theme: Theme;
 };
@@ -88,7 +56,6 @@ type PersistedSessionState = {
 type SessionState = {
   currentNovelId: string | null;
   currentNovelName: string;
-  currentPage: WorkbenchPage;
   currentTaskId: string | null;
   language: Language;
   theme: Theme;
@@ -109,8 +76,6 @@ type SessionState = {
   agentStatuses: RealtimeAgentStatus[];
   v2FrameSender: ((frame: V2Frame) => boolean) | null;
   toasts: ToastNotification[];
-  characterChangeDetailContext: CharacterChangeDetailContext | null;
-  masterOutlineBranchDetailContext: MasterOutlineBranchDetailContext | null;
   interventionNotificationVersion: number;
   riskScore: number;
   riskAction: string | null;
@@ -121,7 +86,6 @@ type SessionState = {
     timestamp: string;
   } | null;
   setCurrentNovel: (novelId: string | null, novelName: string) => void;
-  setCurrentPage: (page: WorkbenchPage) => void;
   setLanguage: (language: Language) => void;
   setTheme: (theme: Theme) => void;
   setCurrentTaskId: (taskId: string | null) => void;
@@ -155,8 +119,6 @@ type SessionState = {
   sendV2Frame: (frame: V2Frame) => boolean;
   pushToast: (toast: Omit<ToastNotification, "id">) => string;
   dismissToast: (toastId: string) => void;
-  openCharacterChangeDetail: (context: CharacterChangeDetailContext) => void;
-  openMasterOutlineBranchDetail: (context: MasterOutlineBranchDetailContext) => void;
   recordInterventionNotification: () => void;
   setRiskState: (score: number, action: string | null) => void;
   recordIncomingChatMessage: (message: {
@@ -167,21 +129,6 @@ type SessionState = {
   }) => void;
   clearIncomingChatMessage: () => void;
 };
-
-function isWorkbenchPage(value: unknown): value is WorkbenchPage {
-  return (
-    value === "dashboard" ||
-    value === "projects" ||
-    value === "publish" ||
-    value === "plot-lines" ||
-    value === "world-bible" ||
-    value === "character-change-detail" ||
-    value === "master-outline-branch-detail" ||
-    value === "editor" ||
-    value === "review" ||
-    value === "settings"
-  );
-}
 
 function isLanguage(value: unknown): value is Language {
   return value === "en" || value === "zh";
@@ -196,7 +143,6 @@ function loadPersistedSession(): PersistedSessionState {
     version: 1,
     currentNovelId: null,
     currentNovelName: "",
-    currentPage: "dashboard",
     language: "zh",
     theme: "light",
   };
@@ -228,9 +174,6 @@ function loadPersistedSession(): PersistedSessionState {
         typeof parsed.currentNovelName === "string" && parsed.currentNovelName.trim()
           ? parsed.currentNovelName
           : fallback.currentNovelName,
-      currentPage: isWorkbenchPage(parsed.currentPage)
-        ? parsed.currentPage
-        : fallback.currentPage,
       language: isLanguage(parsed.language) ? parsed.language : fallback.language,
       theme: isTheme(parsed.theme) ? parsed.theme : fallback.theme,
     };
@@ -239,7 +182,7 @@ function loadPersistedSession(): PersistedSessionState {
   }
 }
 
-function persistSession(state: Pick<SessionState, "currentNovelId" | "currentNovelName" | "currentPage" | "language" | "theme">) {
+function persistSession(state: Pick<SessionState, "currentNovelId" | "currentNovelName" | "language" | "theme">) {
   if (typeof localStorage === "undefined") {
     return;
   }
@@ -248,7 +191,6 @@ function persistSession(state: Pick<SessionState, "currentNovelId" | "currentNov
     version: 1,
     currentNovelId: state.currentNovelId,
     currentNovelName: state.currentNovelName,
-    currentPage: state.currentPage,
     language: state.language,
     theme: state.theme,
   };
@@ -266,7 +208,6 @@ function isTerminalLiveGenerationStatus(status: LiveGenerationStatus): boolean {
 export const useSessionStore = create<SessionState>((set, get) => ({
   currentNovelId: persistedSession.currentNovelId,
   currentNovelName: persistedSession.currentNovelName,
-  currentPage: persistedSession.currentPage,
   language: persistedSession.language,
   theme: persistedSession.theme,
   currentTaskId: null,
@@ -287,8 +228,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   agentStatuses: [],
   v2FrameSender: null,
   toasts: [],
-  characterChangeDetailContext: null,
-  masterOutlineBranchDetailContext: null,
   interventionNotificationVersion: 0,
   riskScore: 0,
   riskAction: null,
@@ -326,12 +265,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         liveGenerationInterruption: null,
         streamAnnotations: [],
       };
-    }),
-  setCurrentPage: (currentPage) =>
-    set((state) => {
-      const next = { ...state, currentPage };
-      persistSession(next);
-      return { currentPage };
     }),
   setLanguage: (language) =>
     set((state) => {
@@ -487,24 +420,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     set((state) => ({
       toasts: state.toasts.filter((toast) => toast.id !== toastId),
     })),
-  openCharacterChangeDetail: (characterChangeDetailContext) =>
-    set((state) => {
-      const next = { ...state, currentPage: "character-change-detail" as const };
-      persistSession(next);
-      return {
-        currentPage: "character-change-detail",
-        characterChangeDetailContext,
-      };
-    }),
-  openMasterOutlineBranchDetail: (masterOutlineBranchDetailContext) =>
-    set((state) => {
-      const next = { ...state, currentPage: "master-outline-branch-detail" as const };
-      persistSession(next);
-      return {
-        currentPage: "master-outline-branch-detail",
-        masterOutlineBranchDetailContext,
-      };
-    }),
   recordInterventionNotification: () =>
     set((state) => ({
       interventionNotificationVersion: state.interventionNotificationVersion + 1,

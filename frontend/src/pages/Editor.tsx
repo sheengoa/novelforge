@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FolderOpen, Plus } from "lucide-react";
 import {
   WritingProgressHeader,
   type WorkbenchJob,
@@ -71,7 +70,6 @@ import {
   type LegacyAgentMessage,
 } from "../api/client";
 import { NovelChapterExportControl } from "../components/NovelChapterExportControl";
-import { navigateTo, requestCreateNovel } from "../app/navigation";
 import { useI18n, type TranslationKey } from "../i18n";
 import { useEditorStore } from "../stores/editorStore";
 import { useSessionStore } from "../stores/sessionStore";
@@ -1043,10 +1041,6 @@ export function Editor() {
   );
   const revisionHunks = useSessionStore((state) => state.revisionHunks);
   const agentStatuses = useSessionStore((state) => state.agentStatuses);
-  const setCurrentPage = useSessionStore((state) => state.setCurrentPage);
-  const openCharacterChangeDetail = useSessionStore(
-    (state) => state.openCharacterChangeDetail,
-  );
   const setCurrentTaskId = useSessionStore((state) => state.setCurrentTaskId);
   const setCurrentJobStep = useSessionStore((state) => state.setCurrentJobStep);
   const recordRevisionHunk = useSessionStore(
@@ -3482,38 +3476,10 @@ export function Editor() {
         data-testid="novel-v2-workbench"
         data-parity="revision.review_ui"
         data-layout="novel-agent-chat-split"
-        className="flex h-[calc(100dvh-120px)] w-full max-w-none flex-col overflow-hidden xl:h-[calc(100dvh-136px)] max-lg:h-auto max-lg:overflow-visible"
+        className="flex h-dvh w-full max-w-none flex-col overflow-hidden max-lg:h-auto max-lg:overflow-visible"
       >
-        {!currentNovelId ? (
-          <section
-            data-testid="novel-empty-editor"
-            className="workbench-panel flex min-h-0 flex-1 flex-col justify-center rounded-[18px] p-6 text-center"
-          >
-            <h1 className="text-xl font-semibold">{t("editor.emptyTitle")}</h1>
-            <p className="mt-2 text-sm text-muted-foreground">
-              {t("editor.emptyDetail")}
-            </p>
-            <div className="mt-5 flex flex-wrap justify-center gap-3">
-              <button
-                type="button"
-                onClick={requestCreateNovel}
-                className="focus-ring inline-flex h-11 items-center gap-2 rounded-md bg-accent px-4 text-sm font-semibold text-accent-foreground"
-              >
-                <Plus aria-hidden="true" className="h-4 w-4" />
-                {t("novel.new")}
-              </button>
-              <button
-                type="button"
-                onClick={() => navigateTo("/projects")}
-                className="focus-ring inline-flex h-11 items-center gap-2 rounded-md border border-border px-4 text-sm font-semibold hover:bg-surface-raised"
-              >
-                <FolderOpen aria-hidden="true" className="h-4 w-4" />
-                {t("nav.projects")}
-              </button>
-            </div>
-          </section>
-        ) : (
-          <>
+        {/* WorkbenchRoot 保证进入本页时已确定当前小说；此处无需空小说分支。 */}
+        <>
             <WritingProgressHeader
               title={currentNovelName}
               currentChapterTitle={
@@ -3646,8 +3612,7 @@ export function Editor() {
               onAcceptRevisionHunk={acceptRevisionHunk}
               onRevertRevisionHunk={revertRevisionHunk}
             />
-          </>
-        )}
+        </>
       </section>
       {resetProjectOpen ? (
         <div

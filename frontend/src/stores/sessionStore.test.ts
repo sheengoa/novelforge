@@ -26,7 +26,6 @@ describe("sessionStore persistence", () => {
         version: 1,
         currentNovelId: null,
         currentNovelName: "Ember Ascendant",
-        currentPage: "dashboard",
         language: "en",
         theme: "light",
       }),
@@ -37,11 +36,10 @@ describe("sessionStore persistence", () => {
     expect(useSessionStore.getState().language).toBe("en");
   });
 
-  it("persists selected novel, current page, and language without persisting job state", async () => {
+  it("persists selected novel and language without persisting job state", async () => {
     const { useSessionStore } = await importSessionStore();
 
     useSessionStore.getState().setCurrentNovel("novel-1", "Ash Crown");
-    useSessionStore.getState().setCurrentPage("editor");
     useSessionStore.getState().setLanguage("zh");
     useSessionStore.getState().setCurrentTaskId("job-should-not-persist");
 
@@ -51,71 +49,9 @@ describe("sessionStore persistence", () => {
       version: 1,
       currentNovelId: "novel-1",
       currentNovelName: "Ash Crown",
-      currentPage: "editor",
       language: "zh",
       theme: "light",
     });
-  });
-
-  it("persists the independent world bible page", async () => {
-    const { useSessionStore } = await importSessionStore();
-
-    useSessionStore.getState().setCurrentPage("world-bible");
-
-    const persisted = JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY) ?? "{}");
-
-    expect(useSessionStore.getState().currentPage).toBe("world-bible");
-    expect(persisted.currentPage).toBe("world-bible");
-
-    const reloaded = await importSessionStore();
-    expect(reloaded.useSessionStore.getState().currentPage).toBe("world-bible");
-  });
-
-  it("opens character change detail without persisting intervention context", async () => {
-    const { useSessionStore } = await importSessionStore();
-
-    useSessionStore.getState().openCharacterChangeDetail({
-      interventionId: "intervention-1",
-      description: "审阅人物库更新建议：{}",
-    });
-
-    const persisted = JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY) ?? "{}");
-
-    expect(useSessionStore.getState().currentPage).toBe("character-change-detail");
-    expect(useSessionStore.getState().characterChangeDetailContext).toEqual({
-      interventionId: "intervention-1",
-      description: "审阅人物库更新建议：{}",
-    });
-    expect(persisted.currentPage).toBe("character-change-detail");
-    expect(persisted.characterChangeDetailContext).toBeUndefined();
-  });
-
-  it("opens master outline branch detail without persisting branch context", async () => {
-    const { useSessionStore } = await importSessionStore();
-
-    useSessionStore.getState().openMasterOutlineBranchDetail({
-      id: "branch-1",
-      label: "主角黑化线",
-      status: "Active",
-      parent_label: "九霄之巅",
-      diff_summary: "第二卷改为主角主动复仇",
-      conflict_count: 2,
-      diff_items: [
-        {
-          kind: "outline_title",
-          label: "总纲标题",
-          before: "九霄之巅",
-          after: "九霄之巅：黑化线",
-        },
-      ],
-    });
-
-    const persisted = JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY) ?? "{}");
-
-    expect(useSessionStore.getState().currentPage).toBe("master-outline-branch-detail");
-    expect(useSessionStore.getState().masterOutlineBranchDetailContext?.label).toBe("主角黑化线");
-    expect(persisted.currentPage).toBe("master-outline-branch-detail");
-    expect(persisted.masterOutlineBranchDetailContext).toBeUndefined();
   });
 
   it("appends live generated text by increasing sequence", async () => {

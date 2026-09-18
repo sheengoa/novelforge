@@ -15,27 +15,28 @@ async function createNovel(page: Page) {
 }
 
 async function openEditor(page: Page) {
+  // 启动即工作台：根路径直接解析当前小说并渲染。
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "NovelForge 工作台" })).toBeVisible();
-  await expect(page.getByRole("link", { name: "小说" }).first()).toHaveAttribute("href", /\/studio\/novel\//);
-  await page.getByRole("link", { name: "小说" }).first().click();
   await expect(page.getByTestId("novel-v2-workbench")).toBeVisible();
 }
 
-test("keyboard navigation reaches the skip link and primary controls", async ({ page }) => {
+test("keyboard navigation reaches the workbench controls", async ({ page }) => {
   await createNovel(page);
   await page.goto("/");
+  await expect(page.getByTestId("novel-v2-workbench")).toBeVisible();
 
-  await page.keyboard.press("Tab");
-  await expect(page.getByText("跳到主内容")).toBeFocused();
-  await page.keyboard.press("Tab");
-  await expect(page.getByRole("link", { name: "NovelForge" }).first()).toBeFocused();
-
-  const focusedOutline = await page
-    .getByRole("link", { name: "NovelForge" })
-    .first()
-    .evaluate((element) => getComputedStyle(element).outlineStyle);
-  expect(focusedOutline).not.toBe("none");
+  // 外壳精简后无跳转链接，Tab 数次内焦点必须落入工作台内的可操作控件。
+  let focusedInsideWorkbench = false;
+  for (let index = 0; index < 15; index += 1) {
+    await page.keyboard.press("Tab");
+    focusedInsideWorkbench = await page.evaluate(
+      () => !!document.activeElement?.closest('[data-testid="novel-v2-workbench"]'),
+    );
+    if (focusedInsideWorkbench) {
+      break;
+    }
+  }
+  expect(focusedInsideWorkbench).toBe(true);
 });
 
 test("editor controls remain labelled and word-count settings are keyboard accessible", async ({ page }) => {

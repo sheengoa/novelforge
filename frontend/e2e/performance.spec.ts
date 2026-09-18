@@ -25,10 +25,8 @@ async function createChapter(page: Page, novelId: string, index: number) {
 }
 
 async function openEditor(page: Page) {
+  // 启动即工作台：根路径直接解析当前小说并渲染。
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "NovelForge 工作台" })).toBeVisible();
-  await expect(page.getByRole("link", { name: "小说" }).first()).toHaveAttribute("href", /\/studio\/novel\//);
-  await page.getByRole("link", { name: "小说" }).first().click();
   await expect(page.getByTestId("novel-v2-workbench")).toBeVisible();
 }
 

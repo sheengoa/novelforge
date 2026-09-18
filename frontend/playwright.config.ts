@@ -1,6 +1,7 @@
 import { defineConfig } from "@playwright/test";
 
-const frontendPort = process.env.NOVELFORGE_E2E_FRONTEND_PORT ?? "4173";
+// 4173 是 vite preview 惯用端口，常被其他项目占用，默认改用 4180。
+const frontendPort = process.env.NOVELFORGE_E2E_FRONTEND_PORT ?? "4180";
 const backendPort = process.env.NOVELFORGE_E2E_BACKEND_PORT ?? "3010";
 const backendUrl =
   process.env.NOVELFORGE_E2E_BACKEND_URL ?? `http://127.0.0.1:${backendPort}`;
